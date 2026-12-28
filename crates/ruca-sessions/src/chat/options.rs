@@ -201,7 +201,11 @@ impl Chats {
             Some(m) => m.is_none() && result.model.is_some(),
             None => pick.is_some_and(|p| p.effort.is_none()) && result.reasoning_effort.is_some(),
         };
-        if resets && info.provider == Provider::Copilot && self.thread(id)?.is_some() {
+        // A fork that waits for the next message keeps them too.
+        if resets
+            && info.provider == Provider::Copilot
+            && (self.thread(id)?.is_some() || self.pending_fork(id)?.is_some())
+        {
             return Err(invalid(
                 "Copilot’s session keeps its model and reasoning effort. Choose another by name. To go back to Copilot’s defaults, send /clear first",
             ));

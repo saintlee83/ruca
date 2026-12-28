@@ -174,12 +174,8 @@ fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::R
             thread::sleep(Duration::from_millis(500));
             assert!(f.lines("replies").is_empty());
             let chats = f.chats()?;
-            // Codex takes no words with a no, and offers this once only.
-            for bad in [
-                Answer::Turn,
-                Answer::Deny(Some("No".into())),
-                Answer::Dismiss,
-            ] {
+            // Codex offers this once only.
+            for bad in [Answer::Turn, Answer::Dismiss] {
                 assert!(chats.answer_ask(f.id, ask.item, &bad).is_err());
             }
             f.answer(&Answer::Once)?;

@@ -106,6 +106,13 @@ fn only_what_the_chat_can_run_is_offered() {
         names(&chat, Provider::OpenCode, false),
         ["new", "model", "clear", "goal", "resume"]
     );
+    // It can go back, but not be forked.
+    chat.rewind.offered = true;
+    assert_eq!(
+        names(&chat, Provider::OpenCode, false),
+        ["new", "model", "clear", "goal", "resume"]
+    );
+    assert!(names(&chat, Provider::Codex, false).contains(&"fork"));
     // Nothing said yet, so nothing to clear, compact or leave.
     let chat = Chat::default();
     assert_eq!(

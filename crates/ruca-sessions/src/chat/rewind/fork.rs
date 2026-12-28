@@ -155,7 +155,7 @@ impl Chats {
     fn fork_point(&self, chat: Uuid, turn: u64) -> io::Result<(Provider, Point)> {
         let info = self.info(chat)?;
         let agent = info.provider;
-        if !self.rewinds(chat)? {
+        if !agent.forks() || !self.rewinds(chat)? {
             return Err(invalid("This chat can't be forked."));
         }
         if info.account.is_some_and(|account| !account.active) {
@@ -275,7 +275,7 @@ impl Chats {
     }
 
     /// The last turn before the last time the context was cleared, looking only before `turn`.
-    fn last_clear(&self, chat: &str, turn: u64) -> io::Result<u64> {
+    pub(super) fn last_clear(&self, chat: &str, turn: u64) -> io::Result<u64> {
         if !inbox::has(&self.db, "chat_context_clears")? {
             return Ok(0);
         }

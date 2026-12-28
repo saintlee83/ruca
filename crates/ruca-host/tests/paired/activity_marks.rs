@@ -276,7 +276,7 @@ async fn clearing_a_running_pane_cannot_hide_completion_with_no_new_output() -> 
         [worker.session.to_string()],
     )?;
     native.execute("UPDATE session SET state='exited'", [])?;
-    drop(owner);
+    owner.unlock()?;
     let after = result(&mut peer, "worktree.ps", json!({})).await?;
     let done = &after["worktrees"][0]["agents"][0];
     assert_eq!(done["state"], "done");

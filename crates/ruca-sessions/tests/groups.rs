@@ -1037,9 +1037,18 @@ fn a_closed_standard_output_ends_a_command_without_a_message() {
         &["bot", "list"],
         &["run", "--cwd", "a", "list"],
     ] {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let out = f.cmd(args).stdout(writer).output().unwrap();
+        let run = || {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            f.cmd(args).stdout(writer).output().unwrap()
+        };
+        let mut out = run();
+        // A program that another test starts at this moment can hold the reader as well.
+        for _ in 0..3 {
+            if out.status.success() {
+                out = run();
+            }
+        }
         assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
         assert_eq!(out.status.code(), Some(141), "{args:?}");
     }

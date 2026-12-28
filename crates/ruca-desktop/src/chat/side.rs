@@ -89,12 +89,8 @@ fn question(draft: &str) -> Option<(&'static str, String)> {
     None
 }
 
-fn forks(agent: Provider) -> bool {
-    matches!(agent, Provider::Claude | Provider::Codex)
-}
-
 fn unable(agent: Provider) -> String {
-    if forks(agent) {
+    if agent.forks() {
         return "This chat can't be forked, so it has no side chats.".to_owned();
     }
     format!("A side chat is a fork of this one, and {agent:?}'s chats can't be forked.")
@@ -102,8 +98,9 @@ fn unable(agent: Provider) -> String {
 
 /// The reply a side question goes on from now, or why it can't be asked.
 pub(super) fn reply(chats: &Chats, chat: Uuid) -> io::Result<Result<u64, String>> {
-    if !chats.rewinds(chat)? {
-        return Ok(Err(unable(chats.info(chat)?.provider)));
+    let agent = chats.info(chat)?.provider;
+    if !agent.forks() || !chats.rewinds(chat)? {
+        return Ok(Err(unable(agent)));
     }
     Ok(chats.newest_reply(chat)?.map_err(str::to_owned))
 }
@@ -130,13 +127,13 @@ impl Chat {
             let mut offers = self.offered.list(agent).iter();
             offers.any(|offer| offer.is_command() && offer.name.eq_ignore_ascii_case(name))
         };
-        (!picked && (forks(agent) || !skill())).then_some(question)
+        (!picked && (agent.forks() || !skill())).then_some(question)
     }
 
     fn side_refusal(&self, agent: Provider) -> Option<String> {
         match self.current {
             Some(_) => self.side.refusal.clone(),
-            None if self.bot.is_none() && forks(agent) => Some(NO_REPLY.to_owned()),
+            None if self.bot.is_none() && agent.forks() => Some(NO_REPLY.to_owned()),
             None => Some(unable(agent)),
         }
     }
