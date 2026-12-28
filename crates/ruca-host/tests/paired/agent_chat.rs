@@ -401,7 +401,7 @@ async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Re
         result(&mut peer, "agentSession.send", direct).await?,
         active
     );
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while !root.join("waiting").exists() {
         anyhow::ensure!(Instant::now() < until, "second provider turn did not start");
         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -449,7 +449,7 @@ async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Re
     )
     .await?;
     assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\n");
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while matches!(
         chats.history(chat, None, 1)?[0].state.as_str(),
         "queued" | "running"

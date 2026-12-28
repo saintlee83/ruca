@@ -176,9 +176,7 @@ fn copilot_waits_for_the_answer_and_goes_on_with_it() -> io::Result<()> {
             assert!(ask.subagent);
             thread::sleep(Duration::from_millis(500));
             assert!(f.lines("replies").is_empty());
-            for bad in [Answer::Turn, Answer::Deny(Some("No".into()))] {
-                assert!(f.answer(&ask, &bad).is_err());
-            }
+            assert!(f.answer(&ask, &Answer::Turn).is_err());
             assert!(f.answer(&ask, &Answer::Once)?);
             assert!(!f.answer(&ask, &Answer::Deny(None))?);
             let turn = f.settled()?;
@@ -215,6 +213,40 @@ fn copilot_waits_for_the_answer_and_goes_on_with_it() -> io::Result<()> {
                 ]
             );
             assert!(said[3].starts_with("Ruca refused a request from Copilot: "));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn what_is_said_with_a_no_to_copilot_is_the_next_message() -> io::Result<()> {
+    alone(
+        "what_is_said_with_a_no_to_copilot_is_the_next_message",
+        Provider::Copilot,
+        |f| {
+            f.send("two")?;
+            let asks = f.waiting(2)?;
+            let chats = f.chats()?;
+            chats.queue_add(f.id, "later".into())?;
+            for (ask, words) in asks.iter().zip(["Leave a.rs", "Read the wiki"]) {
+                assert!(f.answer(ask, &Answer::Deny(Some(words.into())))?);
+            }
+            assert_eq!(f.settled()?.state, "completed");
+            assert_eq!(f.lines("replies"), [chose("a", "deny"), chose("b", "deny")]);
+            let queue = chats.queue_list(f.id)?;
+            let words: Vec<_> = queue.iter().map(|message| &*message.prompt).collect();
+            assert_eq!(words, ["Leave a.rs", "Read the wiki", "later"]);
+            assert_eq!(
+                chats.queue_upcoming(f.id, 0)?.next.map(|next| next.id),
+                Some(queue[0].id)
+            );
+            assert_eq!(
+                f.said()?,
+                ["You denied this file change", "You denied this web request"]
+            );
+            chats.queue_send(f.id, queue[0].id, queue[0].revision, worker())?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.prompt, &*turn.state), ("Leave a.rs", "completed"));
             Ok(())
         },
     )

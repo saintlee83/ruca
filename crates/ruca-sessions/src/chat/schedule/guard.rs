@@ -2,7 +2,8 @@
 //! SQLite owns the registration and pause. Slot lock files are reusable. A clean-exit token can outlive a busy SQLite writer.
 use crate::{
     chat::{Chats, db_err},
-    invalid, now, private,
+    invalid, now,
+    private::{self, Locked},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -31,15 +32,7 @@ pub(crate) struct Lease {
     slot: u32,
     pub(super) token: Uuid,
     pub(crate) monitor: super::pressure::Monitor,
-    lock: File,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        // A child being spawned can briefly hold a duplicate of our open file
-        // description. Release the lease as soon as its owner finishes.
-        let _ = self.lock.unlock();
-    }
+    lock: Locked,
 }
 
 fn os_boot() -> Option<Uuid> {
@@ -82,7 +75,7 @@ fn current_boot() -> Option<Uuid> {
     *BOOT.get_or_init(os_boot)
 }
 
-fn lock_slot(root: &Path, slot: u32, create: bool) -> io::Result<Option<File>> {
+fn lock_slot(root: &Path, slot: u32, create: bool) -> io::Result<Option<Locked>> {
     let dir = root.join("scheduler-leases");
     if create {
         private::directory(&dir)?;
@@ -117,9 +110,9 @@ fn recover(db: &Connection, root: &Path, boot: Option<Uuid>) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        if let Some(mut file) = lock
+        if let Some(mut lock) = lock
             && boot.is_some_and(|b| Uuid::parse_str(&recorded).ok() == Some(b))
-            && !has_clean_token(&mut file, &token)?
+            && !has_clean_token(&mut lock.0, &token)?
         {
             db.execute("INSERT INTO scheduler_pause(id,since_ms,reason) VALUES(1,?,'unclean_host_death') ON CONFLICT(id) DO NOTHING",[now()]).map_err(db_err)?;
         }
@@ -264,12 +257,12 @@ impl Drop for Chats {
             // A different writer may outlast the SQLite busy timeout during orderly shutdown.
             // Still holding the OS lock, sign off this exact incarnation before releasing it.
             let token = lease.token.as_bytes();
-            let _ = lease
-                .lock
+            let file = &mut lease.lock.0;
+            let _ = file
                 .rewind()
-                .and_then(|()| lease.lock.write_all(token))
-                .and_then(|()| lease.lock.set_len(token.len() as u64))
-                .and_then(|()| lease.lock.sync_data());
+                .and_then(|()| file.write_all(token))
+                .and_then(|()| file.set_len(token.len() as u64))
+                .and_then(|()| file.sync_data());
         }
     }
 }
@@ -306,7 +299,7 @@ mod tests {
         let owner = store.chats().unwrap();
         let control = store.chats().unwrap();
         let lease = arm(&owner);
-        let inherited = lease.lock.try_clone().unwrap();
+        let inherited = lease.lock.0.try_clone().unwrap();
         assert_eq!(control.scheduler_status().unwrap(), None);
 
         drop(lease);

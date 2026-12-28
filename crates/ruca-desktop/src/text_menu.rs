@@ -456,7 +456,7 @@ fn run(ctx: &Context, state: &mut State, id: Id, action: Action) {
         Action::Copy => ctx.input_mut(|i| i.events.push(Event::Copy)),
         // As with the keys, text goes before an image.
         Action::Paste if no_text(text) && image_paste::menu_image(ctx) => {}
-        Action::Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        Action::Paste => image_paste::menu_text(ctx),
         Action::SelectAll => select_all(ctx, id),
     }
 }

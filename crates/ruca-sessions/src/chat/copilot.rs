@@ -11,12 +11,13 @@ use super::{
     invalid, live,
     model_list::Listed,
     options::Options,
-    params, steps, subagents, wire,
+    params, rewind, steps, subagents, wire,
 };
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     process::Child,
+    sync::mpsc,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -26,6 +27,12 @@ pub(super) type Version = (u64, u64, u64);
 const OLDEST: Version = (1, 0, 88);
 /// From this one Copilot enforces the permission mode itself, through its `allow_all` option.
 const ENFORCES: Version = (1, 0, 119);
+/// Up to 1.0.89-0 the session that is forked loses all it held. `read_version` does not tell that
+/// one from 1.0.89, which would do.
+pub(super) const FORKS: Version = (1, 0, 90);
+pub(super) const CANT_FORK: &str = "To go back in a Copilot chat, Ruca needs Copilot CLI 1.0.90 or later. Update Copilot, then try again.";
+/// It takes less than a second, unless it first has to unpack itself.
+const FORKING: Duration = Duration::from_secs(60);
 
 /// The first would widen Ask, the second ends `copilot --acp` at its start.
 pub(super) const PERMISSION_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
@@ -73,6 +80,100 @@ pub(super) fn old_enough(version: Version) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Copies a session up to the event `until`, which stays out, or all of it, and gives the ID of
+/// the copy. ACP has no way to do that, but the server Copilot's own SDK drives has one. Nothing is
+/// sent to a model, and it needs no sign-in.
+pub(super) fn fork(
+    agent: &super::delegation::Agent,
+    session: &str,
+    until: Option<&str>,
+) -> io::Result<String> {
+    let mut cmd = agent.command();
+    for name in PERMISSION_ENV {
+        cmd.env_remove(name);
+    }
+    // Without `--no-auto-update`, with which it is the version once installed and not the newest one
+    // it fetched since, that the turns run in.
+    let mut child = cmd
+        .args(["--headless", "--stdio"])
+        .current_dir(".")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let diagnostics = super::last_words(child.stderr.take().unwrap());
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut params = json!({"sessionId":session});
+    if let Some(until) = until {
+        params["toEventId"] = until.into();
+    }
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut ask = |id: u64, method: &str, params: Value| {
+            let asked = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            let asked = asked.to_string();
+            write!(input, "Content-Length: {}\r\n\r\n{asked}", asked.len())?;
+            input.flush()?;
+            answered(&mut output, id)
+        };
+        // Only the program that forks can say for certain which version it is.
+        let answer = ask(1, "status.get", json!({})).and_then(|status| {
+            let version = status["result"]["version"].as_str().and_then(read_version);
+            match version {
+                Some(version) if version >= FORKS => ask(2, "sessions.fork", params),
+                _ => Err(invalid(CANT_FORK)),
+            }
+        });
+        let _ = send.send(answer);
+        // Its input ends here, and with it the server.
+    });
+    let answer = answer.recv_timeout(FORKING);
+    let answer = answer.unwrap_or_else(|_| Err(invalid("Copilot did not answer")));
+    let copy = answer.and_then(|answer| {
+        let copy = answer["result"]["sessionId"].as_str();
+        let copy = copy.filter(|id| Provider::Copilot.valid_session(id));
+        copy.map(str::to_owned).ok_or_else(|| {
+            let why = answer["error"]["message"].as_str();
+            invalid(why.unwrap_or("no reason given"))
+        })
+    });
+    let mut forked = String::new();
+    end(child, copy.map(|copy| forked = copy), diagnostics)?;
+    Ok(forked)
+}
+
+/// The answer to a request, which comes with its length in a header of its own.
+fn answered(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
+    let gone = || invalid("Copilot ended before it answered");
+    loop {
+        let (mut length, mut line) = (0, String::new());
+        while line != "\r\n" {
+            line.clear();
+            if output.by_ref().take(4096).read_line(&mut line)? == 0 {
+                return Err(gone());
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().map_err(io::Error::other)?;
+            }
+        }
+        if length > FRAME_LIMIT as u64 {
+            return Err(invalid("A Copilot message exceeds 32 MiB"));
+        }
+        let mut frame = Vec::new();
+        output.by_ref().take(length).read_to_end(&mut frame)?;
+        if frame.len() as u64 != length {
+            return Err(gone());
+        }
+        let frame = wire::parse(&frame)?;
+        if frame["id"] == id && frame["method"].is_null() {
+            return Ok(frame);
+        }
+    }
 }
 
 /// What `initialize` says of Ruca.
@@ -554,7 +655,7 @@ impl Chats {
         &self,
         chat: &Conversation,
         sid: Uuid,
-        previous: Option<&str>,
+        (agent, previous): (&super::delegation::Agent, Option<&str>),
         (chosen, version, tools): (&Options, Version, Vec<Value>),
         message: Message,
         (input, output): (impl Write + Send + 'static, impl BufRead),
@@ -611,17 +712,25 @@ impl Chats {
         let full_access = enforced == Some("on");
 
         // Copilot may not keep a session nothing was said in, so its ID waits for the first words.
-        let mut saved = previous.is_some();
+        // They also say that the model has the message.
+        let home = rewind::session_home(Provider::Copilot, &agent.command(), &chat.cwd);
+        let mut saved = false;
         let save = |saved: &mut bool| -> io::Result<()> {
-            if !*saved {
+            if *saved {
+                return Ok(());
+            }
+            if previous.is_none() {
                 self.db
                     .execute(
                         "UPDATE chats SET thread=? WHERE id=?",
                         params![session, chat.id.to_string()],
                     )
                     .map_err(db_err)?;
-                *saved = true;
             }
+            if let Some(home) = &home {
+                self.session_reached(sid, session, home)?;
+            }
+            *saved = true;
             Ok(())
         };
         let store = |answer: &str| {

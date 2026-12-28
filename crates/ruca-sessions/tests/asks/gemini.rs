@@ -66,7 +66,7 @@ fn a_plain_message_asks_and_goes_on_in_its_session() -> io::Result<()> {
         Provider::Gemini,
         |f| {
             for (answer, option, made) in [
-                (Answer::Deny(None), "cancel", false),
+                (Answer::Deny(Some("Use mkdir".into())), "cancel", false),
                 (Answer::Once, "proceed_once", true),
             ] {
                 f.send("run")?;
@@ -91,6 +91,8 @@ fn a_plain_message_asks_and_goes_on_in_its_session() -> io::Result<()> {
                     .collect();
                 assert_eq!(steps, [("Ran", "touch made")]);
             }
+            let next = f.chats()?.queue_list(f.id)?;
+            assert_eq!((next.len(), &*next[0].prompt), (1, "Use mkdir"));
             // Nothing of the old messages, which it told again, is in the answer.
             let turn = f.turn("hello")?;
             assert_eq!(said(&turn), ("completed", "new answer", ""));
