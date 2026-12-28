@@ -194,7 +194,21 @@ impl Chats {
         editor: Uuid,
         prompt: Option<String>,
     ) -> io::Result<()> {
+        self.queue_edit_held_with(chat, id, revision, editor, prompt, None)
+    }
+
+    /// The same, and the message then has these `images`, if there are any to be said.
+    pub fn queue_edit_held_with(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        revision: u32,
+        editor: Uuid,
+        prompt: Option<String>,
+        images: Option<&[Uuid]>,
+    ) -> io::Result<()> {
         self.check_manual(chat)?;
+        super::super::images::validate(&self.db, chat, images.unwrap_or_default())?;
         let key = key(editor)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
@@ -217,7 +231,7 @@ impl Chats {
         if deleted != 1 {
             return Err(changed());
         }
-        let files = self.change_queued(chat, id, revision, prompt)?;
+        let files = self.change_queued(chat, id, revision, prompt, images)?;
         tx.commit().map_err(db_err)?;
         self.discard_unused_attachments(chat, files);
         Ok(())

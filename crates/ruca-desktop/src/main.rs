@@ -7683,7 +7683,15 @@ mod tests {
             .input_mut()
             .events
             .push(egui::Event::Text("from-first".into()));
-        harness.run_steps(2);
+        // The button waits for a look at what is checked out.
+        for _ in 0..200 {
+            harness.run_steps(2);
+            let create = harness.get_by_label("Create");
+            if !egui_kittest::kittest::NodeT::accesskit_node(&create).is_disabled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         harness.get_by_label("Create").click();
         for _ in 0..200 {
             harness.run_steps(2);

@@ -21,7 +21,7 @@ use std::{
 const FIELD: &str = "Type your answer";
 const CLIP: &str = "Attach files to this answer";
 const ENDED: &str =
-    "The question ended before your answer was sent. What is listed here was not used.";
+    "The agent stopped waiting before your answer was sent. What is listed here was not used.";
 
 fn file(root: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     let path = root.join(name);
@@ -155,7 +155,10 @@ fn a_question_that_ended_gives_back_what_was_attached() -> io::Result<()> {
     let answer = f.answer(&second).unwrap();
     assert_eq!(answer["picked"], json!([{"options":[1],"other":""}]));
 
-    // Only the user puts it into the message.
+    // Only the user puts it into the message. The button moves when the card goes.
+    until(&mut h, "the end of the card", |h| {
+        h.state().asks.card.is_none() && h.state().asks.work.is_none()
+    });
     press(&mut h, "Add to message");
     assert_eq!(h.state().composer(), "My draft\n\nRead this");
     until(&mut h, "the copy", |h| has(h, "Copy · notes.txt · 4 B"));
@@ -372,11 +375,19 @@ fn a_picture_is_pasted_beside_words_that_are_still_composed() -> io::Result<()> 
     });
     ime(&mut h, ImeEvent::Preedit("그림".into()));
     ime(&mut h, ImeEvent::Commit("그림".into()));
+    // Another one that was copied with words.
+    let bytes = png.clone();
+    image_paste::inject_beside(&h.ctx, Box::new(move || Ok(bytes)));
+    let words = clipboard::paste_event(&h.ctx, Some("이야".into()), false);
+    h.input_mut().events.push(words.unwrap());
+    until(&mut h, "both pictures", |h| {
+        h.query_all_by_label_contains("Pasted image.png · ").count() == 2
+    });
     assert!(h.state().pictures.is_empty());
     press(&mut h, "Submit");
     until(&mut h, "the answer", |_| f.answer(&item).is_some());
     let answer = f.answer(&item).unwrap();
-    assert_eq!(brought(&answer, 0, &[&png])?, "이 그림");
+    assert_eq!(brought(&answer, 0, &[&png, &png])?, "이 그림이야");
     Ok(())
 }
 

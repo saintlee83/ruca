@@ -175,7 +175,7 @@ fn body(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui)) {
         .show(ui, show);
 }
 
-/// `before`: an earlier rewind of the chat could still be undone.
+/// `before`: an earlier rewind of the chat can be undone until this one.
 fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
     let mut lines = vec![
         "Discard this message and everything after it. The message returns to the composer so you can edit and resend it."
@@ -214,7 +214,7 @@ fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
         lines.push("File changes on disk are kept.".to_owned());
     }
     lines.push(
-        "You can undo this for 30 days, or until the chat goes on: with your next message, another rewind or a cleared context. What went stays in Ruca's data until then, and is deleted after that."
+        "You can undo this for 30 days, or until the chat goes on: when the agent gets your next message, with another rewind or a cleared context. What went stays in Ruca's data until then, and is deleted after that."
             .to_owned(),
     );
     if before {
@@ -269,7 +269,7 @@ impl Chat {
             question.found = Some(found.map_err(|e| e.to_string()));
         }
         question.files.poll();
-        let before = self.rewind.undo.offered(question.chat);
+        let undo = &self.rewind.undo;
         let mut go = false;
         let modal = egui::Modal::new(id)
             .frame(controls::dialog_frame(ctx))
@@ -290,6 +290,7 @@ impl Chat {
                         None => text(ui, "Checking this chat…", p.muted_foreground),
                         Some(Err(why)) => text(ui, why, p.destructive),
                         Some(Ok(shown)) => {
+                            let before = undo.ended_by(shown.chat, shown.turn);
                             for line in told(shown, question.files.chosen, before) {
                                 text(ui, &line, p.muted_foreground);
                             }
