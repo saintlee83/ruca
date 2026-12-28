@@ -77,7 +77,7 @@ fn linear_setup_and_github_cli_share_an_optional_step_without_network_or_token_e
         .build_state(|ctx, app: &mut Desktop| app.onboarding_dialog(ctx), app);
     crate::configure_style(&h.ctx);
     h.run_steps(5);
-    h.get_by_label("GitHub CLI");
+    h.get_by_label("GitHub");
     h.get_by_label("Install gh");
     h.get_by_label("Setup available");
     h.get_by_label("Set up Linear").click();

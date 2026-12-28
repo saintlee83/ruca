@@ -1,5 +1,5 @@
 //! Upload an image to the selected GitHub repository for use in an issue or pull request.
-use super::{access, invalid, issues::Remote, read_json, request, work_items::Source};
+use super::{access, invalid, issues::Remote, needed, read_json, request, work_items::Source};
 use crate::accounts::Access;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
@@ -80,12 +80,7 @@ pub fn upload_bytes(
     if reader.is_some_and(|reader| *reader != selected) {
         return Err(Remote::Project.changed());
     }
-    let credential = selected.token.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Select a GitHub account before uploading an image",
-        )
-    })?;
+    let credential = selected.token.ok_or_else(|| needed("upload an image"))?;
     send(
         &repository,
         "https://uploads.github.com/user-attachments/assets",
@@ -150,6 +145,9 @@ pub(super) fn send_selected(
         .send()
         .map_err(io::Error::other)?;
     if !response.status().is_success() {
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            crate::accounts::gh_sign_in::refused(Some(credential));
+        }
         return Err(io::Error::other(match response.status().as_u16() {
             status @ (401 | 403 | 404) => format!(
                 "GitHub could not upload this image with the selected account (HTTP {status}). Attach it on GitHub or use an image URL."

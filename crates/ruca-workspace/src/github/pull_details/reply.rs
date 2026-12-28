@@ -4,7 +4,7 @@
 use super::{Header, Revision, access};
 use crate::{
     accounts::Access,
-    github::{HttpFailure, ReviewAction, check_body, issues::Remote, read_json, request},
+    github::{HttpFailure, ReviewAction, check_body, issues::Remote, needed, read_json, request},
     invalid,
 };
 use reqwest::Method;
@@ -111,10 +111,7 @@ impl Revision {
             }
         };
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Configure a GitHub account, GH_TOKEN or GITHUB_TOKEN to comment.",
-            ));
+            return Err(needed("comment"));
         }
         let now = Header::read_at(base, self.number, token)?;
         if now.revision.id != self.id {

@@ -16,7 +16,7 @@ cargo run --locked -p ruca-desktop
 
 On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app, and asks first if a file has unsaved changes, text for GitHub is unsent, or your settings and tabs could not be saved. A running terminal can stay alive and reconnect when you return.
 
-Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. The steps for a browser tab and a task source stay done. Ruca looks for a task source while the guide or the wizard is open: a sign-in of the GitHub CLI, or a key for Linear. The step for the setup script is done when a Git project has a local script, or when you allowed the script of its repository to always run. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
+Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. The steps for a browser tab and a task source stay done. Ruca looks for a task source while the guide or the wizard is open: a sign-in that GitHub accepts, or a key for Linear. The step for the setup script is done when a Git project has a local script, or when you allowed the script of its repository to always run. **Review setup** reopens the first-launch wizard. The optional Tasks step says which GitHub sign-in Ruca uses, or how to get one, and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
 When you reopen Ruca, it checks the previous window bounds against the connected displays. If a monitor was removed, the operating system chooses a new position. Wayland controls window placement and Ruca restores only the size.
 
@@ -428,7 +428,17 @@ Comments, texts, labels, people and the state of an issue or pull request are on
 
 To add an image to a comment or description of a GitHub issue or pull request, choose **Attach image** or paste it into the text. One picture file that you copied in the Finder or another file manager can be pasted too. Ruca uploads it to the same repository right away, with the account selected for the project (for an item of a GitHub project only if that account read the project), and adds its link at the end of your text. PNG, JPEG, GIF, WebP and SVG files up to 10 MiB work. GitHub decides whether your account may upload images. Like every picture from the web, it then appears after you choose **Load image**.
 
-You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, configure a GitHub account or provide `GH_TOKEN` or `GITHUB_TOKEN` with read access.
+You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, and for everything that changes something on GitHub, sign in.
+
+If you have signed in to the GitHub CLI with `gh auth login`, Ruca uses that login, also when you start it from the Dock. **Settings → Integrations** says which sign-in is used and where it comes from. **Sign in to GitHub** there runs `gh auth login` in a terminal of the open workspace. Ruca takes the first of these:
+
+1. The sign-in you chose for the project, or for all projects, under **Settings → Integrations** or with `ruca account`.
+2. `GH_TOKEN` or `GITHUB_TOKEN`, from the environment in which Ruca was started or from your login shell.
+3. The active login of the GitHub CLI for github.com.
+
+If the GitHub CLI has several logins, choose one for all projects or for the open project. Without a choice, Ruca follows `gh auth switch`. The GitHub CLI keeps its tokens. Ruca asks for one every few minutes while it is needed, keeps it in memory only, and does not pass it to terminals, agents or scripts. Ruca does not run a `gh` that is in a registered project or that other users of the computer can change.
+
+The login of the GitHub CLI is only for the Ruca window. The `ruca` command uses it if you choose it, for all projects or for one. A host for paired devices uses it only for a project for which you choose it, once you have started the host again. For GitHub Enterprise, add an account with `ruca account`: a login for another host is never sent to github.com.
 
 ### Browser
 

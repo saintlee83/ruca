@@ -10,6 +10,7 @@ use super::{
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
     lookup::page_rows,
     manage::{GraphFailure, graph_operation, node_id, validate_reviewers},
+    needed,
     pull_details::Revision,
     read_json, remote_slug, request,
 };
@@ -333,10 +334,7 @@ impl Item {
     ) -> io::Result<Value> {
         change.check()?;
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Configure a GitHub account, GH_TOKEN or GITHUB_TOKEN to change this item.",
-            ));
+            return Err(needed("change this item"));
         }
         let unsent = |error: io::Error| {
             io::Error::new(

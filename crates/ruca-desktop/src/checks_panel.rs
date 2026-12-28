@@ -953,7 +953,9 @@ fn error_state(ui: &mut Ui, error: &io::Error, loading: bool) -> bool {
             .size(12.0)
             .color(p.muted_foreground),
     );
-    if error.kind() == io::ErrorKind::PermissionDenied {
+    if ruca_workspace::github::sign_in_helps(error) {
+        crate::settings::github_way(ui);
+    } else if error.kind() == io::ErrorKind::PermissionDenied {
         ui.small("Check the selected GitHub account and its repository access.");
     }
     controls::ghost_button(ui, !loading, "Retry").clicked()

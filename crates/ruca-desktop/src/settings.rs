@@ -3,6 +3,7 @@
 mod agent_docs;
 pub(crate) mod fork_sync;
 mod general;
+mod github_sign_in;
 mod integrations;
 #[cfg(test)]
 mod jira_case;
@@ -25,6 +26,7 @@ use crate::shortcuts::{self, Command};
 use crate::terminal::feel::settings as feel;
 use crate::theme;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
+pub(crate) use github_sign_in::{way as github_way, way_asked as github_way_asked};
 pub(crate) use integrations::Integrations;
 pub(crate) use layout::{
     card, end_row_before_combo, group, group_with, named, quiet, row, section,
@@ -42,8 +44,12 @@ pub(crate) fn tool(name: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Checks this machine and the open workspace, as `ruca doctor` does.
-pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
-    use ruca_workspace::diagnostics;
+pub(crate) fn diagnose(
+    store: &ruca_workspace::Store,
+    workspace: Option<&Path>,
+    project: Option<&Path>,
+) -> Vec<Check> {
+    use ruca_workspace::{accounts::gh_sign_in, diagnostics};
     let line = |status: &str, message: String| (status.to_owned(), message);
     let mut checks = vec![match tool("git") {
         Some(path) => line("pass", format!("git found at {}.", path.display())),
@@ -52,17 +58,12 @@ pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
             "git is missing on PATH: repositories cannot be read.".into(),
         ),
     }];
-    let token = ["GH_TOKEN", "GITHUB_TOKEN"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
-    checks.push(if token {
-        line("pass", "A GitHub token is set.".into())
-    } else {
-        line(
+    checks.push(match gh_sign_in::describe(store, project) {
+        Ok(label) => line("pass", format!("GitHub requests use {label}.")),
+        Err(why) => line(
             "warn",
-            "Neither GH_TOKEN nor GITHUB_TOKEN is set: GitHub allows 60 requests an hour without one."
-                .into(),
-        )
+            format!("GitHub allows 60 requests an hour without a sign-in. For one, {why}."),
+        ),
     });
     let Some(path) = workspace else {
         return checks;
@@ -186,6 +187,7 @@ impl Pane {
             Self::Integrations => &[
                 "Task sources",
                 "GitHub",
+                "Sign-in for all projects",
                 "GitLab",
                 "Linear",
                 "Jira",
@@ -478,7 +480,7 @@ impl Pane {
                 "notify background quiet agent task complete needs input permission question bell test storage disk space"
             }
             Self::Integrations => {
-                "task sources github gitlab gh glab linear jira api rate limits budget cli accounts pr check frequency"
+                "task sources github gitlab gh glab linear jira api rate limits budget cli accounts sign in login token pr check frequency"
             }
             Self::Shortcuts => {
                 "keyboard shortcuts keys bindings hotkeys keybinds keybindings keymaps hot keys key bindings key maps"
@@ -2402,13 +2404,15 @@ mod tests {
     #[test]
     fn diagnostics_cover_the_machine_and_what_the_workspace_needs() -> std::io::Result<()> {
         // Without a workspace: Git and the GitHub token.
-        let machine = diagnose(None);
+        let profile = tempfile::tempdir()?;
+        let store = ruca_workspace::Store::new(profile.path().join("profile"));
+        let machine = diagnose(&store, None, None);
         assert_eq!(machine.len(), 2);
         assert!(machine[0].1.starts_with("git "));
 
         let folder = tempfile::tempdir()?;
         std::fs::write(folder.path().join("Cargo.toml"), "[package]\n")?;
-        let checks = diagnose(Some(folder.path()));
+        let checks = diagnose(&store, Some(folder.path()), None);
         let said = |part: &str| checks.iter().any(|(_, message)| message.contains(part));
         assert!(said("(required by Cargo.toml)"), "{checks:?}");
         assert!(said("available on the workspace volume"), "{checks:?}");
@@ -2416,7 +2420,7 @@ mod tests {
         assert!(checks.iter().all(|(status, _)| known(status)));
 
         // A workspace that is gone is reported, not hidden.
-        let gone = diagnose(Some(&folder.path().join("gone")));
+        let gone = diagnose(&store, Some(&folder.path().join("gone")), None);
         assert!(gone[2].1.starts_with("The workspace could not be checked"));
         Ok(())
     }

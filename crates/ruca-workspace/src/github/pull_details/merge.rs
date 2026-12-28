@@ -3,7 +3,7 @@
 
 use super::{Header, PullAction, Revision, access, invalid};
 use crate::accounts::Access;
-use crate::github::{HttpFailure, MergeStrategy, STACK_MERGE, check_no_stack};
+use crate::github::{HttpFailure, MergeStrategy, STACK_MERGE, check_no_stack, needed};
 use std::{io, path::Path};
 
 /// What the user confirms: one revision, its branches and the account that read it.
@@ -61,10 +61,7 @@ impl Reviewed {
 
     fn merge_at(&self, base: &str, token: Option<&str>, strategy: MergeStrategy) -> io::Result<()> {
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Select a GitHub account, or set GH_TOKEN or GITHUB_TOKEN, to merge pull requests.",
-            ));
+            return Err(needed("merge pull requests"));
         }
         let number = self.revision.number;
         let read = || Header::read_at(base, number, token);

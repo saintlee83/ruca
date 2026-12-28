@@ -10,7 +10,7 @@ use super::{
 use crate::{
     accounts::Access,
     github::{
-        manage,
+        manage, needed,
         timeline::{self, Timeline},
     },
 };
@@ -257,10 +257,7 @@ impl Revision {
         mark: Mark,
     ) -> io::Result<State> {
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Select a GitHub account, or set GH_TOKEN or GITHUB_TOKEN, to change comments.",
-            ));
+            return Err(needed("change comments"));
         }
         let read = || -> io::Result<State> {
             let data = manage::graph_operation(base, NODE, None, json!({"id":node}), token)?;

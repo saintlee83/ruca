@@ -168,8 +168,9 @@ impl Desktop {
         self.start_terminal_in_group(ctx, workspace, argv, beside, second, None);
     }
 
-    /// The first terminal of a new workspace, whose command runs the setup script first.
-    pub(crate) fn start_after_setup(
+    /// The first terminal of a new workspace, whose command runs the setup script first, or a
+    /// program that needs variables of its own.
+    pub(crate) fn start_with_variables(
         &mut self,
         ctx: &egui::Context,
         workspace: PathBuf,

@@ -22,6 +22,7 @@ pub mod sidebar;
 pub mod timeline;
 pub mod work_items;
 
+use crate::accounts::gh_sign_in::needed;
 use crate::api::read_json;
 use crate::{canonical_path, git, invalid};
 use reqwest::{Method, header::ACCEPT};
@@ -120,11 +121,7 @@ fn token(path: &Path) -> io::Result<Option<String>> {
 }
 
 fn access(path: &Path) -> io::Result<crate::accounts::Access> {
-    crate::accounts::access(
-        crate::accounts::Service::Github,
-        path,
-        &["GH_TOKEN", "GITHUB_TOKEN"],
-    )
+    crate::accounts::access(crate::accounts::Service::Github, path, &[])
 }
 
 fn api_request(
@@ -144,21 +141,47 @@ fn api_request(
     }
 }
 
-/// The status, and what GitHub said about it: one line to show, empty if it said nothing.
+/// The status, what GitHub said about it (one line to show, empty if it said nothing), and how to
+/// sign in if the request had no sign-in and one may help.
 #[derive(Debug)]
-pub(crate) struct HttpFailure(pub u16, pub String);
+pub(crate) struct HttpFailure(pub u16, pub String, pub Option<String>);
+impl HttpFailure {
+    /// Not on the thread that draws: this can ask the GitHub CLI.
+    fn new(status: u16, said: String, token: Option<&str>) -> Self {
+        let way = (token.is_none() && matches!(status, 401 | 403 | 404 | 429))
+            .then(crate::accounts::gh_sign_in::way);
+        if status == 401 {
+            crate::accounts::gh_sign_in::refused(token);
+        }
+        Self(status, said, way)
+    }
+}
 impl std::fmt::Display for HttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let hint = match self.0 {
-            401 => {
-                "The sign-in of the selected account is not valid or has expired. Renew it and try again."
-            }
-            _ => "Check repository access and API rate limits.",
-        };
-        write!(f, "GitHub returned HTTP {}. {hint}", self.0)
+        write!(f, "GitHub returned HTTP {}. ", self.0)?;
+        match (self.0, &self.2) {
+            (_, Some(way)) => write!(
+                f,
+                "Private repositories and more than 60 requests an hour need a sign-in: {way}."
+            ),
+            (401, None) => f.write_str(
+                "The GitHub sign-in that Ruca used is not valid or has expired. Renew it and try again.",
+            ),
+            _ => f.write_str("Check repository access and API rate limits."),
+        }
     }
 }
 impl std::error::Error for HttpFailure {}
+
+/// Whether another sign-in, or a first one, may solve this error of a request to GitHub.
+pub fn sign_in_helps(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|cause| {
+        cause.is::<crate::accounts::gh_sign_in::Needed>()
+            || cause
+                .downcast_ref::<HttpFailure>()
+                .is_some_and(|HttpFailure(status, _, way)| *status == 401 || way.is_some())
+    })
+}
 
 /// The words of a refusal, made safe to show. None if they repeat the sign-in, as they go to
 /// paired devices too.
@@ -188,10 +211,7 @@ fn request(
     token: Option<&str>,
 ) -> io::Result<reqwest::blocking::Response> {
     if method != Method::GET && token.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Set GH_TOKEN or GITHUB_TOKEN to update this GitHub repository",
-        ));
+        return Err(needed("update this repository"));
     }
     let write = method != Method::GET
         && body
@@ -224,7 +244,7 @@ fn request(
         let status = response.status().as_u16();
         return Err(io::Error::new(
             kind,
-            HttpFailure(status, said(response, token)),
+            HttpFailure::new(status, said(response, token), token),
         ));
     }
     Ok(response)
@@ -617,7 +637,7 @@ impl PullAction<'_> {
             let forbidden = error
                 .get_ref()
                 .and_then(|cause| cause.downcast_ref())
-                .is_some_and(|HttpFailure(status, _)| *status == 403);
+                .is_some_and(|HttpFailure(status, ..)| *status == 403);
             match self {
                 Self::Merge { number, .. } if forbidden => Self::Show(*number)
                     .send(base_url, token)
@@ -761,7 +781,7 @@ mod tests {
             });
             let error = result.unwrap_err();
             let cause = error.get_ref().unwrap().downcast_ref();
-            let HttpFailure(status, said) = cause.unwrap();
+            let HttpFailure(status, said, _) = cause.unwrap();
             assert_eq!(*status, 422);
             said.clone()
         };
@@ -771,6 +791,39 @@ mod tests {
         assert_eq!(said("No s3\u{200b}cret here", Value::Null), "");
         assert_eq!(said("", json!(["Bearer s3cret"])), "");
         assert_eq!(said("", json!(["Only this."])), "Only this");
+    }
+
+    #[test]
+    fn a_failure_that_a_sign_in_may_solve_names_it_first() {
+        let read = |status, token: Option<&str>| {
+            let steps = vec![(status, String::new())];
+            let (result, _) = service_test::serve(steps, |origin| {
+                request(Method::GET, origin, "/x", "*/*", None, token)
+            });
+            let error = result.unwrap_err();
+            (sign_in_helps(&error), error.to_string())
+        };
+        for status in [401, 403, 404, 429] {
+            let (helps, text) = read(status, None);
+            assert!(helps && text.contains("need a sign-in: "), "{text}");
+        }
+        assert!(!read(500, None).0);
+        // With one, only a sign-in that has expired is the reason for sure.
+        let (helps, text) = read(401, Some("s3cret"));
+        assert!(helps && text.contains("has expired") && !text.contains("s3cret"));
+        assert!(!read(404, Some("s3cret")).0);
+        // `gh` is asked for a new token after a 401 only.
+        for (status, asked) in [(401, true), (404, false)] {
+            let token = format!("s3cret-{status}");
+            let forgotten = crate::accounts::gh_sign_in::tests::forgotten_after(&token, || {
+                read(status, Some(&token));
+            });
+            assert_eq!(forgotten, asked);
+        }
+        let nobody = request(Method::POST, "http://unused", "/x", "*/*", None, None);
+        let error = nobody.unwrap_err();
+        assert!(sign_in_helps(&error));
+        assert!(error.to_string().starts_with("Sign in to GitHub to "));
     }
 
     #[test]

@@ -3,7 +3,9 @@
 mod stack;
 pub use stack::{Parent, Parents, parents, stack_again};
 
-use super::{HttpFailure, PullAction, api_pulls, checks, invalid, read_json, request, sidebar};
+use super::{
+    HttpFailure, PullAction, api_pulls, checks, invalid, needed, read_json, request, sidebar,
+};
 use crate::{comparison::files_command, git, index::remote};
 use reqwest::{Method, Url};
 use serde_json::Value;
@@ -184,10 +186,7 @@ fn status(error: &io::Error) -> Option<u16> {
 /// Reads what a pull request of the checked-out branch starts from. Changes nothing.
 pub fn prepare(path: &Path, repository: &Repository) -> io::Result<Start> {
     if repository.token.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Set GH_TOKEN or GITHUB_TOKEN to create a pull request.",
-        ));
+        return Err(needed("create a pull request"));
     }
     let (branch, commit, push_url) = checked_out(path)?;
     let base = repository.get("")?["default_branch"]

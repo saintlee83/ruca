@@ -154,6 +154,7 @@ fn exercise() -> io::Result<()> {
     };
     let home = state.display();
     // As in the host and the command line, which never read the shell.
+    assert_eq!(shell_env::variable("OTHER_TOKEN"), None);
     let none = format!("token= other= lang= sock= profile={home}\n0\n");
     shell_env::choose(&["API_TOKEN".into(), "RUCA_HOME".into()]);
     assert_eq!(turn(None)?, none);
@@ -167,6 +168,12 @@ fn exercise() -> io::Result<()> {
     let named = format!("token={SECRET} other= lang=ko_KR.UTF-8 sock=/agent profile={home}\n0\n");
     assert_eq!(turn(None)?, named);
     assert_eq!(settled(), Status::Read);
+    // The window signs in with one that names a token, whether or not chats get it.
+    assert_eq!(
+        shell_env::variable("OTHER_TOKEN").as_deref(),
+        Some("other".as_ref())
+    );
+    assert_eq!(shell_env::variable("NOT_SET"), None);
     chats.add_account(Provider::Claude, "work", None)?;
     let own = turn(Some("work"))?;
     assert!(own.starts_with("token= other= lang=ko_KR.UTF-8 sock= "));

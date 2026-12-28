@@ -1,6 +1,7 @@
 //! Repository and account metadata, branch-specific pulls and commit-pinned PR file contents.
 use super::{
-    PullAction, check_commit, invalid, read_json, remote_slug, repository_url, request, token,
+    PullAction, check_commit, invalid, needed, read_json, remote_slug, repository_url, request,
+    token,
 };
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
@@ -79,10 +80,7 @@ pub(super) fn lookup(base: &str, token: Option<&str>, action: Lookup<'_>) -> io:
     match action {
         Lookup::Auth => {
             if token.is_none() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Configure a token for the selected GitHub account",
-                ));
+                return Err(needed("check the account"));
             }
             let v: Value = read_json(request(Method::GET, origin, "/user", ACCEPT, None, token)?)?;
             if v["id"].as_u64().is_none_or(|n| n == 0)

@@ -575,8 +575,10 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.colored_label(p.destructive, error.to_string());
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                ui.label("Check that your GitHub account or GH_TOKEN / GITHUB_TOKEN has read access to this repository.");
+            if ruca_workspace::github::sign_in_helps(error) {
+                crate::settings::github_way(ui);
+            } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+                ui.label("Check that your GitHub sign-in has read access to this repository.");
             }
             controls::ghost_button(ui, true, "Retry").clicked()
         })

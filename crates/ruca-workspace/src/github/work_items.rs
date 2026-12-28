@@ -81,6 +81,8 @@ fn search_error(error: io::Error) -> io::Error {
     let status = error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<HttpFailure>())
+        // Without a sign-in it says how to get one.
+        .filter(|failure| failure.0 == 422 || failure.2.is_none())
         .map(|failure| failure.0);
     match status {
         Some(422) => invalid(

@@ -1,9 +1,11 @@
 //! Local profile and tool discovery. The two provider requests require a separate click.
-use super::{Desktop, Icon, RichText, Ui, card, controls, egui, group, icons, quiet, theme};
-use crate::job::Job;
+use super::{
+    Desktop, Icon, RichText, Ui, card, controls, egui, github_sign_in, group, icons, quiet, theme,
+};
+use crate::{github_refresh::OnReturn, job::Job};
 use ruca_workspace::{
     Store,
-    accounts::{Accounts, Service},
+    accounts::{Accounts, Service, gh_sign_in},
     github::{
         checks::refresh::{Cadence, Policy},
         lookup::{self, Lookup},
@@ -22,6 +24,10 @@ pub(crate) struct Integrations {
     scope: Option<(Option<PathBuf>, Option<PathBuf>)>,
     loading: Option<Job<Snapshot>>,
     snapshot: Option<io::Result<Snapshot>>,
+    /// The last frame that had the page, to read it again when it comes back.
+    drawn: u64,
+    on_return: OnReturn,
+    sign_in: github_sign_in::Choosing,
     github: Quota,
     gitlab: Quota,
     saving: Option<Job<Policy>>,
@@ -30,13 +36,14 @@ pub(crate) struct Integrations {
 
 struct Snapshot {
     accounts: BTreeMap<Service, String>,
+    github: github_sign_in::Found,
     gh: Option<PathBuf>,
     glab: Option<PathBuf>,
     policy: Policy,
 }
 
 const PROVIDERS: [(Service, &str, &str); 4] = [
-    (Service::Github, "GitHub", "GH_TOKEN or GITHUB_TOKEN"),
+    (Service::Github, "GitHub", ""),
     (Service::Gitlab, "GitLab", "GITLAB_TOKEN"),
     (Service::Linear, "Linear", "LINEAR_API_KEY"),
     (
@@ -57,6 +64,7 @@ fn account_label(accounts: &Accounts, project: Option<&Path>) -> Option<String> 
 }
 
 fn snapshot(store: &Store, project: Option<&Path>) -> io::Result<Snapshot> {
+    gh_sign_in::try_again();
     let accounts = store
         .accounts()?
         .into_iter()
@@ -64,6 +72,7 @@ fn snapshot(store: &Store, project: Option<&Path>) -> io::Result<Snapshot> {
         .collect();
     Ok(Snapshot {
         accounts,
+        github: github_sign_in::find(store, project)?,
         gh: super::tool("gh"),
         glab: super::tool("glab"),
         policy: store.github_check_policy()?,
@@ -144,12 +153,19 @@ impl Integrations {
         workspace: Option<&Path>,
         project: Option<&Path>,
     ) {
-        let store = store.clone();
-        let project = project.map(Path::to_owned);
-        self.scope = Some((workspace.map(Path::to_owned), project.clone()));
+        self.scope = Some((workspace.map(Path::to_owned), project.map(Path::to_owned)));
         self.github = Quota::default();
         self.gitlab = Quota::default();
+        self.sign_in.error = None;
         self.snapshot = None;
+        self.read(ctx, store, project);
+    }
+
+    /// What is shown stays until the answer.
+    fn read(&mut self, ctx: &egui::Context, store: &Store, project: Option<&Path>) {
+        let store = store.clone();
+        let project = project.map(Path::to_owned);
+        self.on_return.started(ctx);
         self.loading = Some(Job::start(ctx, move || {
             snapshot(&store, project.as_deref())
         }));
@@ -161,20 +177,31 @@ impl Integrations {
         store: &Store,
         workspace: Option<&Path>,
         project: Option<&Path>,
-    ) {
+    ) -> Option<gh_sign_in::SignIn> {
         let p = theme::palette(ui.ctx());
+        let frame = ui.ctx().cumulative_frame_nr();
+        let back = std::mem::replace(&mut self.drawn, frame) + 1 < frame;
         if self
             .scope
             .as_ref()
             .is_none_or(|(w, r)| w.as_deref() != workspace || r.as_deref() != project)
         {
             self.load(ui.ctx(), store, workspace, project);
+        } else if self.sign_in.poll() || self.on_return.due(ui.ctx()) || back {
+            // Someone may have signed in or out in a terminal meanwhile.
+            self.read(ui.ctx(), store, project);
         }
         if let Some(result) = self.saving.as_ref().and_then(Job::poll) {
             self.saving = None;
             match (result, &mut self.snapshot) {
                 // Only the policy changed: the API limits read before stay.
-                (Ok(policy), Some(Ok(shown))) => shown.policy = policy,
+                (Ok(policy), Some(Ok(shown))) => {
+                    shown.policy = policy;
+                    // One on its way may still have the old one.
+                    if self.loading.is_some() {
+                        self.read(ui.ctx(), store, project);
+                    }
+                }
                 (Ok(_), _) => self.load(ui.ctx(), store, workspace, project),
                 (Err(e), _) => self.save_error = Some(e),
             }
@@ -192,19 +219,20 @@ impl Integrations {
         });
         quiet(
             ui,
-            "Ruca uses the workspace’s account settings. CLI detection only checks the local search path.",
+            "Ruca uses the workspace’s account settings, and looks for command-line tools on the local search path.",
         );
         let snapshot = match &self.snapshot {
             Some(Ok(snapshot)) => snapshot,
             Some(Err(e)) => {
                 ui.colored_label(p.destructive, e.to_string());
-                return;
+                return None;
             }
             None => {
                 crate::motion::spinner(ui);
-                return;
+                return None;
             }
         };
+        let mut sign_in = None;
         for (provider, name, vars) in PROVIDERS {
             card(ui, name, |ui| {
                 ui.horizontal(|ui| {
@@ -222,7 +250,10 @@ impl Integrations {
                     }
                     ui.strong(name);
                 });
-                if let Some(label) = snapshot.accounts.get(&provider) {
+                if provider == Service::Github {
+                    let (found, open) = (&snapshot.github, workspace.is_some());
+                    sign_in = self.sign_in.show(ui, found, store, project, open);
+                } else if let Some(label) = snapshot.accounts.get(&provider) {
                     ui.label(label);
                 } else {
                     ui.weak(format!("Environment · {vars}"));
@@ -292,6 +323,7 @@ impl Integrations {
                 ui.colored_label(p.destructive, error.to_string());
             }
         });
+        sign_in
     }
 }
 
@@ -302,8 +334,11 @@ impl Desktop {
             .as_ref()
             .filter(|p| p.kind == ruca_workspace::ProjectKind::Git)
             .map(|p| p.path.as_path());
-        self.integrations
-            .show(ui, &self.store, self.workspace.as_deref(), project);
+        let workspace = self.workspace.as_deref();
+        let sign_in = self.integrations.show(ui, &self.store, workspace, project);
+        if let Some(sign_in) = sign_in {
+            self.sign_in_to_github(ui.ctx(), sign_in);
+        }
     }
 }
 
@@ -344,7 +379,9 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(820.0, 840.0))
             .build_ui_state(
-                move |ui, state: &mut Integrations| state.show(ui, &profile, None, None),
+                move |ui, state: &mut Integrations| {
+                    state.show(ui, &profile, None, None);
+                },
                 Integrations::default(),
             );
         for _ in 0..60 {
@@ -363,7 +400,8 @@ mod tests {
             ("Reduced", Some(Cadence::Reduced)),
             ("Use host setting", None),
         ] {
-            h.get_by_role(egui::accesskit::Role::ComboBox).click();
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "PR check frequency")
+                .click();
             h.run_steps(3);
             h.get_by_label(choice).click();
             for _ in 0..500 {

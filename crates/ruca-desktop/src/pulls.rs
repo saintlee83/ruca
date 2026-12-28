@@ -703,7 +703,12 @@ impl Pulls {
             } else {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| crate::review::said(ui, &error.to_string()));
+                    .show(ui, |ui| {
+                        crate::review::said(ui, &error.to_string());
+                        if ruca_workspace::github::sign_in_helps(error) {
+                            crate::settings::github_way(ui);
+                        }
+                    });
             }
         }
         if let Some(detail) = &mut self.detail {
