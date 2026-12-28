@@ -62,6 +62,22 @@ impl Chats {
     }
 
     pub fn vault_list(&self, args: Value, grants: Option<&[Uuid]>) -> io::Result<Value> {
+        Ok(self.vault_page(args, grants, None)?.0)
+    }
+
+    /// The owner's list, and how many chats its limit left out. With a `title`, only the chats
+    /// that have these words in theirs, in any case of letters.
+    pub fn vault_titled(&self, args: Value, title: Option<&str>) -> io::Result<(Value, u64)> {
+        self.vault_page(args, None, title)
+    }
+
+    fn vault_page(
+        &self,
+        args: Value,
+        grants: Option<&[Uuid]>,
+        title: Option<&str>,
+    ) -> io::Result<(Value, u64)> {
+        let words = title.map(|title| title.trim().to_lowercase());
         let conditional = args.get("afterFingerprint").is_some();
         let req: Request =
             serde_json::from_value(args).map_err(|_| invalid("Invalid history list parameters"))?;
@@ -116,7 +132,8 @@ impl Chats {
             .map_err(db_err)?;
         let mut details = tx
             .prepare(
-                "SELECT coalesce(sum((prompt!='')+(answer!='')),0),
+                // The lengths are known without reading the texts.
+                "SELECT coalesce(sum((octet_length(prompt)>0)+(octet_length(answer)>0)),0),
            (SELECT count(*) FROM chat_prompts WHERE chat=?1) FROM turns WHERE chat=?1",
             )
             .map_err(db_err)?;
@@ -124,21 +141,19 @@ impl Chats {
         let mut recent=tx.prepare("SELECT substr(prompt,1,65536),substr(answer,1,65536),created FROM turns WHERE chat=? ORDER BY number DESC").map_err(db_err)?;
         let mut sessions = Vec::new();
         let mut outside = 0;
+        let mut left_out = 0;
         while let Some(r) = candidates.next().map_err(db_err)? {
             let cwd = PathBuf::from(serde_json::from_slice::<OsString>(
                 &r.get::<_, Vec<u8>>(3).map_err(db_err)?,
             )?);
-            if !scopes.iter().any(|s| scope_path(&cwd).starts_with(s)) {
-                if req.scope_only && !req.scope_paths.is_empty() {
-                    continue;
-                }
-                if !req.unlimited && outside >= limit {
-                    if scopes.is_empty() {
-                        break;
-                    }
-                    continue;
-                }
-                outside += 1;
+            let inside = scopes.iter().any(|s| scope_path(&cwd).starts_with(s));
+            if !inside && req.scope_only && !req.scope_paths.is_empty() {
+                continue;
+            }
+            let full = !inside && !req.unlimited && outside >= limit;
+            if full && words.is_none() {
+                left_out += 1;
+                continue;
             }
             let chat: String = r.get(0).map_err(db_err)?;
             let chat_id: Uuid = chat.parse().map_err(io::Error::other)?;
@@ -166,6 +181,15 @@ impl Chats {
                     opening.unwrap_or_else(|| native.clone())
                 }
             };
+            // As it is shown: a name can come from five places, and a message is cut and cleaned.
+            if (words.as_ref()).is_some_and(|words| !title.to_lowercase().contains(words)) {
+                continue;
+            }
+            if full {
+                left_out += 1;
+                continue;
+            }
+            outside += usize::from(!inside);
             let (messages, queued): (i64, i64) = details
                 .query_row([&chat], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(db_err)?;
@@ -221,6 +245,9 @@ impl Chats {
             result["fingerprint"] = fingerprint.into();
         }
         result["scannedAt"] = stamp(now() as i64).into();
-        Ok(result)
+        Ok((result, left_out))
     }
 }
+
+#[cfg(test)]
+mod tests;
