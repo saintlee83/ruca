@@ -140,6 +140,39 @@ fn workspace(path: &Path) -> crate::Workspace {
     }
 }
 
+/// What looks at every project does not take one for gone whose disk is silent.
+#[test]
+fn a_silent_project_counts_as_unknown_where_others_are_asked_about() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, project) = repository(root.path())?;
+    let aside = root.path().join("aside");
+    fs::create_dir(&aside)?;
+    let other = store.add(&repository(&aside)?.1.path)?;
+    let link = "https://github.com/owner/repo/issues/7";
+    let edit = crate::references::Edit::Attach;
+    store.update_reference(&project, &workspace(&project.path), link, edit)?;
+
+    let away = Away::new(&project.path)?;
+    quickly(SOON, || {
+        let refused = store.preview_removal(&other, &other.path).err().unwrap();
+        assert_eq!(refused.kind(), ErrorKind::TimedOut);
+        #[cfg(feature = "managed-skills")]
+        {
+            let target = (other.clone(), workspace(&other.path));
+            let refused = crate::managed_skills::list(&store, &target).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::TimedOut);
+        }
+        let mut why = vec![];
+        let found = store.find_references(link, None, None, true, 10, |_, error| {
+            why.push(error.map(|e| e.kind()));
+            Ok(())
+        });
+        assert!(found.unwrap().0.is_empty());
+        assert_eq!(why, [Some(ErrorKind::TimedOut)]);
+    });
+    away.end()
+}
+
 #[test]
 fn a_git_that_does_not_end_holds_up_only_its_own_folder() -> io::Result<()> {
     let root = tempfile::tempdir()?;
