@@ -864,10 +864,7 @@ impl Desktop {
                     Some(picture.file.display().to_string())
                 });
                 if !terminal.paste_notes(&text, files) {
-                    toast::info(
-                        ctx,
-                        "That terminal would run each pasted line. Start an agent in it, or use Send to Chat.",
-                    );
+                    toast::info(ctx, crate::terminal::image_paste::NOTES_REFUSED);
                     return;
                 }
                 annotate.delivered();

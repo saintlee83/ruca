@@ -2494,8 +2494,12 @@ impl Desktop {
                                     _ => None,
                                 });
                         if let Some(terminal) = panes.flatten().find(|t| t.id() == id && !t.ended) {
-                            terminal.paste(&batch.message());
-                            self.review.delivered(&path, batch);
+                            if terminal.paste_notes(&batch.message(), vec![]) {
+                                self.review.delivered(&path, batch);
+                            } else {
+                                let why = crate::terminal::image_paste::NOTES_REFUSED;
+                                crate::toast::info(ui.ctx(), why);
+                            }
                         }
                     }
                     Some(crate::review::Ask::Browse(url)) => {

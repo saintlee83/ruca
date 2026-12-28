@@ -674,6 +674,28 @@ fn comments_are_sent_once_and_chosen_again_when_the_setup_before_their_agent_fai
     Ok(())
 }
 
+#[test]
+fn notes_go_to_an_agent_and_never_to_the_shell_that_is_left() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    // Framed pastes stay on, as an agent leaves them that was killed.
+    let (store, session) = start(
+        root.path(),
+        r#"stty -echo; printf '\033[?2004hleft'; read -r a; printf " ran<$a>"
+/bin/sh -c 'printf " agent"; read -r a; printf " took<${a#??????}>"; read -r _'
+read -r _"#,
+    )?;
+    wait(|| shows(&session.0, "left"));
+    let mut pane = Terminal::attach(store.open(session.0.id())?)?;
+    pane.title = "Shell".into();
+    until(&mut pane, "left");
+    assert!(!pane.paste_notes("one\ntwo\n", vec![]));
+    pane.send_input(b"\r")?;
+    until(&mut pane, "ran<> agent");
+    assert!(pane.paste_notes("one\ntwo\n", vec![]));
+    until(&mut pane, "took<one>");
+    Ok(())
+}
+
 /// A pane of `width` by 300 in a window of its own, and what was opened from it.
 fn drawn(
     pane: Terminal,

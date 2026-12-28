@@ -545,12 +545,14 @@ impl Terminal {
                 .any(|shell| ruca_terminal::default_shell().ends_with(shell))
                 && self.session.with_screen(at_empty_prompt)
         };
-        self.title == "Shell"
-            && (framed || prompt())
-            && self
-                .session
-                .with(|session| session.inspect_process(true))
-                .is_ok_and(|process| process.child_process_evidence == "no-children")
+        self.title == "Shell" && (framed || prompt()) && self.runs_nothing()
+    }
+
+    /// Whether the pane's program is known to have started none that still runs.
+    fn runs_nothing(&self) -> bool {
+        self.session
+            .with(|session| session.inspect_process(true))
+            .is_ok_and(|process| process.child_process_evidence == "no-children")
     }
 
     /// Orca's Set Title: the title in a field, unless it is being edited already.
