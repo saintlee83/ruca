@@ -147,7 +147,7 @@ impl<'a> Root<'a> {
         }
         let (dev, ino) = identity(&dir)?;
         for p in store.list()? {
-            if !p.path.try_exists()? {
+            if !crate::reach::there(&p.path)? {
                 continue;
             }
             let (active, archived) = store.partition_workspaces(&p)?;

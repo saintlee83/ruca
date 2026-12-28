@@ -77,6 +77,8 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
     let (store, project) = repository(root.path())?;
     let path = &project.path;
     assert_eq!(workspaces(&project)?.len(), 1);
+    let group = store.create_group("Desk", None, Some(path))?.id;
+    assert!(store.group_hooks(&group)?.setup.is_none());
     let before = fs::read(root.path().join("profile/projects.json"))?;
 
     let away = Away::new(path)?;
@@ -84,6 +86,9 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
     quickly(SOON, || {
         for _ in 0..PROBES + 2 {
             assert_eq!(answers(path).unwrap_err().kind(), ErrorKind::TimedOut);
+            assert_eq!(there(path).unwrap_err().kind(), ErrorKind::TimedOut);
+            let hooks = store.group_hooks(&group).err().unwrap();
+            assert_eq!(hooks.kind(), ErrorKind::TimedOut);
             assert_eq!(
                 workspaces(&project).unwrap_err().kind(),
                 ErrorKind::TimedOut
@@ -122,7 +127,8 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
     }
     assert_eq!(workspaces(&project)?.len(), 1);
     // One that is not there is an answer.
-    answers(&root.path().join("gone"))
+    assert!(there(path)? && !there(&root.path().join("gone"))?);
+    Ok(())
 }
 
 fn workspace(path: &Path) -> crate::Workspace {

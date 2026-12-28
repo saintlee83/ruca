@@ -575,7 +575,7 @@ impl Store {
             {
                 continue;
             }
-            let rows = match p.path.try_exists() {
+            let rows = match crate::reach::there(&p.path) {
                 Ok(true) => workspaces(p).map_err(Some),
                 Ok(false) => Err(None),
                 Err(e) => Err(Some(e)),

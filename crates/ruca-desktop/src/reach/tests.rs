@@ -328,3 +328,33 @@ fn a_disk_is_asked_again_after_a_long_question_about_unsaved_edits() -> io::Resu
     until(&mut h, "beta opens", |h| open(h, "beta"));
     Ok(())
 }
+
+#[test]
+fn a_new_workspace_is_offered_the_known_setup_while_the_disk_is_slow() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let beta = store.get(&root.path().join("beta"))?;
+    let write = |script: &str| {
+        let text = format!("scripts:\n  setup: {script}\n");
+        fs::write(beta.path.join("orca.yaml"), text)
+    };
+    write("make ready")?;
+    let mut h = window(store)?;
+    until(&mut h, "beta is listed", |h| listed(h, "beta"));
+    let offered = |h: &mut Window| {
+        let app = h.state_mut();
+        app.open_worktree_form_with_shell(Some(beta.clone()), true);
+        let Some(crate::Form::Worktree { setup, .. }) = app.form.take() else {
+            panic!("the form did not open");
+        };
+        setup.map(|choice| choice.script)
+    };
+    let away = Away::new(&beta.path)?;
+    write("make again")?;
+    assert_eq!(offered(&mut h).as_deref(), Some("make ready"));
+    away.end()?;
+    // A disk that answers says what stands there now.
+    GLANCE.set(Duration::from_secs(60));
+    assert_eq!(offered(&mut h).as_deref(), Some("make again"));
+    Ok(())
+}

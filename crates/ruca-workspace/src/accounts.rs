@@ -432,7 +432,9 @@ impl Accounts {
             let Some(name) = self.repositories.get(&project.path) else {
                 continue;
             };
-            if project.path.try_exists()? && workspaces(project)?.iter().any(|w| w.path == root) {
+            if crate::reach::there(&project.path)?
+                && workspaces(project)?.iter().any(|w| w.path == root)
+            {
                 if found.is_some() {
                     return Err(invalid(
                         "Multiple registered repositories own this worktree",

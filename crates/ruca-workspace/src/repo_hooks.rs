@@ -191,6 +191,7 @@ impl Store {
             .find(|g| g.id == id)
             .and_then(|g| g.parent_path)
             .ok_or_else(|| invalid("Choose a registered project group with a local parent path"))?;
+        crate::reach::answers(&path)?;
         let dir = group_directory(&path)?;
         let cfg = config(&dir)?;
         Ok(Hooks {
