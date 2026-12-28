@@ -12,10 +12,13 @@ fn settle(e: &mut Explorer) {
     }
 }
 
+/// By name: which of them was read first is up to the worker.
 fn open(e: &Explorer) -> Vec<(&str, &str)> {
     let docs = e.documents.iter();
-    docs.map(|d| (d.path.to_str().unwrap(), d.text.as_str()))
-        .collect()
+    let docs = docs.map(|d| (d.path.to_str().unwrap(), d.text.as_str()));
+    let mut docs: Vec<_> = docs.collect();
+    docs.sort_unstable();
+    docs
 }
 
 #[test]
@@ -36,8 +39,9 @@ fn files_open_beside_the_frames_and_what_was_done_to_them_meanwhile_holds() -> i
     assert!(e.close_saved("b".as_ref()));
     e.preview("c".into())?;
     settle(&mut e);
-    assert_eq!(open(&e), [("c", "c"), ("d", "d"), ("a2", "a")]);
-    assert_eq!(e.active, 0, "What the user opened stays in front.");
+    assert_eq!(open(&e), [("a2", "a"), ("c", "c"), ("d", "d")]);
+    let front = e.documents[e.active].path.as_path();
+    assert_eq!(front, "c", "What the user opened stays in front.");
     let gone = Path::new("gone");
     assert!(e.expects(gone) && e.why_not_open(gone).is_some());
     // Nobody else gets its name, and it does not get in the way of a new visit.

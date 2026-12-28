@@ -20,6 +20,12 @@ fn open<'a>(h: &'a mut Window, f: &Fixture) -> &'a mut Chat {
     h.state_mut().conversations.get_mut(&f.id).unwrap()
 }
 
+/// Whether the message box holds `words`. After a start the chat can take a moment to open.
+fn holds(h: &Window, f: &Fixture, words: &str) -> bool {
+    let chat = h.state().conversations.get(&f.id);
+    chat.is_some_and(|chat| chat.composer() == words)
+}
+
 fn edit(h: &mut Window) {
     wait(h, |h| h.query_by_label("Edit message").is_some());
     h.get_by_label("Edit message").click();
@@ -140,11 +146,11 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
     open(&mut h, &f).editing.as_mut().unwrap().write(words);
     h.run_steps(3);
     let mut h = restart(h)?;
-    wait(&mut h, |h| f.chat(h).composer() == words);
+    wait(&mut h, |h| holds(h, &f, words));
     assert_eq!(f.queued()?.pop().unwrap().prompt, "one");
     // From there it is a draft like any other.
     let mut h = restart(h)?;
-    wait(&mut h, |h| f.chat(h).composer() == words);
+    wait(&mut h, |h| holds(h, &f, words));
 
     // One that is saved or given up is over, also if Ruca ends while its files are stored.
     for (done, files, steps) in [("Save", 0, 3), ("Save", 1, 1), ("Cancel", 0, 3)] {
@@ -156,7 +162,7 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
         h.get_by_label(done).click_accesskit();
         h.run_steps(steps);
         h = restart(h)?;
-        wait(&mut h, |h| f.chat(h).composer() == words);
+        wait(&mut h, |h| holds(h, &f, words));
         h.run_steps(20);
         assert_eq!(f.chat(&h).composer(), words, "{done}");
     }
