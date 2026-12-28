@@ -1,5 +1,7 @@
 //! Where the turns of a Codex chat are in Codex's session file, and the fork its next turn needs.
-use super::{Chats, Point, Provider, Uuid, cli_session::lines, db_err, gone, invalid, params};
+use super::{
+    Before, Chats, Point, Provider, Uuid, cli_session::lines, db_err, gone, invalid, params,
+};
 use crate::chat::{Conversation, codex_rollout, codex_server, copilot, delegation};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -103,6 +105,20 @@ pub(super) fn check_session(point: &Point) -> io::Result<()> {
     } else {
         Err(gone(Provider::Codex))
     }
+}
+
+/// What stands before the message that was sent at `sent` in the thread.
+pub(super) fn before(home: &Path, thread: &str, sent: u64) -> io::Result<Before> {
+    let turns = turns(home, thread, true)?;
+    Ok(match turns.iter().rfind(|turn| turn.began < sent) {
+        Some(last) if !last.id.is_empty() => Before::At(Point {
+            thread: thread.to_owned(),
+            message: last.id.clone(),
+            home: home.to_owned(),
+        }),
+        None if !turns.is_empty() => Before::Start,
+        _ => Before::Unknown,
+    })
 }
 
 pub(super) fn check_version() -> io::Result<()> {

@@ -26,7 +26,7 @@ pub fn clock(ctx: &Context, after: Duration) -> f64 {
     if calm(ctx) {
         return 0.0;
     }
-    ctx.request_repaint_after(after);
+    crate::status_bar::animate(ctx, after);
     ctx.input(|i| i.time)
 }
 

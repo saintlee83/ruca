@@ -3,7 +3,7 @@
 mod wayland;
 mod x11;
 
-use super::{MAX_BYTES, Reader, files::listed};
+use super::{MAX_BYTES, Reader, files::listed, has_picture};
 use std::{
     io,
     path::PathBuf,
@@ -16,6 +16,20 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(4);
 pub(super) fn offer(ctx: &crate::egui::Context) -> io::Result<Option<Reader>> {
     let wayland = egui_winit::clipboard::uses_wayland(ctx);
     Ok(probe(move || discover(wayland, select))?.flatten())
+}
+
+/// The picture that was copied with a text, unless it only shows that text.
+pub(super) fn beside(ctx: &crate::egui::Context) -> io::Result<Option<Reader>> {
+    let wayland = egui_winit::clipboard::uses_wayland(ctx);
+    let look = move || {
+        let Some(read) = discover(wayland, picture)? else {
+            return Ok(None);
+        };
+        let rich = discover(wayland, rich)?.map(|read| read()).transpose()?;
+        let worth = rich.is_none_or(|rich| has_picture(&rich));
+        Ok(worth.then_some(read))
+    };
+    Ok(probe(look)?.flatten())
 }
 
 /// The files that were copied in a file manager. Its text for them is a list of paths or of
@@ -94,23 +108,33 @@ fn select(types: &[String]) -> Option<usize> {
     }) {
         return None;
     }
-    ["image/png", "image/jpeg", "image/tiff", "image/bmp"]
-        .iter()
-        .find_map(|accepted| {
-            types
-                .iter()
-                .position(|mime| mime.eq_ignore_ascii_case(accepted))
-        })
+    picture(types)
+}
+
+/// The first of `accepted` that is offered.
+fn first(types: &[String], accepted: &[&str]) -> Option<usize> {
+    let mut accepted = accepted.iter();
+    accepted.find_map(|accepted| {
+        let mut types = types.iter();
+        types.position(|mime| mime.eq_ignore_ascii_case(accepted))
+    })
+}
+
+/// Files can have a picture of the first one with them.
+fn picture(types: &[String]) -> Option<usize> {
+    if list(types).is_some() {
+        return None;
+    }
+    let pictures = ["image/png", "image/jpeg", "image/tiff", "image/bmp"];
+    first(types, &pictures)
+}
+
+fn rich(types: &[String]) -> Option<usize> {
+    first(types, &["text/html", "text/rtf", "application/rtf"])
 }
 
 fn list(types: &[String]) -> Option<usize> {
-    ["text/uri-list", "x-special/gnome-copied-files"]
-        .iter()
-        .find_map(|accepted| {
-            types
-                .iter()
-                .position(|mime| mime.eq_ignore_ascii_case(accepted))
-        })
+    first(types, &["text/uri-list", "x-special/gnome-copied-files"])
 }
 
 fn append(out: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
@@ -147,6 +171,11 @@ mod tests {
         ] {
             assert_eq!(select(&["image/png".into(), text.into()]), None);
         }
+        let _beside: fn(&crate::egui::Context) -> io::Result<Option<Reader>> = beside;
+        let sheet = ["UTF8_STRING", "text/html", "image/png"].map(String::from);
+        assert_eq!((picture(&sheet), rich(&sheet)), (Some(2), Some(1)));
+        let files = ["text/uri-list", "image/png"].map(String::from);
+        assert_eq!((picture(&files), rich(&files)), (None, None));
         assert_eq!(select(&["image/jpeg".into(), "image/png".into()]), Some(1));
         assert_eq!(select(&["image/tiff".into()]), Some(0));
         assert_eq!(select(&["text/html".into(), "image/svg+xml".into()]), None);

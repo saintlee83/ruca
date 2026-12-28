@@ -596,6 +596,20 @@ fn a_file_is_sent_whole_or_the_draft_and_its_files_stay() -> io::Result<()> {
 }
 
 #[test]
+fn a_paste_too_large_for_a_post_becomes_a_file() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    f.write("See ");
+    let long = "x".repeat(groups::TEXT_LIMIT);
+    f.h.input_mut().events.push(egui::Event::Paste(long));
+    f.h.run_steps(3);
+    wait(&mut f.h, |h| h.state().room.documents.ready());
+    assert_eq!(f.h.state().room.draft, "See ");
+    f.h.get_by_label("Copy · Pasted text.txt · 64.0 KB");
+    assert!(f.h.query_by_label("Include as text").is_none());
+    Ok(())
+}
+
+#[test]
 fn a_reference_is_refused_when_a_bot_works_in_another_folder() -> io::Result<()> {
     let (here, there) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let bot = |name: &str, folder: &tempfile::TempDir| (name.to_owned(), folder.path().to_owned());
@@ -632,14 +646,14 @@ fn a_picture_reaches_every_answering_bot_and_is_shown_in_the_room() -> io::Resul
     let ctx = f.h.ctx.clone();
     f.h.state_mut().room.pictures.pick(&ctx, [picture])?;
     wait(&mut f.h, |h| h.state().room.pictures.ready());
-    f.write("@everyone look");
+    // It needs no words.
+    f.h.state_mut().replies.insert(f.group, Replies::All);
+    f.h.run_steps(2);
     f.h.get_by_label("Send").click();
-    wait(&mut f.h, |h| {
-        h.state().room.sending.is_none() && h.state().room.draft.is_empty()
-    });
-    assert!(f.h.state().room.pictures.is_empty());
+    wait(&mut f.h, |h| h.state().room.pictures.is_empty());
     let history = f.history()?;
     assert_eq!(history.len(), 1);
+    assert_eq!(history[0].text, "See the attached picture.");
     assert_eq!(history[0].replies.len(), 2);
     for reply in &history[0].replies {
         let turns = f.chats.history(reply.chat.parse().unwrap(), None, 1)?;

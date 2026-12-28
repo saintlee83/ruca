@@ -21,12 +21,16 @@ struct Frame {
     target: Option<(Target, Takes)>,
     next: Option<(Target, Takes)>,
     pending: Option<(Target, Claim)>,
+    /// The picture that was copied together with the text of a paste.
+    beside: Option<(Target, Claim)>,
     /// Files that were on the clipboard as the key was pressed.
     files: Option<(Target, Vec<PathBuf>)>,
     /// The message box that gets a paste while nothing has the keyboard.
     idle: Option<Id>,
     #[cfg(test)]
     fixture: Option<Reader>,
+    #[cfg(test)]
+    with_text: Option<Reader>,
     #[cfg(test)]
     copied: Vec<PathBuf>,
 }
@@ -48,6 +52,12 @@ pub(super) fn encoded(bytes: Vec<u8>) -> Reader {
 #[cfg(test)]
 pub(crate) fn inject(ctx: &Context, read: Reader) {
     state(ctx, |s| s.fixture = Some(read));
+}
+
+/// Puts a picture beside the text of the next paste.
+#[cfg(test)]
+pub(crate) fn inject_beside(ctx: &Context, read: Reader) {
+    state(ctx, |s| s.with_text = Some(read));
 }
 
 /// Puts `files` on the clipboard of a test, where they stay.
@@ -121,12 +131,72 @@ pub(super) fn explicit(_ctx: &Context) -> io::Result<Option<Reader>> {
     }
 }
 
+/// The picture that was copied with a text, unless it only shows that text.
+fn beside(_ctx: &Context) -> io::Result<Option<Claim>> {
+    #[cfg(test)]
+    if let Some(offer) = state(_ctx, |s| s.with_text.take()) {
+        return Ok(Some(Box::new(move || Ok(Some(offer)))));
+    }
+    if cfg!(test) {
+        return Ok(None);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(super::macos::beside().map(|version| -> Claim {
+            Box::new(move || super::macos::read_beside(version).map(|data| data.map(encoded)))
+        }))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let offer = super::linux::beside(_ctx)?;
+        Ok(offer.map(|offer| -> Claim { Box::new(move || Ok(Some(offer))) }))
+    }
+    #[cfg(windows)]
+    {
+        let offer = super::windows::beside()?;
+        Ok(offer.map(|offer| -> Claim { Box::new(move || Ok(Some(offer))) }))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        Ok(None)
+    }
+}
+
 pub(crate) fn install_image_paste(ctx: &Context) {
     egui_winit::clipboard::on_non_text_paste(ctx, |ctx, text| {
         crate::right_sidebar::file_copy::takes_paste(ctx, text)
             || (text.is_empty() && capture(ctx, || probe(ctx)))
             || capture_files(ctx, text)
+            || {
+                capture_beside(ctx, text);
+                false
+            }
     });
+}
+
+/// The text goes to its field as ever, and the picture waits for whoever takes one.
+fn capture_beside(ctx: &Context, text: &str) {
+    let input = focused(ctx).filter(|_| !text.is_empty());
+    let target = state(ctx, |s| {
+        let (target, _) = s.target?;
+        let takes = Some(target.input) == input && target.draft.is_some() && s.beside.is_none();
+        takes.then_some(target)
+    });
+    // The words come also if the picture cannot be told.
+    if let Some(target) = target
+        && let Ok(Some(claim)) = beside(ctx)
+    {
+        state(ctx, |s| s.beside = Some((target, claim)));
+    }
+}
+
+/// The picture that was copied with the text of a paste into `input`.
+pub(crate) fn beside_request(ctx: &Context, input: Id, draft: Id) -> Option<Claim> {
+    let draft = Some(draft);
+    state(ctx, |s| {
+        let ours = |(owner, _): &mut (Target, Claim)| *owner == Target { input, draft };
+        s.beside.take_if(ours).map(|(_, claim)| claim)
+    })
 }
 
 fn focused(ctx: &Context) -> Option<Id> {
@@ -236,6 +306,7 @@ pub(crate) fn finish_paste_frame(ctx: &Context) {
     state(ctx, |s| {
         s.target = s.next.take().filter(|(t, _)| Some(t.input) == focused);
         s.pending = None;
+        s.beside = None;
         s.files = None;
     });
 }

@@ -235,24 +235,22 @@ fn find_does_not_count_what_the_bubbles_do_not_show() -> io::Result<()> {
 }
 
 #[test]
-fn a_copied_edit_has_no_lines_for_the_agent() -> io::Result<()> {
+fn an_edit_that_returns_has_no_lines_for_the_agent() -> io::Result<()> {
     let mut f = fixture(|_, _| vec![])?;
     let (prompt, body) = sent(f.id);
     // It is no longer in the queue.
-    let edit = crate::chat::reply::Edit::new(&ruca_sessions::chat::queued::Queued {
+    let mut edit = crate::chat::reply::Edit::new(&ruca_sessions::chat::queued::Queued {
         id: Uuid::new_v4(),
         revision: 1,
         prompt,
         image_attachments: vec![],
         plan: false,
     });
+    let words = format!("{body} now");
+    edit.write(&words);
     f.h.state_mut().editing = Some(edit);
-    f.h.run_steps(2);
-    f.h.get_by_label("Copy edit").click();
-    f.h.step();
-    let copied = egui::OutputCommand::CopyText(body.to_owned());
-    let commands = &f.h.output().platform_output.commands;
-    assert!(commands.contains(&copied), "{commands:?}");
+    f.h.run_steps(4);
+    assert_eq!(f.h.state().composer(), words);
     Ok(())
 }
 
@@ -383,20 +381,16 @@ fn a_file_is_a_chip_whose_line_neither_find_nor_a_copy_has() -> io::Result<()> {
         .push(egui::Event::Text("a.pdf".into()));
     wait(&mut f.h, |h| h.query_by_label("1/1").is_some());
 
-    f.h.state_mut().editing = Some(crate::chat::reply::Edit::new(
-        &ruca_sessions::chat::queued::Queued {
-            id,
-            revision: 1,
-            prompt: format!("Read it{line}"),
-            image_attachments: vec![],
-            plan: false,
-        },
-    ));
-    f.h.run_steps(2);
-    f.h.get_by_label("Copy edit").click();
-    f.h.step();
-    let copied = egui::OutputCommand::CopyText("Read it".into());
-    let commands = &f.h.output().platform_output.commands;
-    assert!(commands.contains(&copied), "{commands:?}");
+    let mut edit = crate::chat::reply::Edit::new(&ruca_sessions::chat::queued::Queued {
+        id,
+        revision: 1,
+        prompt: format!("Read it{line}"),
+        image_attachments: vec![],
+        plan: false,
+    });
+    edit.write("Read it now");
+    f.h.state_mut().editing = Some(edit);
+    f.h.run_steps(4);
+    assert_eq!(f.h.state().composer(), "Read it now");
     Ok(())
 }

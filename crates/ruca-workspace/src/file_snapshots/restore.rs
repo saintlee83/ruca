@@ -211,16 +211,16 @@ fn put(top: &Dir, change: &Change, kind: &str, from: &Path) -> io::Result<()> {
     written
 }
 
-/// Deletes first, since a file can be where a folder was. Gives the changes that were made, and the
-/// first failure. After that one it only goes on if `all` are to be tried.
+/// Deletes first, since a file can be where a folder was. Gives the changes that were made, and why
+/// the others were not. After the first of those it only goes on if `all` are to be tried.
 pub(super) fn apply(
     dir: &Dir,
     mut changes: Vec<Change>,
     from: &Path,
     all: bool,
-) -> (Vec<Change>, io::Result<()>) {
+) -> (Vec<Change>, Vec<String>) {
     changes.sort_by_key(|change| change.then.is_some());
-    let (mut made, mut failed) = (vec![], Ok(()));
+    let (mut made, mut failed) = (vec![], vec![]);
     for change in changes {
         let done = match &change.then {
             None => delete(dir, &change),
@@ -230,16 +230,17 @@ pub(super) fn apply(
             made.push(change);
             continue;
         };
-        if failed.is_ok() {
-            let path = String::from_utf8_lossy(&change.path);
-            failed = Err(io::Error::new(e.kind(), format!("{path}: {e}")));
-        }
+        let path = String::from_utf8_lossy(&change.path);
+        failed.push(format!("{path}: {e}"));
         if !all {
             break;
         }
     }
     (made, failed)
 }
+
+/// The files that a message names one by one.
+const NAMED: usize = 8;
 
 /// The files are back. Until this is finished, they can still be as they were before.
 pub struct Restored<'a> {
@@ -261,16 +262,21 @@ impl Restored<'_> {
                 then: c.now,
             })
             .collect();
-        match apply(&self.snapshots.dir, back, &self.before, true) {
-            (_, Ok(())) => {
-                let _ = fs::remove_dir_all(&self.before);
-                Ok(())
-            }
-            (_, Err(e)) => Err(io::Error::other(format!(
-                "Not all files could be put back as they were ({e}). Copies of them are in {}.",
-                self.before.display()
-            ))),
+        let all = back.len();
+        let (made, failed) = apply(&self.snapshots.dir, back, &self.before, true);
+        if failed.is_empty() {
+            let _ = fs::remove_dir_all(&self.before);
+            return Ok(());
         }
+        let mut names = failed[..failed.len().min(NAMED)].join("; ");
+        if failed.len() > NAMED {
+            names += &format!("; and {} more", failed.len() - NAMED);
+        }
+        Err(io::Error::other(format!(
+            "{} of the {all} changed files are as they were again. The others are not: {names}. How they were is kept in {}.",
+            made.len(),
+            self.before.display()
+        )))
     }
 
     /// Where the replaced and deleted files stay for 30 days, if there were any.
@@ -448,7 +454,7 @@ impl Snapshots {
             changes,
             before,
         };
-        let Err(e) = applied else {
+        let [e] = applied.as_slice() else {
             return Ok(restored);
         };
         let failed = format!("The files could not be put back ({e}).");

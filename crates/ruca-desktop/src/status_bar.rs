@@ -6,7 +6,7 @@ use crate::icons::{self, Icon};
 use crate::tabs::Tab;
 use crate::theme::{self, STATUS_BAR_HEIGHT};
 use eframe::egui::{self, Align, Frame, Label, Layout, Margin, RichText, Sense, vec2};
-pub(crate) use resources::{Usage, foreground};
+pub(crate) use resources::{Usage, animate, foreground, in_sight};
 
 /// Orca's status bar segments that its menu shows and hides, by the key kept in the settings.
 const SEGMENTS: [(&str, &str); 4] = [

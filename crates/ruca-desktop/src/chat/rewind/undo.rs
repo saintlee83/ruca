@@ -14,7 +14,7 @@ use ruca_workspace::file_snapshots::Changed;
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 const TOLD: &str = "The messages come back as they were, and the agent goes on from the last one. The message in the composer goes from there, unless you changed it.";
-const HINT: &str = "Brings back what the rewind took away. This is possible until the chat goes on, for 30 days at most.";
+const HINT: &str = "Brings back what the rewind took away. This is possible until the agent gets another message, for 30 days at most.";
 
 struct Question {
     undo: Undo,
@@ -54,10 +54,11 @@ impl State {
         }
     }
 
-    pub fn offered(&self, chat: Uuid) -> bool {
+    /// Whether a rewind of this chat to `turn` ends the undo of the one before.
+    pub fn ended_by(&self, chat: Uuid, turn: u64) -> bool {
         self.offer
             .as_ref()
-            .is_some_and(|(undo, _)| undo.chat == chat)
+            .is_some_and(|(undo, _)| undo.chat == chat && !undo.takes(turn))
     }
 
     pub fn asks(&self) -> bool {

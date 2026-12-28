@@ -15,10 +15,10 @@ use crate::job::Job;
 use eframe::egui::{self, Context, TextureHandle};
 use image::{ImageEncoder, ImageFormat};
 pub(super) use route::arm;
-pub(crate) use route::{Pasted, TELLS_FILES, copied, keep_files, pasted_files};
-pub(crate) use route::{arm_chat, chat_request, menu_image, pasted, takes_images};
+pub(crate) use route::{Claim, Pasted, TELLS_FILES, copied, keep_files, pasted_files};
+pub(crate) use route::{arm_chat, beside_request, chat_request, menu_image, pasted, takes_images};
 #[cfg(test)]
-pub(crate) use route::{copy_files, inject};
+pub(crate) use route::{copy_files, inject, inject_beside};
 pub(crate) use route::{finish_paste_frame, install_image_paste};
 use std::{
     io,
@@ -31,6 +31,16 @@ pub(crate) type Reader = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
 pub(crate) const MAX_BYTES: usize = 64 << 20;
 const MAX_FILES: usize = 128;
 const MAX_STORAGE: u64 = 256 << 20;
+
+/// Whether HTML or RTF has a picture of its own. If not, a picture that was copied with it shows
+/// only its words once more, as spreadsheets add it.
+fn has_picture(rich: &[u8]) -> bool {
+    let marks: [&[u8]; 3] = [b"<img", b"v:imagedata", br"\pict"];
+    marks.iter().any(|mark| {
+        let mut parts = rich.windows(mark.len());
+        parts.any(|part| part.eq_ignore_ascii_case(mark))
+    })
+}
 
 struct Prepared {
     file: TempPath,

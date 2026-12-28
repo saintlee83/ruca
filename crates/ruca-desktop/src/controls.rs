@@ -555,6 +555,21 @@ fn switch_track(ui: &Ui, response: &Response, track: Rect, on: bool, label: &str
     });
 }
 
+/// The wheel beside what an agent does now. It can turn for minutes: egui's own draws the window
+/// at the display's rate, and is for what is soon over.
+pub fn at_work(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let time = crate::motion::clock(ui.ctx(), std::time::Duration::from_millis(50));
+        icons::spinner(
+            ui.painter(),
+            rect.center(),
+            ui.visuals().strong_text_color(),
+            time,
+        );
+    }
+}
+
 /// A category label: 11px uppercase with wide tracking.
 pub fn category(ui: &mut Ui, label: &str) -> Response {
     let p = theme::palette(ui.ctx());

@@ -24,6 +24,20 @@ pub(crate) fn foreground(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
 }
 
+/// Whether any of this window can be seen, whoever has the keyboard.
+pub(crate) fn in_sight(ctx: &egui::Context) -> bool {
+    let (focused, minimized) = ctx.input(|i| (i.focused, i.viewport().minimized == Some(true)));
+    !minimized && (focused || !egui_winit::occluded(ctx))
+}
+
+/// The next frame of something that moves by itself. Each one draws the whole window, also one
+/// that nobody sees. It goes on by itself once the window is seen again, which is an event.
+pub(crate) fn animate(ctx: &egui::Context, after: Duration) {
+    if in_sight(ctx) {
+        ctx.request_repaint_after(after);
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Request {
     workspace: PathBuf,

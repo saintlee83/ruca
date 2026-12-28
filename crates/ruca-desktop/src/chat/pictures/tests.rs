@@ -416,11 +416,18 @@ fn preview_navigation_notes_and_queue_use_the_same_selected_images() -> io::Resu
     let (text, copy) = data::prepare("".into(), h.state().pictures.snapshot()?)?;
     assert!(text.ends_with("2. This rectangle"));
     assert_eq!(copy[0].name, "one-notes-2.png");
+    // Without words and notes it still says something.
+    let mut bare = h.state().pictures.snapshot()?;
+    bare[0].1.clear();
+    assert_eq!(
+        data::prepare("".into(), bare)?.0,
+        "See the attached picture."
+    );
     h.get_by_label("Edit Note 2").click();
     h.run_steps(4);
     h.get_by_label("Delete note").click();
     h.run_steps(4);
-    assert!(!h.state().pictures.has_notes());
+    assert!(h.state().pictures.draft[0].notes.is_empty());
     h.get_by_label("Close preview").click();
     h.run_steps(3);
     assert!(h.state().pictures.viewer.is_none());

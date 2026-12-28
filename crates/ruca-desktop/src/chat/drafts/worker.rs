@@ -7,7 +7,7 @@ use super::{
 };
 use eframe::egui::Context;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -24,6 +24,7 @@ const QUIET: Duration = Duration::from_millis(250);
 struct Head {
     version: Option<String>,
     incoming: Option<String>,
+    loaded: bool,
     error: Option<Error>,
 }
 
@@ -53,6 +54,8 @@ struct Status {
     stopped: AtomicBool,
     revoked: AtomicBool,
     failed: AtomicBool,
+    /// The versions of texts that one of several editors in this window took.
+    taken: Mutex<HashSet<String>>,
     sending: Mutex<usize>,
     idle: Condvar,
 }
@@ -121,6 +124,20 @@ impl Record {
             return None;
         }
         Some(text)
+    }
+
+    /// The same for a text that several panes read, and only the first may have.
+    pub fn take_once(&self) -> Option<String> {
+        let text = self.take(true)?;
+        let version = self.binding.head.lock().unwrap().version.clone()?;
+        let mut taken = self.client.status.taken.lock().unwrap();
+        taken.insert(version).then_some(text)
+    }
+
+    /// Whether a saved text waits to be taken, or may still come.
+    pub fn unread(&self) -> bool {
+        let head = self.binding.head.lock().unwrap();
+        !head.loaded || head.incoming.is_some()
     }
 
     pub fn error(&self) -> Option<Error> {
@@ -250,6 +267,7 @@ impl Writer {
                 let mut head = binding.head.lock().unwrap();
                 head.version = snapshot.version;
                 head.incoming = snapshot.body;
+                head.loaded = true;
                 drop(head);
                 self.ctx.request_repaint();
             }

@@ -543,7 +543,7 @@ impl Desktop {
             })?;
         }
         let strip = self
-            .saved_strip(&workspace, known, false)
+            .saved_strip(&workspace, Some(known))
             .map_err(|e| format!("Nothing was done, as a terminal there cannot be read: {e}"))?;
         self.legacy_pane_owners.extend(owned);
         self.benches.insert(workspace.clone(), strip);
@@ -571,6 +571,7 @@ impl Desktop {
     }
 
     fn act_from_cli(&mut self, ctx: &egui::Context, command: Command) -> desktop::Reply {
+        self.fill_all_now();
         const GONE: &str = "The terminal pane is gone.";
         let (message, terminal) = match command {
             // Answered by the caller, off the UI thread.

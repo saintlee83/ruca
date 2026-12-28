@@ -433,3 +433,29 @@ fn the_inventory_keeps_split_panes_distinct_and_end_only_targets_the_confirmed_i
     assert!(h.state().resource_inventory().is_empty());
     Ok(())
 }
+
+#[test]
+fn what_moves_by_itself_rests_while_nobody_can_see_the_window() {
+    let ctx = egui::Context::default();
+    let after = |focused, covered: bool, minimized| {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("window-occluded"), covered));
+        let mut input = egui::RawInput {
+            focused,
+            predicted_dt: 0.0,
+            ..Default::default()
+        };
+        let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        window.minimized = Some(minimized);
+        // What was asked for before the pass is over with it.
+        let _ = ctx.run(input.clone(), |_| {});
+        let asked = ctx.run(input, |ctx| animate(ctx, Duration::from_millis(50)));
+        asked.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    };
+    let moves = Duration::from_millis(50);
+    assert_eq!(after(true, false, false), moves);
+    // Beside another window it is still seen, and with the keyboard whatever the system told.
+    assert_eq!(after(false, false, false), moves);
+    assert_eq!(after(true, true, false), moves);
+    assert_eq!(after(false, true, false), Duration::MAX);
+    assert_eq!(after(true, false, true), Duration::MAX);
+}
