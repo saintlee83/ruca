@@ -464,6 +464,54 @@ fn older_commits_load_by_themselves_and_the_list_stays_where_it_is() -> io::Resu
 }
 
 #[test]
+fn older_commits_with_more_lanes_leave_the_text_where_it_is() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 100)?;
+    let mut h = window(tmp.path(), &path)?;
+    let edge = |h: &Window| h.get_by_label("Resize graph column").rect().center().x;
+    let before = edge(&h);
+    let mut rows = graph(&h).page.rows.clone();
+    rows[90].lanes = "| ".repeat(9) + "* ";
+    let page = Page {
+        rows,
+        ..Default::default()
+    };
+    graph_mut(&mut h).take(page);
+    h.run_steps(3);
+    assert_eq!(edge(&h), before);
+    // Who wants to see them all makes the column wider, also without the pointer.
+    h.get_by_label("Resize graph column").focus();
+    h.run_steps(2);
+    h.key_press(Key::End);
+    h.run_steps(3);
+    assert!(edge(&h) > before + 60.0, "{before} {}", edge(&h));
+    // Another filter is another graph.
+    let ctx = h.ctx.clone();
+    graph_mut(&mut h).change_scope(Scope::Current, &ctx);
+    settled(&mut h);
+    assert_eq!(edge(&h), before);
+    Ok(())
+}
+
+#[test]
+fn a_reading_that_nobody_waits_for_ends_its_git() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 5)?;
+    let mut h = window(tmp.path(), &path)?;
+    let ctx = h.ctx.clone();
+    let graph = graph_mut(&mut h);
+    graph.load(&ctx);
+    let stopped = |stop: &Arc<AtomicBool>| stop.load(Ordering::Relaxed);
+    let first = graph.stop.0.clone();
+    graph.change_scope(Scope::Current, &ctx);
+    let second = graph.stop.0.clone();
+    assert!(stopped(&first) && !stopped(&second));
+    h.state_mut().graphs.clear();
+    assert!(stopped(&second));
+    Ok(())
+}
+
+#[test]
 fn a_list_ends_at_the_most_it_holds_and_draws_what_is_in_view() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = long(tmp.path(), MOST + 5)?;
@@ -541,7 +589,7 @@ fn the_pause_between_looks_goes_by_how_long_they_read() -> io::Result<()> {
     let (mut h, _) = fixture(tmp.path())?;
     let ctx = h.ctx.clone();
     // Nobody collects what this look found while the tab is away.
-    let look = graph(&h).look(&ctx, 200, None);
+    let look = graph_mut(&mut h).look(&ctx, 200, None);
     graph_mut(&mut h).following = Some((look, 200));
     std::thread::sleep(Duration::from_secs(3));
     settled(&mut h);
