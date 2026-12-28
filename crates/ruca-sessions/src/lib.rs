@@ -13,6 +13,8 @@ mod private;
 #[cfg(all(test, unix))]
 #[path = "../tests/fixtures/program.rs"]
 mod program;
+#[cfg(all(test, unix))]
+mod start_tests;
 pub use private::approved_installation;
 pub mod records;
 pub mod resources;
@@ -69,7 +71,11 @@ pub fn existing_owner_directory(path: &Path) -> io::Result<PathBuf> {
 const WORKER: &str = "__orca_session_worker_v1";
 const INPUT_LIMIT: usize = 1024 * 1024;
 const JOURNAL_LIMIT: usize = 4 * 1024 * 1024;
+/// How long a worker may take to begin.
 const START_WAIT: Duration = Duration::from_secs(12);
+/// The same where the program was replaced: macOS checks a new one when it first runs, which holds
+/// up its process. No session is taken for lost before this, and no worker begins after it.
+const LATEST_START: Duration = Duration::from_secs(30);
 const CLOSED: &str =
     "Ruca closed while this waited for room under the terminal limit. Run it again.";
 /// The state of a run or chat turn whose session could not start.
@@ -506,7 +512,7 @@ impl Store {
             Err(e) => return e.kind() != io::ErrorKind::NotFound,
         };
         // A look at a new one's lock could keep its worker from taking it.
-        !older(&lock.metadata(), START_WAIT) || lock.try_lock().is_err()
+        !older(&lock.metadata(), LATEST_START) || lock.try_lock().is_err()
     }
 
     /// Removes what stayed of session starts that were killed, and of records whose deletion was.
@@ -826,24 +832,32 @@ impl Store {
                     let _ = child.wait();
                     drop(live);
                 })?;
-            sent?;
-            let deadline = Instant::now() + START_WAIT;
+            let replaced = ruca_workspace::program::replaced();
+            // It takes no request when it has ended.
+            sent.map_err(|_| ended_early(replaced))?;
+            let wait = start_wait(replaced);
+            let deadline = Instant::now() + wait;
             loop {
+                // Before its state, so that this is the last one if it has ended.
+                let ended = (session.worker.as_ref()).is_none_or(|w| w.live.strong_count() == 0);
                 let info = session.info()?;
                 match info.state {
                     State::Running | State::Exited => return Ok(()),
-                    State::Starting if Instant::now() < deadline => {
+                    State::Starting if !ended && Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(20))
                     }
-                    State::Starting => {
-                        session.stop()?;
-                        let mut why = "worker startup timed out".to_owned();
-                        if ruca_workspace::program::replaced() {
-                            // The new program may not know how this one asks.
-                            why +=
-                                &format!(". {}", ruca_workspace::program::update_to("try again"));
+                    State::Starting | State::Lost => {
+                        // It can have begun since.
+                        if session.give_up()? {
+                            return Err(if ended {
+                                ended_early(replaced)
+                            } else {
+                                never_began(wait, replaced)
+                            });
                         }
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, why));
+                        if info.state == State::Lost {
+                            return Err(io::Error::other("worker Lost"));
+                        }
                     }
                     _ => {
                         return Err(io::Error::other(
@@ -969,7 +983,7 @@ impl Session {
         let probe = state == State::Running
             || (state == State::Starting
                 // Either way, as the clock can have moved back.
-                && now().abs_diff(created_ms) > START_WAIT.as_millis() as u64);
+                && now().abs_diff(created_ms) > LATEST_START.as_millis() as u64);
         let state = if probe {
             let lock = fs::File::options()
                 .read(true)
@@ -1303,6 +1317,14 @@ impl Session {
         Ok(())
     }
 
+    /// Has a worker that has not begun never begin. Whether it had not.
+    fn give_up(&self) -> io::Result<bool> {
+        self.db
+            .execute("UPDATE session SET stop=1 WHERE state='starting'", [])
+            .map(|rows| rows == 1)
+            .map_err(db_err)
+    }
+
     /// A stop waits a moment for this session's program to end by itself.
     fn ends_itself(&self) -> io::Result<()> {
         self.db
@@ -1315,6 +1337,34 @@ impl Session {
             .query_row("SELECT stop FROM session WHERE id=1", [], |row| row.get(0))
             .map_err(db_err)
     }
+}
+
+fn start_wait(replaced: bool) -> Duration {
+    if replaced { LATEST_START } else { START_WAIT }
+}
+
+fn never_began(wait: Duration, replaced: bool) -> io::Error {
+    let why = format!(
+        "Ruca's background program did not start within {} seconds, so nothing was run. {}",
+        wait.as_secs(),
+        try_again(replaced)
+    );
+    io::Error::new(io::ErrorKind::TimedOut, why)
+}
+
+fn ended_early(replaced: bool) -> io::Error {
+    io::Error::other(format!(
+        "Ruca's background program ended before it could start this. {}",
+        try_again(replaced)
+    ))
+}
+
+fn try_again(replaced: bool) -> String {
+    if replaced {
+        // The new program may not know how this one asks.
+        return ruca_workspace::program::update_to("try again.");
+    }
+    "Try again. If that does not help, restart Ruca.".to_owned()
 }
 
 /// Lets a worker outlive the process, terminal or window that starts it.

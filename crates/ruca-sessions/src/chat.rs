@@ -716,7 +716,7 @@ impl Chats {
                     ended
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let wait = START_WAIT.as_millis() as u64;
+                    let wait = LATEST_START.as_millis() as u64;
                     // A clock moved back leaves a turn that never started in the future.
                     now().saturating_sub(created) > wait
                         || (queued && created.saturating_sub(now()) > wait)
