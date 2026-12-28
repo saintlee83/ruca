@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # release.yml publishes what this builds.
+  # release.yml drafts a release of what this builds.
   workflow_call:
     inputs:
       update-feed:

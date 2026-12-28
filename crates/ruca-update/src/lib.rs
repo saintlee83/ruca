@@ -55,6 +55,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const REDIRECTS: usize = 5;
 const CANCELLED: &str = "The download was cancelled. Nothing was saved";
 const EXISTS: &str = "Choose a directory without an existing installer of this name";
+const UNNAMED: &str = "The installer arrived, but could not get its name in this directory";
 
 pub fn target() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
@@ -209,6 +210,14 @@ const fn built_in(
         ),
         "RUCA_BUILD_UPDATE_FEED must be an https:// address"
     );
+    let mut at = 0;
+    while at < feed.len() {
+        assert!(
+            !matches!(feed.as_bytes()[at], b'?' | b'#'),
+            "RUCA_BUILD_UPDATE_FEED must end with the file, without ? or #"
+        );
+        at += 1;
+    }
     assert!(
         key.len() == 44,
         "RUCA_BUILD_UPDATE_KEY must be the public key itself, in base64"
@@ -288,9 +297,11 @@ impl Download {
     fn finish(&self, to: &Path) -> Result<()> {
         ensure!(self.saved.set(true).is_ok(), CANCELLED);
         let file = self.file.lock().unwrap().take();
-        file.context(CANCELLED)?
-            .persist_noclobber(to)
-            .context(EXISTS)
+        file.context(CANCELLED)?.persist_noclobber(to).map_err(|e| {
+            let exists = e.error.kind() == io::ErrorKind::AlreadyExists;
+            // exFAT on macOS, for one, cannot rename without the risk of replacing a file.
+            Error::from(e.error).context(if exists { EXISTS } else { UNNAMED })
+        })
     }
 }
 /// Writes for as long as the download goes on.

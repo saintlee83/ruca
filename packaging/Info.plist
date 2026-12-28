@@ -63,7 +63,7 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program in a Ruca terminal wants to control another app.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>A program in a Ruca terminal or a web page wants to reach devices on your local network.</string>
+	<string>Ruca, a program in one of its terminals or a web page wants to reach devices on your local network.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Ruca or a program in one of its terminals wants to open files in your Desktop folder.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

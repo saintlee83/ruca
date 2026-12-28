@@ -2,10 +2,8 @@
 # docs/releasing.md
 name: Release
 
-on:
-  workflow_dispatch:
-  push:
-    tags: ['v*']
+# Not for a pushed tag: publishing the draft creates one, and all of this would run again.
+on: workflow_dispatch
 
 permissions: {}
 concurrency: release
@@ -31,17 +29,15 @@ jobs:
             echo "::error::The version $version in Cargo.toml has to be three numbers."
             exit 1
           fi
-          case "$GITHUB_REF" in
-            "refs/tags/v$version") ;;
-            refs/heads/main)
-              if git ls-remote --exit-code origin "refs/tags/v$version" > /dev/null; then
-                echo "::error::The version $version is released. Set the next one in Cargo.toml."
-                exit 1
-              fi;;
-            *)
-              echo "::error::Start this on main, or with the tag v$version, not with $GITHUB_REF_NAME."
-              exit 1;;
-          esac
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Start this on main, not on $GITHUB_REF_NAME."
+            exit 1
+          fi
+          released=$(git ls-remote origin "refs/tags/v$version")
+          if [ -n "$released" ]; then
+            echo "::error::The version $version is released. Set the next one in Cargo.toml."
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:

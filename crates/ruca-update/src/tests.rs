@@ -163,6 +163,9 @@ fn a_download_that_fails_or_is_cancelled_leaves_nothing_behind() -> Result<()> {
     assert!(broken.unwrap_err().to_string().contains("broke off"));
     let short = update.store(&bytes[1..], &path, &Download::default());
     assert!(short.unwrap_err().to_string().contains("mismatch"));
+    let long = dir.path().join("x".repeat(300));
+    let unnamed = update.store(&bytes[..], &long, &Download::default());
+    assert!(!unnamed.unwrap_err().to_string().contains("existing"));
     assert_eq!(files(), 0);
 
     let download = Download::default();
@@ -229,6 +232,7 @@ fn half_a_source_or_a_wrong_one_stops_the_build() {
         (Some(""), Some(key)),
         (Some("http://example.com/releases.json"), Some(key)),
         (Some("/tmp/releases.json"), Some(key)),
+        (Some("https://example.com/releases.json?v=1"), Some(key)),
         (Some(feed), Some("/keys/publisher.pub")),
     ] {
         assert!(catch_unwind(|| built_in(feed, key)).is_err(), "{feed:?}");

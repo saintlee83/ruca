@@ -4,10 +4,12 @@
 
 The workflow [Release](../.github/workflows/release.yml) builds and tests the desktop packages as every push to `main` does, and puts them in a **draft** release with their checksums and a list of the changes. It publishes nothing and creates no tag. What only the owner of Ruca can do is marked below.
 
+**Not tried yet:** the workflow has never run. Signing and notarization were only tried with programs that stand in for Apple's. Leave time for corrections at the first release.
+
 ## Each release
 
 1. Set the next `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml), as three numbers such as `0.2.0`. Run `cargo update --workspace` so that `Cargo.lock` follows, and merge both to `main`. All desktop packages, the command-line tools and the check for updates take it from there.
-2. Under **Actions**, start **Release** on `main`. Pushing the tag `v0.2.0` does the same. The workflow stops if the version is not three numbers, does not match the tag, or is released already.
+2. Under **Actions**, start **Release** on `main`. The workflow stops if the version is not three numbers or is released already.
 3. Download the files of the draft and check them with `shasum -a 256 -c SHA256SUMS`. Install and try them. CI tests the packages on macOS 15, Ubuntu 24.04 and Windows Server only.
 4. **Owner:** if Ruca has an update source, sign the list of installers on your own computer and add `releases.json` to the draft. Name one file for each system.
 
@@ -44,7 +46,7 @@ Keep `publisher.der` offline and make a copy of it. GitHub does not need it. Who
 | `RUCA_UPDATE_FEED` | The `https://` address of `releases.json`. For releases on GitHub: `https://github.com/<owner>/<repository>/releases/latest/download/releases.json` |
 | `RUCA_UPDATE_PUBLIC_KEY` | The text in `publisher.pub` |
 
-Both become part of the packages, so they apply from the next release on. The build stops if only one is set, if the address is not `https://` or if the key is a file name. Whether Ruca looks for updates without being asked is a separate decision: today it looks only when you open **Software updates**.
+Both become part of the packages, so they apply from the next release on. The build stops if only one is set, if the address is not `https://` or has a `?` or `#`, or if the key is a file name. Whether Ruca looks for updates without being asked is a separate decision: today it looks only when you open **Software updates**.
 
 To build such a package yourself, set the same values as `RUCA_BUILD_UPDATE_FEED` and `RUCA_BUILD_UPDATE_KEY`.
 
@@ -55,7 +57,7 @@ macOS warns about a downloaded app that Apple does not know. Signing needs a mem
 - The certificates **Developer ID Application** and **Developer ID Installer**. Export both with their private keys and their chains into one `.p12` file. Its password may have letters, digits, `.`, `_` and `-` only.
 - A team key for the App Store Connect API with the role Developer, which is a `.p8` file.
 
-In the repository settings, create the environment `release`. Allow it for `main` and for tags `v*` only, and require your approval. Add these secrets to the environment, not to the repository, so that no other workflow can read them:
+In the repository settings, create the environment `release`. Allow it for the branch `main` only, and require your approval. Add these secrets to the environment, not to the repository, so that no other workflow can read them:
 
 | Secret | Value |
 | --- | --- |

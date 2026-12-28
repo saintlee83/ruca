@@ -9,7 +9,7 @@ The desktop offers **Software updates** when it knows a source, which it has fro
 
 `ruca-update check` and `ruca-update download` use the same source when you pass neither option. With `--feed` and `--public-key` you choose another one for that command. `ruca-update runtime` never uses the source of the build, which names desktop installers.
 
-A server may redirect up to five times, and only to HTTPS. A manifest has to arrive within 60 seconds. An installer may take as long as it needs, but the download ends when the server sends nothing for 60 seconds. If it fails, or you cancel it with **Cancel download**, Ctrl+C or by quitting Ruca, what has arrived is removed. Installers can be `.pkg`, `.dmg`, `.zip`, `.deb`, `.rpm`, `.AppImage`, `.msi` or `.exe` files, one for each system. Make a downloaded AppImage executable before you open it.
+A server may redirect up to five times, and only to HTTPS. A manifest has to arrive within 60 seconds. An installer may take as long as it needs, but the download ends when the server sends nothing for 60 seconds. If it fails, or you cancel it with **Cancel download**, Ctrl+C or by quitting Ruca, what has arrived is removed. Only if the program is killed does a hidden `.ruca-download-` file stay in the directory. Installers can be `.pkg`, `.dmg`, `.zip`, `.deb`, `.rpm`, `.AppImage`, `.msi` or `.exe` files, one for each system. Make a downloaded AppImage executable before you open it.
 
 ```sh
 ruca-update check --feed /path/to/releases.json --public-key /trusted/publisher.pub
