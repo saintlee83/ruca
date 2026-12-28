@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **482 of 533 planned desktop UI tasks were complete (90.4%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **486 of 537 planned desktop UI tasks were complete (90.5%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -125,11 +125,11 @@ Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 �
 Completes the workbench layout model before other surfaces open into it — 13 tasks (S 4 · M 8 · L 1)
 
 - ✓ [L] Split the workspace into tab groups with their own strips (chat panes too) — `tabs.rs, workbench.rs, split.rs` — Supports up to two groups, side by side or stacked.
-- ✓ [M] Drag tabs onto group edges to split, and drag a conversation from Agents onto a group to resume — `workbench.rs, workbench/agent_drop.rs`.
+- ✓ [M] Drag tabs onto group edges to split, and drag a conversation from Agents onto a group to resume — `workbench/tab_drop.rs, workbench/agent_drop.rs` — The outer fifth of the work area splits it, and a mark over the panes shows where a tab lands, also between two tabs of the other strip. With two groups the one under the pointer takes the tab, and a group of one tab can change sides; Orca would make a third group.
 - ✓ [M] Show the empty-split chooser (search, New Agent, Terminal, Browser, Markdown, Files) — `workbench.rs session_page` — The chooser is the first screen in a workspace with no tabs.
 - ✓ [M] Make the pane header chromeless when untitled with drag handle and Close Pane — `split.rs pane`
 - ✓ [M] Dim inactive panes and add pane opacity, divider and padding settings — `split.rs, terminal.rs, settings.rs`
-- ✓ [M] Drag a pane onto another pane or out into its own tab — `split.rs`
+- ✓ [M] Drag a pane onto another pane or out into its own tab — `split.rs, workbench/tab_drop.rs` — It lands beside, above or below the pane, on the side nearest to the pointer, or at the marked place of either group's strip.
 - ✓ [S] Start a split in the focused pane's OSC 7 directory — `terminal_session.rs Titles, workbench.rs`
 - ✓ [S] Target terminal menu commands at the clicked pane, including Reset Terminal, Copy Terminal ID and Copy Pane ID — `split.rs, terminal_session.rs`.
 - ✓ [S] Show case and regex controls in terminal Find, count individual matches and step with Enter and Shift+Enter — `split.rs, terminal/search.rs`.
@@ -697,6 +697,10 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Say the end of an agent's turn in the chat in view — `chat/ended.rs` — Also in rooms and for terminal agents shown as chats. An error is said without the credentials that it can repeat.
 - ✓ [S] Use the emoji picker by key — `controls/emoji.rs`
 - ✓ [M] Follow the system's reduced motion — `motion.rs` — Asked at the start and when the window gets the keyboard. Animated pictures still play.
+- ✓ [L] Show a workspace's whole tab strip at once after a start — `workbench/strip_filling.rs, terminal/opening.rs, explorer/expected.rs` — A worker reads terminals and files, those in view first. What is typed in a terminal that is still being read goes to it.
+- ✓ [L] Read terminal output beside the frames and take it in within a time limit per frame — `terminal_session/reader.rs, terminal_session.rs, terminal/following.rs` — A flood in a hidden tab does not hold up the window. Output beyond the 4 MiB that a session keeps is lost to scrollback, as before.
+- ✓ [M] Draw nothing while terminals are quiet or the window cannot be seen — `terminal/following.rs, status_bar/resources.rs, vendor/egui-winit, automations.rs` — Output, bells, questions and due automations still wake it. Windows and Wayland tell only that a window is minimized; on Windows a frame every three seconds stays.
+- ✓ [S] Keep the tab of a file that cannot be opened — `explorer/expected.rs, workbench/editor_view.rs` — It is crossed out, says why, and opens the file once it is back.
 
 ### 37. Upstream Orca changes (November 29 to December 5, 2026)
 

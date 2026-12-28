@@ -7,6 +7,7 @@ mod context;
 mod contrast;
 mod cursor;
 pub(crate) mod feel;
+mod following;
 mod fonts;
 pub(crate) mod image_paste;
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
@@ -15,6 +16,7 @@ mod ligatures;
 mod links;
 #[cfg(all(test, unix))]
 mod live;
+pub(crate) mod opening;
 mod pictures;
 pub(crate) mod preview;
 mod prompt_title;
@@ -51,19 +53,6 @@ use std::time::{Duration, Instant};
 /// A session that printed this recently counts as at work.
 const WORKING: Duration = Duration::from_millis(2500);
 
-/// A key event wakes the window immediately. Poll quickly while waiting for its echo
-/// and during output, then let quiet panes share the background session check.
-fn request_terminal_repaint(ctx: &egui::Context, quiet: Duration) {
-    let interval = if quiet < Duration::from_secs(1) {
-        Duration::from_millis(50)
-    } else if ctx.input(|i| i.focused) {
-        Duration::from_millis(200)
-    } else {
-        Duration::from_secs(1)
-    };
-    ctx.request_repaint_after(interval);
-}
-
 type CellPos = (u16, u16);
 
 /// A cell by its row counted from the first one printed, so that it stays on its text as rows
@@ -77,6 +66,8 @@ struct Chip {
 
 pub struct Terminal {
     session: Attachment,
+    /// Its session is still read: all the rest only stands for it.
+    opening: Option<opening::Opening>,
     /// Where the paths it printed lead.
     paths: links::Paths,
     /// Only a known Continue in CLI handoff can supply this provider ID.
@@ -344,22 +335,33 @@ impl Terminal {
         let takes_messages = session.typed_line().is_ok_and(|line| line.is_some());
         let session = Attachment::new(session, rows, &info.cwd)?;
         Ok(Self {
-            cwd: info.cwd,
-            created_ms: info.created_ms,
+            provider_session: source.map(|s| s.thread()),
+            linked_chat: source.map(agent_chat::LinkedChat::new),
+            takes_messages,
+            session_title: source
+                .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
+            ..Self::over(session, info.cwd, info.created_ms, info.title)
+        })
+    }
+
+    fn over(session: Attachment, cwd: std::path::PathBuf, created_ms: u64, title: String) -> Self {
+        Self {
+            cwd,
+            created_ms,
+            opening: None,
             find: None,
             find_focus: false,
-            title: info.title,
+            title,
             name: None,
             naming: None,
             expanded: false,
             session,
             paths: Default::default(),
-            provider_session: source.map(|s| s.thread()),
-            linked_chat: source.map(agent_chat::LinkedChat::new),
-            takes_messages,
+            provider_session: None,
+            linked_chat: None,
+            takes_messages: false,
             claude_panel: None,
-            session_title: source
-                .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
+            session_title: None,
             told: None,
             conversation: false,
             typed: Default::default(),
@@ -399,7 +401,7 @@ impl Terminal {
             find_regex: false,
             found: None,
             find_at: None,
-        })
+        }
     }
     pub(crate) fn set_scrollback_rows(&mut self, rows: usize) {
         if self.session.set_scrollback_rows(rows) > 0 {
@@ -415,11 +417,11 @@ impl Terminal {
     }
 
     pub(super) fn stop(&self) -> io::Result<()> {
-        self.session.session.stop()
+        self.session.with(|session| session.stop())
     }
     /// A session keeps its input widget as the surrounding panel moves or collapses.
     pub(crate) fn input_id(&self) -> egui::Id {
-        let name = if self.chat_visible() {
+        let name = if self.keeps_chat() {
             "terminal-chat-input"
         } else {
             "terminal-input"
@@ -506,6 +508,7 @@ impl Terminal {
 
     /// `terminal.clear`: drops the output kept in the pane, but for the line of the cursor.
     pub fn clear(&mut self) {
+        self.arrive(true);
         if !self.can_clear() {
             return;
         }
@@ -543,8 +546,7 @@ impl Terminal {
             && (framed || prompt())
             && self
                 .session
-                .session
-                .inspect_process(true)
+                .with(|session| session.inspect_process(true))
                 .is_ok_and(|process| process.child_process_evidence == "no-children")
     }
 
@@ -565,6 +567,7 @@ impl Terminal {
     }
 
     pub(super) fn reset_input_modes(&mut self) {
+        self.arrive(true);
         self.keyboard.clear();
         self.dragged = None;
         self.preedit.clear();
@@ -642,6 +645,7 @@ impl Terminal {
 
     /// Types a command into the session and runs it.
     pub fn run(&mut self, command: &str) {
+        self.arrive(true);
         if let Err(err) = self.send_input(format!("{command}\r").as_bytes()) {
             self.error = Some(err.to_string());
         }
@@ -667,6 +671,7 @@ impl Terminal {
         paths: &[std::path::PathBuf],
     ) -> io::Result<()> {
         let words = drop_words(root, paths)?;
+        self.arrive(true);
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
         self.send_input(&paste(&words, bracketed))
     }
@@ -686,6 +691,7 @@ impl Terminal {
 
     /// Pastes text at the program's prompt without running it.
     pub fn paste(&mut self, text: &str) {
+        self.arrive(true);
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
         if let Err(err) = self.send_input(&paste(text, bracketed)) {
             self.error = Some(err.to_string());
@@ -693,7 +699,7 @@ impl Terminal {
     }
 
     pub fn id(&self) -> ruca_sessions::Uuid {
-        self.session.session.id()
+        self.session.id()
     }
 
     pub(crate) fn last_output(&self) -> Option<Instant> {
@@ -809,10 +815,12 @@ impl Terminal {
             self.pictures.get_mut().hide();
         }
         let view = view(ctx, Some(self.focused && drawn && ctx.input(|i| i.focused)));
-        if !self.ended {
+        if !self.ended && !self.is_opening() {
             // What cannot be written now is tried again. It is nothing that the user did, and
             // what they type says what is wrong.
-            let _ = self.session.tell_view(view);
+            if self.session.tell_view(view).is_err() {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
         }
     }
 
@@ -848,20 +856,20 @@ impl Terminal {
         self.agent().is_none()
             && self
                 .session
-                .session
-                .inspect_process(true)
+                .with(|session| session.inspect_process(true))
                 .is_ok_and(|process| process.has_child_processes)
     }
 
     /// Finds out whether the program works, for a pane attached only to act on it: `poll` tells
     /// that from what is printed while the window watches. Not knowing counts as working.
     pub(crate) fn examine(&mut self) -> io::Result<()> {
+        self.session.catch_up()?;
         self.poll();
         if let Some(e) = self.error.take() {
             return Err(io::Error::other(e));
         }
         if !self.ended && self.reported().is_none() {
-            let quiet = self.session.session.quiet_for()?;
+            let quiet = self.session.with(|session| session.quiet_for())?;
             self.working = quiet.is_none_or(|quiet| quiet < WORKING);
         }
         Ok(())
@@ -900,8 +908,12 @@ impl Terminal {
         workspace: Option<&Path>,
         others: &[std::path::PathBuf],
     ) -> (Option<(Link, LinkClick)>, egui::Response) {
+        if self.is_opening() {
+            return (None, self.stand_in(ui));
+        }
         self.finish_image();
         self.look(ui.ctx());
+        self.session.drawn(ui.ctx(), false);
         // The bell is answered by using the pane.
         if (self.rung || self.attention)
             && self.focused
@@ -931,6 +943,10 @@ impl Terminal {
             }
         };
         self.ended = !running;
+        if self.session.behind() {
+            // The rest of what was printed goes on in the next frame.
+            ui.ctx().request_repaint();
+        }
         // A notice may wrap onto more lines, but cannot widen the PTY.
         let pane_size = ui.available_size();
         if let Some(err) = self.error.clone() {
@@ -1146,18 +1162,7 @@ impl Terminal {
         }
         if focused {
             keyboard::ime::before_input(ui.ctx(), Some(response.id));
-            self.keyboard.input_frame = ui.ctx().cumulative_frame_nr();
-            ui.memory_mut(|m| {
-                m.set_focus_lock_filter(
-                    response.id,
-                    egui::EventFilter {
-                        tab: true,
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        escape: true,
-                    },
-                )
-            });
+            self.hold_keys(ui, response.id);
             let (application_cursor, bracketed) = self
                 .session
                 .with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
@@ -1466,9 +1471,6 @@ impl Terminal {
                 node.set_description(format!("{keys} leaves the terminal."));
             }
         });
-        if running {
-            request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());
-        }
         if let Some(exit) = exited {
             self.exited_card(ui, rect, &exit);
         }
@@ -1501,6 +1503,18 @@ impl Terminal {
             }
         }
         (opened, response)
+    }
+
+    /// Keys that move the focus elsewhere are the program's.
+    fn hold_keys(&mut self, ui: &Ui, id: egui::Id) {
+        self.keyboard.input_frame = ui.ctx().cumulative_frame_nr();
+        let filter = egui::EventFilter {
+            tab: true,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
     }
 
     /// Reads the pictures among `paths`, their bytes registered once, to keep them as chips over
@@ -2298,36 +2312,6 @@ mod tests {
         parser.screen_mut().set_scrollback(0);
         parser.process(b"\x1b[?1049h");
         assert!(position(parser.screen()).is_none());
-    }
-
-    #[test]
-    fn quiet_panes_back_off_and_a_streaming_pane_keeps_the_window_responsive() {
-        let ctx = egui::Context::default();
-        let frame = |focused, quiet: &[Duration]| {
-            let input = egui::RawInput {
-                focused,
-                predicted_dt: 0.0,
-                ..Default::default()
-            };
-            let output = ctx.run(input, |ctx| {
-                for age in quiet {
-                    request_terminal_repaint(ctx, *age);
-                }
-            });
-            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
-        };
-        let idle = Duration::from_secs(5);
-        let active = Duration::from_millis(50);
-        // Settle egui's initial immediate repaint.
-        frame(true, &[idle]);
-        assert_eq!(frame(true, &[idle]), Duration::from_millis(200));
-        assert_eq!(frame(false, &[idle, idle]), Duration::from_secs(1));
-        assert_eq!(frame(false, &[idle, Duration::ZERO]), active);
-        assert_eq!(frame(true, &[Duration::from_millis(999), idle]), active);
-        assert_eq!(
-            frame(true, &[Duration::from_secs(1)]),
-            Duration::from_millis(200)
-        );
     }
 
     #[test]

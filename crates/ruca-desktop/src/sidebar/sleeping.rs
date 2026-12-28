@@ -211,6 +211,9 @@ impl Desktop {
         let Some(path) = self.workspace.clone() else {
             return;
         };
+        if self.wakes_later(&path) {
+            return;
+        }
         if self.explorer.is_none()
             || self.error.is_some()
             || self.opening_terminal(&path)

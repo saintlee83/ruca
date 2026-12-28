@@ -350,3 +350,51 @@ fn the_first_and_last_terminal_panes_keep_their_strip_and_its_successor() -> std
     assert!(tabs.colors.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_tab_dropped_at_any_place_goes_there_and_no_other_changes_its_order() {
+    let keys = |tabs: &Tabs| tabs.list.iter().map(Tab::key).collect::<HashSet<_>>();
+    let start = split();
+    for name in ["p", "q", "a", "x", "b", "y", "c"] {
+        for second in [false, true] {
+            for place in 0..6 {
+                let mut tabs = split();
+                let from = at(&tabs, name);
+                let own = tabs.in_group(from);
+                let mut strips = [false, true].map(|second| titles(&tabs, second));
+                // The strip without the tab, then the tab before the one that stood at `place`.
+                let into = &mut strips[usize::from(second)];
+                let place_now = place.min(into.len());
+                let gone = into.iter().take(place_now).filter(|t| *t == name).count();
+                into.retain(|t| t != name);
+                let pins = into
+                    .iter()
+                    .filter(|t| ["p", "q"].contains(&t.as_str()))
+                    .count();
+                let place_now = if from < 2 {
+                    (place_now - gone).min(pins)
+                } else {
+                    (place_now - gone).max(pins)
+                };
+                into.insert(place_now, name.into());
+                if own != second {
+                    strips[usize::from(own)].retain(|t| t != name);
+                }
+
+                tabs.drop_tab(from, second, place);
+                let now = [false, true].map(|second| titles(&tabs, second));
+                assert_eq!(now, strips, "{name} {second} {place}");
+                assert_eq!((keys(&tabs), tabs.pinned), (keys(&start), 2));
+                assert!(at(&tabs, name) < 2 || !["p", "q"].contains(&name));
+                // The tab shows where it went, and each group still shows one of its own.
+                let (a, b) = tabs.group_fronts().unwrap();
+                assert!(!tabs.in_group(a) && tabs.in_group(b));
+                if own != second {
+                    assert_eq!(tabs.title(tabs.front), name);
+                } else {
+                    assert_eq!(shown(&tabs), shown(&start));
+                }
+            }
+        }
+    }
+}
