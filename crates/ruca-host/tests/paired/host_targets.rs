@@ -124,7 +124,6 @@ async fn registered_targets_are_read_through_the_runtime_grant() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempdir()?;
     let root = temp.path();
     let no_grant = root.join("disabled.link");
@@ -156,7 +155,7 @@ async fn runtime_can_detect_and_refresh_installed_agent_ids_without_starting_any
             &file,
             format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
         )?;
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(file)?;
         Ok(())
     };
     install("cbc")?;
@@ -553,7 +552,6 @@ async fn workspace_doctor_checks_only_the_registered_grant_without_running_proje
 async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_errors()
 -> Result<()> {
     use ruca_workspace::Environment;
-    use std::os::unix::fs::PermissionsExt;
     let profile = tempdir()?;
     let root = profile.path();
     let origin = root.join("remote.link");
@@ -596,7 +594,7 @@ async fn opening_an_ssh_target_requires_the_current_grant_and_redacts_transport_
         &ssh,
         "#!/bin/sh\nfor last do :; done\n[ \"$last\" = -V ] && exit 0\necho attempted >> \"$ATTEMPTS\"\necho private-debug >&2\nexit 1\n",
     )?;
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&ssh)?;
     command.env("ATTEMPTS", &marker).env("PATH", &bin).args([
         "--share-host-targets",
         "--connect-ssh-target",

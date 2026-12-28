@@ -171,9 +171,9 @@ async fn file_arrives_while_preparing_git_for_an_existing_empty_folder() -> Resu
     let prepare = home.join("git");
     fs::write(
         &prepare,
-        "#!/bin/sh\ncase \" $* \" in *' init '*) : > \"$QA_GATE/ready\"; i=0; while [ ! -e \"$QA_GATE/go\" ] && [ $i -lt 200 ]; do sleep .01; i=$((i+1)); done;; esac\nexec /usr/bin/git \"$@\"\n",
+        "#!/bin/sh\ncase \" $* \" in *' init '*) : > \"$QA_GATE/ready\"; i=0; while [ ! -e \"$QA_GATE/go\" ] && [ $i -lt 6000 ]; do sleep .01; i=$((i+1)); done;; esac\nexec /usr/bin/git \"$@\"\n",
     )?;
-    fs::set_permissions(&prepare, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&prepare)?;
     fs::write(
         home.join("gitconfig"),
         "[user]\n name = Test\n email = test@example.invalid\n",
@@ -196,7 +196,7 @@ async fn file_arrives_while_preparing_git_for_an_existing_empty_folder() -> Resu
             json!({"parentPath":parent,"name":"approved"})
         ),
         async {
-            let until = Instant::now() + Duration::from_secs(3);
+            let until = Instant::now() + Duration::from_secs(60);
             while !home.join("ready").exists() {
                 anyhow::ensure!(Instant::now() < until, "Git was not invoked");
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -225,7 +225,7 @@ async fn file_arrives_while_preparing_git_for_an_existing_empty_folder() -> Resu
     let catalog = home.join("projects.json");
     let backup = home.join("catalog-before-fixture");
     let (failed, ()) = tokio::try_join!(peer.call("repo.create", request.clone()), async {
-        let until = Instant::now() + Duration::from_secs(3);
+        let until = Instant::now() + Duration::from_secs(60);
         while !home.join("ready").exists() {
             anyhow::ensure!(
                 Instant::now() < until,

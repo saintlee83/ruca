@@ -111,13 +111,12 @@ fn what_is_refused_on_leaving_comes_back_with_the_page() -> io::Result<()> {
 #[test]
 fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
     use ruca_workspace::formatter::Formatter;
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let project = h.state().projects[0].clone();
     let program = root.path().join("upper");
     std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&program)?;
     let chosen = Formatter::selected(&program, vec![], vec!["*.txt".into()])?;
     let store = h.state().store.clone();
     store.set_formatter(&project.path, Some(chosen.clone()))?;
@@ -195,14 +194,13 @@ fn the_page_opens_while_the_formatter_is_read_and_trusts_nothing_unseen() -> io:
 #[test]
 fn save_does_not_trust_a_program_replaced_since_the_page_was_read() -> io::Result<()> {
     use ruca_workspace::formatter::Formatter;
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let project = h.state().projects[0].clone();
     let store = h.state().store.clone();
     let program = root.path().join("upper");
     std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&program)?;
     let chosen = Formatter::selected(&program, vec![], vec!["*.txt".into()])?;
     store.set_formatter(&project.path, Some(chosen.clone()))?;
     open(&mut h, &project);
@@ -231,14 +229,13 @@ fn save_does_not_trust_a_program_replaced_since_the_page_was_read() -> io::Resul
 #[test]
 fn save_trusts_a_program_only_once_what_the_page_says_could_be_read() -> io::Result<()> {
     use ruca_workspace::formatter::Formatter;
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let project = h.state().projects[0].clone();
     let store = h.state().store.clone();
     let program = root.path().join("upper");
     std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&program)?;
     let chosen = Formatter::selected(&program, vec![], vec!["*.txt".into()])?;
     store.set_formatter(&project.path, Some(chosen.clone()))?;
     open(&mut h, &project);

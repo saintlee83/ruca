@@ -6,6 +6,10 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
+
 struct Repo {
     _tmp: TempDir,
     root: PathBuf,
@@ -299,7 +303,6 @@ fn source_links_use_published_revisions_and_do_not_expose_credentials() {
 #[cfg(unix)]
 #[test]
 fn fork_sync_verifies_github_identity_and_advances_only_the_remote_default_branch() {
-    use std::os::unix::fs::PermissionsExt;
     let repo = Repo::new();
     let run =
         || repo.result(&["fork-sync", "--expected-upstream", "Upstream/Repo"])["forkSync"].clone();
@@ -330,7 +333,7 @@ fn fork_sync_verifies_github_identity_and_advances_only_the_remote_default_branc
         "#!/bin/sh\nexec git-upload-pack \"$UPSTREAM_FIXTURE\"\n",
     )
     .unwrap();
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::program::executable(&ssh).unwrap();
     git(
         &repo.local,
         &["remote", "add", "upstream", "git@github.com:wrong/repo.git"],

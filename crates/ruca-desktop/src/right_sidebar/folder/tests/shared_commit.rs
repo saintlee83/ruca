@@ -152,14 +152,13 @@ fn what_was_staged_after_it_was_shown_is_not_committed() -> io::Result<()> {
 /// Makes a commit in `repo` wait for `.git/go-on`.
 #[cfg(unix)]
 fn hold(repo: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let hook = repo.join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap())?;
     fs::write(
         &hook,
         "#!/bin/sh\ntouch .git/begun\nwhile [ ! -f .git/go-on ]; do sleep 0.05; done\n",
     )?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))
+    crate::program::executable(&hook)
 }
 
 #[cfg(unix)]

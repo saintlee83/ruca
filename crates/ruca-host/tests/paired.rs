@@ -11,6 +11,9 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 #[path = "support/root_pin.rs"]
 mod root_pin;
 

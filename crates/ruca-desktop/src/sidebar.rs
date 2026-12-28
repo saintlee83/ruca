@@ -4790,12 +4790,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_editors_with_a_launcher_on_the_path_are_offered() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir()?;
         for tool in ["zed", "code", "vim"] {
             let launcher = bin.path().join(tool);
             std::fs::write(&launcher, "#!/bin/sh\n")?;
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(&launcher)?;
         }
         // In the order they are offered, each with the launcher found.
         let found = editors_on(bin.path().as_os_str());

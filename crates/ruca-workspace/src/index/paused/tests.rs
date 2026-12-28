@@ -110,8 +110,7 @@ fn a_step_that_failed_for_another_reason_is_done_again() {
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::program::executable(&hook).unwrap();
     }
     git(&path, &["config", "core.hooksPath", "../hooks"]);
     stops(&path, &["rebase", "main"]);

@@ -259,7 +259,6 @@ fn a_replaced_or_grafted_commit_does_not_make_a_branch_merged() -> io::Result<()
 #[cfg(unix)]
 #[test]
 fn no_hook_of_the_repository_runs() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let f = fixture()?;
     f.merge();
     let shown = f.shown()?.unwrap();
@@ -268,7 +267,7 @@ fn no_hook_of_the_repository_runs() -> io::Result<()> {
     fs::create_dir_all(&hooks)?;
     let hook = hooks.join("reference-transaction");
     fs::write(&hook, "#!/bin/sh\ntouch ran\n")?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&hook)?;
     f.delete(&shown)?;
     assert!(!f.there("topic") && !f.project.path.join("ran").exists());
     Ok(())

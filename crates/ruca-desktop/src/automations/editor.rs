@@ -1121,14 +1121,14 @@ mod tests {
     #[test]
     fn template_and_the_bot_shortcut_choose_an_existing_bot_without_starting_a_run()
     -> io::Result<()> {
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
         let root = tempfile::tempdir()?;
         let mut h = window(root.path())?;
         let bin = root.path().join("bin");
         fs::create_dir(&bin)?;
         let launcher = bin.join("codex");
         fs::write(&launcher, "#!/bin/sh\nexit 7\n")?;
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&launcher)?;
         let app = h.state_mut();
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         let chats = app.sessions.chats()?;

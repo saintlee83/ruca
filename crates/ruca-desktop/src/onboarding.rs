@@ -483,13 +483,12 @@ mod tests {
     #[test]
     fn the_github_cli_is_found_where_the_login_shell_finds_it() -> std::io::Result<()> {
         use super::{GitHub, github_on};
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir()?;
         let path = bin.path().as_os_str();
         assert!(github_on(path) == GitHub::NotInstalled);
         let gh = bin.path().join("gh");
         std::fs::write(&gh, "#!/bin/sh\n[ \"$1\" = --version ]\n")?;
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&gh)?;
         assert!(github_on(path) == GitHub::SignIn);
         let up: std::path::PathBuf = std::env::current_dir()?
             .components()

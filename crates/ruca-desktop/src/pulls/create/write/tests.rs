@@ -8,7 +8,6 @@ use egui_kittest::{
 };
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     process::Command,
     time::{Duration, Instant},
 };
@@ -64,7 +63,7 @@ fn stand_in(dir: &Path) -> CommitAgent {
          cat '{to}/answer'\nrm '{to}/answer'\n[ ! -e '{to}/fail' ]\n"
     );
     fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::program::executable(&program).unwrap();
     CommitAgent {
         id: "claude",
         program,

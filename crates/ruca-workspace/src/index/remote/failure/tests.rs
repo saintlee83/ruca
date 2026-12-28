@@ -281,13 +281,12 @@ fn git_itself_says_these_things() {
 /// The hook itself stays the same file, as macOS looks at a new program for long.
 #[cfg(unix)]
 fn hook(repository: &Path, name: &str, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let hook = repository.join("hooks").join(name);
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(hook.with_extension("script"), script).unwrap();
     if !hook.exists() {
         std::fs::write(&hook, "#!/bin/sh\n. \"$0.script\"\n").unwrap();
-        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::program::executable(hook).unwrap();
     }
 }
 

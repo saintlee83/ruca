@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
+
 fn link(wire: &Value) -> String {
     format!(
         "orca://pair?code={}",
@@ -198,7 +202,6 @@ async fn jira_cli_outputs_only_correlated_events_and_fails_on_incomplete_transfe
 #[tokio::test]
 async fn ssh_terminal_create_checks_destination_approval_before_sending_the_mutation() -> Result<()>
 {
-    use std::os::unix::fs::PermissionsExt;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let host = KeyPair::generate();
     let dir = tempfile::tempdir()?;
@@ -218,7 +221,7 @@ done
 exit 1
 "#,
     )?;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700))?;
+    program::executable(&ssh)?;
     let binary = env!("CARGO_BIN_EXE_ruca-remote");
     let id = uuid::Uuid::new_v4().to_string();
     for approved in [false, true] {
