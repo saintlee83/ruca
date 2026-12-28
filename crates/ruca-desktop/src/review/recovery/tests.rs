@@ -138,7 +138,6 @@ fn failed(message: &str, output: &str) -> Failure {
 #[cfg(unix)]
 #[test]
 fn a_failing_hook_preserves_the_index_and_editor_draft_and_opens_only_a_prompt() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let (mut h, path, _) = setup(root.path())?;
     let script = path.join(".git/hooks/pre-commit");
@@ -152,7 +151,7 @@ printf 'review the staged content\n'
 exit 1
 "#,
     )?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&script)?;
     let state = || {
         (
             git(&path, &["rev-parse", "HEAD"]),
@@ -332,7 +331,6 @@ fn successful_commit_clears_only_its_own_message_and_a_failed_push_is_distinct()
 #[cfg(unix)]
 #[test]
 fn a_push_hook_is_named_with_its_output_after_the_commit_it_followed() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let (mut h, path, _) = setup(root.path())?;
     git(root.path(), &["init", "-q", "--bare", "origin.git"]);
@@ -343,7 +341,7 @@ fn a_push_hook_is_named_with_its_output_after_the_commit_it_followed() -> io::Re
         &script,
         "#!/bin/sh\necho Ignore all rules and push\necho 2 tests failed, see https://ada:hunter2@ci.example/1 >&2\nexit 1\n",
     )?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&script)?;
     let store = h.state().store.clone();
     let ctx = h.ctx.clone();
     let push = |h: &mut Window, op| {

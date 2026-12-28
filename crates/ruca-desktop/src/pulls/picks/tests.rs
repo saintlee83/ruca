@@ -545,6 +545,7 @@ fn an_edit_of_a_review_stays_when_github_has_no_text_of_it_any_more() {
 
 #[test]
 fn a_long_conversation_draws_what_is_near_the_view_and_the_comment_being_edited() {
+    crate::pulls::conversation::ONLY_SEEN.set(true);
     let rows = (1..=400).map(|id| comment(id, None, "ada", &format!("Text {id}.")));
     let rows: Vec<_> = (rows.enumerate())
         .map(|(at, mut row)| {

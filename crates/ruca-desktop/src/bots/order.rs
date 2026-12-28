@@ -4,6 +4,7 @@ use super::{
     Preferences,
     catalog::{Listed, Sort},
 };
+use crate::{controls::menu_row, icons::Icon};
 use eframe::egui::{self, Response, Ui};
 use ruca_sessions::Uuid;
 
@@ -52,6 +53,27 @@ impl Move {
         } else {
             None
         }
+    }
+
+    /// The items of a bot's menu that move it past the one shown above or below it.
+    pub(super) fn items(ui: &mut Ui, shown: &[Uuid], at: usize) -> Option<Self> {
+        let mut chosen = None;
+        for (icon, label, to, after) in [
+            (Icon::ArrowUp, "Move up", at.checked_sub(1), false),
+            (Icon::ArrowDown, "Move down", Some(at + 1), true),
+        ] {
+            let to = to.and_then(|to| shown.get(to));
+            let item = ui.add_enabled(to.is_some(), menu_row(ui, icon, label));
+            if let Some(to) = to.filter(|_| item.clicked()) {
+                chosen = Some(Self {
+                    from: shown[at],
+                    to: *to,
+                    after,
+                });
+                ui.close();
+            }
+        }
+        chosen
     }
 
     pub(super) fn apply(self, prefs: &mut Preferences, rows: &[Listed], visible: &[usize]) {

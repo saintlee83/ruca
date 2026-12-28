@@ -64,7 +64,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
 "#,
     )?;
     for file in [&worker, &agent] {
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(file)?;
     }
     let owner = profile.join("owner");
     let mut launch = Command::new(env!("CARGO_BIN_EXE_ruca-host"));

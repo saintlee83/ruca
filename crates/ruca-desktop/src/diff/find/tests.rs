@@ -22,7 +22,7 @@ const PATCH: &str = concat!(
 fn search(find: Find, whitespace: bool) -> Vec<Hit> {
     let pattern = find.pattern().unwrap();
     let source = Source::new(PATCH.into(), false, whitespace);
-    source.search(&pattern, 0, MOST).hits
+    source.search(&pattern, 0, MOST, &[]).hits
 }
 
 fn find(query: &str) -> Find {
@@ -301,13 +301,14 @@ fn a_pattern_that_is_none_and_an_empty_query_find_nothing() {
 fn a_search_begins_at_the_line_on_top_wherever_the_patch_has_it() {
     let view = DiffView::new(crate::diff::preference_tests::MIXED.to_owned());
     // The third of the lines as they are shown, though the first ones come after it in the patch.
-    assert_eq!(view.row_of(5), 2);
+    assert_eq!(view.row_of(5), (3, 0, 0));
     let end = "\\ No newline at end of file\n";
     let view = DiffView::new(long() + end);
     let last = view.text.lines().count() - 1;
-    assert_eq!(view.row_of(3), 0);
+    assert_eq!(view.row_of(3).0, 0);
     // Below all of them, and not back at the first.
-    assert_eq!((view.row_of(last - 1), view.row_of(last)), (301, 302));
+    assert_eq!([last - 1, last].map(|line| view.row_of(line).0), [302, 302]);
+    assert!(view.row_of(last - 1) < view.row_of(last));
 }
 
 #[test]
