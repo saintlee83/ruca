@@ -31,6 +31,10 @@ impl Desktop {
             ctx.request_repaint();
             return;
         }
+        if let Err(e) = ruca_workspace::reach::answers(&place.workspace) {
+            self.error = Some(e.to_string());
+            return;
+        }
         if !place.has_folder(&explorer.root) {
             self.error = Some("The linked folder is no longer available in this workspace.".into());
             return;

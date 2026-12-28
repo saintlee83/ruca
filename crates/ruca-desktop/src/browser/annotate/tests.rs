@@ -240,9 +240,14 @@ fn notes_outlive_a_tab_switch_and_a_closed_tab_and_go_stale_with_the_page() -> i
     let card = annotate(&mut h, &path, id).card.as_ref().unwrap();
     assert!(card.stale && card.comment == "unfinished");
     assert_eq!(card.element.address, "https://example.org/a#part");
+    let asked = crate::unsent::tests::asked;
+    let place = ["Notes on a web page: https://example.org/a#part"];
+    assert_eq!(asked(&h), place);
 
     let pages = &mut h.state_mut().benches.get_mut(&path).unwrap().browser_pages;
     pages.close(id);
+    assert_eq!(asked(&h), place, "a closed page keeps its notes");
+    let pages = &mut h.state_mut().benches.get_mut(&path).unwrap().browser_pages;
     let comments: Vec<_> = pages.open(id).annotate.notes.iter().collect();
     let comments: Vec<_> = comments.iter().map(|n| n.comment.as_str()).collect();
     assert_eq!(comments, ["Second", "Third", "unfinished"]);

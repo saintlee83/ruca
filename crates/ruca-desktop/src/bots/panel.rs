@@ -75,6 +75,23 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        for home in self.homes.values() {
+            for item in home.opened.values() {
+                item.unsent(places);
+            }
+            if home.bulk.written() {
+                places.push("Note on a bot’s items".into());
+            }
+        }
+        if self.memories.values().any(super::memory::Memory::unsent) {
+            places.push("Memory of a bot".into());
+        }
+        if self.tools.values().any(super::tools::Tools::unsent) {
+            places.push("Tool of a bot".into());
+        }
+    }
+
     /// Ends the tidy-ups under way: Settings no longer shows them.
     pub(super) fn stop_tidying(&mut self) {
         self.memories.values_mut().for_each(Memory::leave);
@@ -145,7 +162,7 @@ pub(super) struct Home {
     shown: Option<u64>,
     /// Lists only the items that wait for the owner. Kept until Ruca closes, as in Orca.
     needs_only: bool,
-    bulk: Bulk,
+    pub(super) bulk: Bulk,
     looking: Looking,
 }
 

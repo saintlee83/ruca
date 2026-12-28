@@ -3,6 +3,7 @@
 use super::{Chat, Chats, Duration, HISTORY_PAGE, Instant, Path, Store, Turn, Uuid, egui, queue};
 use egui::mutex::Mutex;
 use ruca_sessions::chat::kept::{Kept, Known};
+use ruca_workspace::reach;
 use std::{io, sync::Arc};
 
 pub(super) const EVERY: Duration = Duration::from_millis(700);
@@ -32,7 +33,7 @@ impl Chat {
         let kept = shared(ctx);
         let mut kept = kept.lock();
         let read = kept.look(sessions).and_then(|(chats, stand)| {
-            let seen = cwd.canonicalize().ok().map(|path| (stand, path));
+            let seen = reach::real(cwd).ok().map(|path| (stand, path));
             if !asked && seen.is_some() && self.seen == seen && !self.passed(chats)? {
                 return Ok(false);
             }

@@ -64,7 +64,10 @@ fn a_tool_is_added_edited_and_removed_after_a_question() -> io::Result<()> {
     open(&mut h, one);
     shown(&mut h, "No tools yet.");
     click(&mut h, "Add a tool");
+    let asked = crate::unsent::tests::asked;
+    assert!(asked(&h).is_empty(), "nothing is typed");
     retype(&mut h, "Server name", "notes");
+    assert_eq!(asked(&h), ["Tool of a bot"]);
     let url = "https://mcp.example.com/mcp";
     retype(&mut h, "Server URL", url);
     shown(
@@ -82,6 +85,7 @@ fn a_tool_is_added_edited_and_removed_after_a_question() -> io::Result<()> {
     shown(&mut h, &not_set("BOT_TOOL_TEST_NOT_SET"));
     click(&mut h, "Add");
     wait(&mut h, |h| h.query_by_label("Edit notes-2").is_some());
+    assert!(asked(&h).is_empty(), "it is saved");
     let row = Secret {
         key: "X-Key".into(),
         variable: "BOT_TOOL_TEST_NOT_SET".into(),

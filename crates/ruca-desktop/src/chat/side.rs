@@ -201,8 +201,9 @@ impl Chat {
         let mentions = self.mentions.named(self.current, &self.prompt);
         let (sessions, workspace) = (sessions.clone(), workspace.to_owned());
         let window = ctx.clone();
+        let of_draft = self.recovery.sends();
         let job = Job::start(ctx, move || {
-            let chats = sessions.chats()?.attended();
+            let chats = sessions.chats()?.of_draft(of_draft);
             let turn = self::reply(&chats, chat)?.map_err(io::Error::other)?;
             let notes = chats.mention_notes(&workspace, &mentions)?;
             let question = Some(question + &notes).filter(|text| !text.is_empty());
@@ -263,8 +264,14 @@ impl Chat {
                     self.mentions.keep(parked, "");
                 }
             }
-            Err(e) if here => self.error = Some(e.to_string()),
-            Err(e) => toast::warning(ctx, e.to_string()),
+            Err(e) => {
+                self.draft_stays(parked);
+                if here {
+                    self.error = Some(e.to_string());
+                } else {
+                    toast::warning(ctx, e.to_string());
+                }
+            }
         }
     }
 }

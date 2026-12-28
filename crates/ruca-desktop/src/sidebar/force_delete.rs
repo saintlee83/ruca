@@ -279,9 +279,9 @@ impl ForceDelete {
 
     /// Lets a deletion that has begun end, when no frame will come any more. Whether the
     /// worktree is gone.
-    pub(super) fn finish(&self) -> bool {
+    pub(super) fn finish(&self, worktree: &Path) -> bool {
         matches!(&self.step, Step::Deleting(job, ..)
-            if matches!(job.settle(std::time::Duration::MAX), Some(Ok(_))))
+            if matches!(job.settle_on(worktree), Some(Ok(_))))
     }
 
     pub(super) fn stop_script(&self) {
@@ -451,7 +451,7 @@ impl ForceDelete {
 impl Desktop {
     /// What the window holds in the worktree at `path`.
     pub(super) fn held_in(&self, path: &Path) -> Held {
-        let unsaved = match &self.explorer {
+        let mut unsaved = match &self.explorer {
             Some(e) if self.unsaved_in(path) => e
                 .documents
                 .iter()
@@ -460,6 +460,7 @@ impl Desktop {
                 .collect(),
             _ => vec![],
         };
+        unsaved.extend(self.unsaved_files.left_in(path).map(str::to_owned));
         let terminals = self
             .benches
             .get(path)
@@ -479,6 +480,13 @@ impl Desktop {
         if let (Some(branch), Some(project)) = (branch, self.project.clone()) {
             self.tell_branch(ctx, &project, branch);
         }
+        self.lose_edits(path);
+        self.card_notices.remove(path);
+        self.forget_worktree(path);
+    }
+
+    /// Gives up the unsaved edits in a worktree that is gone, open or kept from before.
+    pub(super) fn lose_edits(&mut self, path: &Path) {
         if self.unsaved_in(path)
             && let Some(explorer) = &mut self.explorer
         {
@@ -486,8 +494,7 @@ impl Desktop {
                 document.discard();
             }
         }
-        self.card_notices.remove(path);
-        self.forget_worktree(path);
+        self.unsaved_files.forget(path);
     }
 }
 

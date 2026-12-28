@@ -91,7 +91,7 @@ impl Desktop {
             self.error = Some("This agent session is no longer available.".into());
             return;
         };
-        if !workspace.canonicalize().is_ok_and(|cwd| cwd == chat.cwd) {
+        if !ruca_workspace::reach::real(&workspace).is_ok_and(|cwd| cwd == chat.cwd) {
             self.error = Some("The session’s original folder is unavailable.".into());
             return;
         }

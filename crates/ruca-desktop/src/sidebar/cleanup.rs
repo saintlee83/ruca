@@ -519,6 +519,8 @@ impl Desktop {
             Some("Pinned")
         } else if running == Some(true) {
             Some("An agent or terminal is running in it")
+        } else if self.unsaved_files.left_in(&workspace.path).next().is_some() {
+            Some("It has unsaved edits")
         } else {
             None
         };

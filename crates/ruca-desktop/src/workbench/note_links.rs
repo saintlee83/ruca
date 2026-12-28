@@ -11,6 +11,7 @@ use crate::{
     search,
 };
 use egui::{Context, Event, Key, Ui, text::CCursor, text_edit::TextEditOutput, vec2};
+use ruca_workspace::reach;
 use std::{
     io,
     ops::Range,
@@ -63,8 +64,11 @@ impl NoteIndex {
         }
         if let Some(listed) = self.listing.as_ref().and_then(Job::poll) {
             self.listing = None;
+            let silent = listed.is_err() && reach::silent(root);
             let (notes, took) = listed.unwrap_or_default();
-            self.notes = Some(Arc::new(notes));
+            if !silent || self.notes.is_none() {
+                self.notes = Some(Arc::new(notes));
+            }
             self.rested = Some(Instant::now() + took * REST);
         }
         if self.listing.is_none() && (self.stale || self.notes.is_none()) {
@@ -72,8 +76,8 @@ impl NoteIndex {
             let wait = rested.saturating_duration_since(Instant::now());
             if wait.is_zero() {
                 self.stale = false;
-                let root = root.to_owned();
-                self.listing = Some(Job::start(ctx, move || {
+                let (disk, root) = (root, root.to_owned());
+                self.listing = Some(Job::on(ctx, disk, move || {
                     let began = Instant::now();
                     let notes = search::notes(&root, &AtomicBool::default()).collect();
                     let notes = Notes::new(notes);
@@ -110,7 +114,10 @@ impl Desktop {
         if let Some(read) = headings.reading.as_ref().and_then(Job::poll) {
             headings.reading = None;
             // A note that cannot be read has none to choose from.
-            headings.list = Some(Arc::new(read.unwrap_or_default()));
+            let silent = |e: &io::Error| e.kind() == io::ErrorKind::TimedOut;
+            if headings.list.is_none() || !read.as_ref().is_err_and(silent) {
+                headings.list = Some(Arc::new(read.unwrap_or_default()));
+            }
         }
         let Some(explorer) = self.explorer.as_ref().filter(|_| headings.due) else {
             return;
@@ -120,7 +127,7 @@ impl Desktop {
         let mut open = explorer.documents.iter();
         let draft = open.find(|doc| doc.path == note && doc.dirty());
         let (draft, root) = (draft.map(|doc| doc.text.to_string()), explorer.root.clone());
-        headings.reading = Some(Job::start(ctx, move || {
+        headings.reading = Some(Job::on(ctx, explorer.path(), move || {
             let text = match draft {
                 Some(text) => text,
                 None => read(&root, &note)?,

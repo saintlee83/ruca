@@ -851,3 +851,62 @@ fn a_paste_never_waits_for_itself_while_another_thread_asks_for_a_frame() {
         }
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_a_copy_unless_its_disk_does_not_answer() -> io::Result<()> {
+    use crate::reach::tests::{Away, profile, quickly};
+    let root = tempfile::tempdir()?;
+    profile(root.path(), &["alpha"], "alpha")?;
+    let workspace = root.path().join("alpha");
+    let copying = |work: Box<dyn FnOnce() + Send>| {
+        let mut copy = FileCopy::default();
+        copy.pending = Some(Pending {
+            workspace: workspace.clone(),
+            selection: vec![],
+            anchor: None,
+            importing: None,
+            began: Instant::now(),
+            told: false,
+            worker: std::thread::spawn(move || {
+                work();
+                (vec![], Ok(()))
+            }),
+        });
+        copy
+    };
+    let copied = root.path().join("copied");
+    let target = copied.clone();
+    let mut slow = copying(Box::new(move || {
+        std::thread::sleep(crate::reach::LIMIT + Duration::from_secs(1));
+        fs::write(target, "").unwrap();
+    }));
+    slow.finish_writes();
+    assert!(copied.exists());
+
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let mut ending = copying(Box::new(move || _ = wait.recv()));
+    let asked = copying(Box::new(move || _ = waits.recv()));
+    quickly(|| {
+        let app = Desktop::new(Store::new(root.path().join("state")))?;
+        let mut h = Harness::builder().build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        let away = Away::new(&workspace)?;
+        ending.finish_writes();
+        h.state_mut().workspace = Some(workspace.clone());
+        h.state_mut().file_copy = asked;
+        let mut waits = || {
+            h.state_mut().next = Some(crate::Navigation::Quit);
+            h.run_steps(3);
+            h.state_mut().next.take().is_some()
+        };
+        assert!(!waits(), "nothing goes on there");
+        away.end()?;
+        while ruca_workspace::reach::silent(&workspace) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(waits());
+        drop((go, go_on));
+        Ok(())
+    })
+}

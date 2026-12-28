@@ -232,6 +232,7 @@ impl Chats {
             return Err(changed());
         }
         let files = self.change_queued(chat, id, revision, prompt, images)?;
+        self.note_draft(&tx)?;
         tx.commit().map_err(db_err)?;
         self.discard_unused_attachments(chat, files);
         Ok(())

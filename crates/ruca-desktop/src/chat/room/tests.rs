@@ -17,6 +17,7 @@ struct View {
     dir: Dir,
     replies: BTreeMap<Uuid, Replies>,
     behavior: crate::chat::behavior::Behavior,
+    saves: crate::chat::drafts::Window,
 }
 type Window = Harness<'static, View>;
 
@@ -66,6 +67,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
         dir: Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?,
         replies: BTreeMap::from([(group, Replies::Bot(bots[0]))]),
         behavior: Default::default(),
+        saves: Default::default(),
     };
     let mut h = Harness::builder()
         .with_size(egui::vec2(760., 640.))
@@ -73,7 +75,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
             |ui, view: &mut View| {
                 let workspace = Workspace {
                     active: true,
-                    drafts: None,
+                    drafts: view.saves.host(None),
                     changed_files: false,
                     behavior: view.behavior,
                     pictures: None,
@@ -977,5 +979,62 @@ fn a_member_s_answer_that_ends_in_view_is_said() -> io::Result<()> {
     assert_eq!(said(&mut f, 1), ["Sage finished"]);
     end(&f, ivy, "failed", Some("No such model"));
     assert_eq!(said(&mut f, 1), ["Ivy failed: No such model"]);
+    Ok(())
+}
+
+#[test]
+fn a_message_of_a_room_comes_back_and_is_posted_once() -> io::Result<()> {
+    use crate::chat::drafts::tests::flushed;
+    let mut f = fixture(false)?;
+    let ctx = f.h.ctx.clone();
+    let profile = f._root.path().join("profile");
+    f.h.state_mut().saves.sync(&ctx, &profile, &mut true);
+    f.h.state_mut().replies.insert(f.group, Replies::Mentions);
+    f.h.state_mut().room.worker = Some(PathBuf::new());
+    f.h.run_steps(2);
+    let kept = |f: &mut Fixture| {
+        f.h.run_steps(1);
+        flushed(&f.h.state().saves);
+        f.h.run_steps(2);
+    };
+    // As another window has it, or this one after a crash.
+    let again = |f: &mut Fixture| {
+        let room = f.h.state().room.room;
+        f.h.state_mut().room = Room::new(f.group, room);
+        f.h.state_mut().room.worker = Some(PathBuf::new());
+        // Only then it asks for its draft.
+        wait(&mut f.h, |h| h.state().room.observed.is_some());
+        kept(f);
+        f.h.state().room.draft.clone()
+    };
+    kept(&mut f);
+    f.write("Plan the release");
+    kept(&mut f);
+    assert!(!f.h.state().room.loses_words());
+    assert_eq!(again(&mut f), "Plan the release");
+
+    // It is posted, and Ruca ends before the draft is gone.
+    let request = f.h.state_mut().room.request();
+    f.chats.post_group(
+        groups::Message {
+            group: f.group,
+            room: None,
+            revision: f.chats.group(f.group)?.revision,
+            request,
+            text: "Plan the release".into(),
+            audience: groups::Audience::OwnerNote,
+            reply_to: None,
+        },
+        Path::new(""),
+    )?;
+    assert_eq!(again(&mut f), "");
+
+    f.write("And the notes");
+    f.h.key_press(egui::Key::Enter);
+    wait(&mut f.h, |h| {
+        h.state().room.draft.is_empty() && h.state().room.sending.is_none()
+    });
+    assert_eq!(f.history()?.len(), 2);
+    assert_eq!(again(&mut f), "");
     Ok(())
 }

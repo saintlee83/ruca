@@ -49,6 +49,13 @@ struct Editing {
     text: String,
 }
 
+impl Memory {
+    pub(super) fn unsent(&self) -> bool {
+        let edited = |edit: &Editing| edit.text != edit.before && !edit.text.trim().is_empty();
+        !self.adding.trim().is_empty() || self.editing.as_ref().is_some_and(edited)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Memory {
     /// A closed view keeps what is typed until Settings shows it again.

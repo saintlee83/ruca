@@ -146,7 +146,7 @@ impl Graph {
     /// Git draws the lanes, and where one goes on depends on all commits above.
     fn look(&self, ctx: &egui::Context, limit: usize, seen: Option<u64>) -> Job<Read> {
         let (path, scope) = (self.path.clone(), self.scope.clone());
-        Job::start(ctx, move || {
+        Job::on(ctx, &self.path, move || {
             let began = Instant::now();
             let page = history::list_changed(&path, &scope, limit, seen);
             Ok((page, Instant::now() + REST * began.elapsed()))
@@ -202,7 +202,7 @@ impl Graph {
     fn read(&mut self, ctx: &egui::Context) {
         self.reading = self.selected.clone().map(|id| {
             let path = self.path.clone();
-            Job::start(ctx, move || history::details(&path, &id))
+            Job::on(ctx, &self.path, move || history::details(&path, &id))
         });
     }
 

@@ -281,8 +281,8 @@ impl CommitDiff {
             }
         });
         if (self.view.is_none() || reload) && self.read.is_none() {
-            let (path, id) = (path.to_owned(), self.id.clone());
-            self.read = Some(Job::start(ui.ctx(), move || whole::commit(&path, &id)));
+            let (disk, path, id) = (path, path.to_owned(), self.id.clone());
+            self.read = Some(Job::on(ui.ctx(), disk, move || whole::commit(&path, &id)));
         }
     }
 }

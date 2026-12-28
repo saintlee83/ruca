@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 pub(super) fn order(db: &Connection) -> io::Result<&'static str> {
     Ok(if bots::inbox::has(db, "bot_group_order")? {
@@ -19,6 +20,15 @@ pub struct Contents {
     pub messages: u64,
     /// The bots' own conversations behind those. They stay as ordinary chats.
     pub chats: u64,
+}
+
+/// What went with a bot or a group, for whoever keeps something of it elsewhere.
+#[derive(Debug, Default, PartialEq)]
+pub struct Gone {
+    /// The chats that had no message, with their folders.
+    pub chats: Vec<(Uuid, PathBuf)>,
+    /// The threads of a group.
+    pub threads: Vec<Uuid>,
 }
 
 fn retire(tx: &Transaction<'_>, key: &str, revision: u64) -> io::Result<()> {
@@ -96,7 +106,7 @@ impl Chats {
 
     /// Deletes a group with its threads and messages, as the owner on this computer. Its bots stay.
     /// Returns the chats that are gone, those without any message.
-    pub fn delete_group(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<Uuid>> {
+    pub fn delete_group(&self, id: Uuid, shown: &Contents) -> io::Result<Gone> {
         let key = id.to_string();
         self.settle(CHATS, &key)?;
         let tx =
@@ -132,10 +142,14 @@ impl Chats {
         ] {
             tx.execute(statement, [&key]).map_err(db_err)?;
         }
-        let mut gone = vec![];
+        let mut gone = Gone::default();
+        for room in ids(&tx, "SELECT id FROM bot_group_rooms WHERE g=?", &key)? {
+            gone.threads.push(room.parse().map_err(io::Error::other)?);
+        }
         for (chat, name) in chats {
-            if bots::delete::release(&tx, &chat, name.as_deref())? {
-                gone.push(chat.parse().map_err(io::Error::other)?);
+            if let Some(cwd) = bots::delete::release(&tx, &chat, name.as_deref())? {
+                let chat = chat.parse().map_err(io::Error::other)?;
+                gone.chats.push((chat, cwd));
             }
         }
         retire(&tx, &key, shown.revision)?;

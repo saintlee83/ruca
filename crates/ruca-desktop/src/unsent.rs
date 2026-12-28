@@ -1,5 +1,7 @@
-//! Text for GitHub that was written and not sent. It lives in the window's memory only, so quitting
+//! Text that was written and not sent or saved. It lives in the window's memory only, so quitting
 //! asks before it is gone.
+mod places;
+
 use crate::{Desktop, controls, egui, navigation::Navigation};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -54,15 +56,28 @@ pub(crate) fn titled(what: &str, title: &str) -> String {
 }
 
 impl Desktop {
-    /// Where there is text that GitHub does not have, or did not confirm to have.
+    /// Where there is text that would be gone, and what GitHub did not confirm to have.
     fn unsent_places(&self, ctx: &egui::Context) -> Vec<String> {
         let mut places = remembered(ctx);
         self.tasks.unsent(&mut places);
         self.project_tasks.unsent(&mut places);
         self.review.unsent(&mut places);
+        self.unsent_here(&mut places);
         places.sort();
         places.dedup();
         places
+    }
+
+    /// Has the drafts written before anybody is asked about them, once for each time Ruca is to end.
+    pub(crate) fn save_boxes(&mut self) {
+        if self.boxes_lose() {
+            self.chat_text.settle();
+        }
+    }
+
+    /// The question comes where a form would be. The form is back if Ruca stays.
+    pub(crate) fn put_form_aside(&mut self) {
+        self.form_aside = self.form.take().or(self.form_aside.take());
     }
 
     /// Whether `nav` ends this process, and that loses text the user did not let go of yet.
@@ -74,8 +89,8 @@ impl Desktop {
     pub(crate) fn ask_about_unsent(&self, ctx: &egui::Context) -> Option<controls::Answer> {
         const SHOWN: usize = 8;
         let places = self.unsent_places(ctx);
-        let mut body = "GitHub does not have this text yet, or Ruca has not seen its answer. \
-             The text is gone when Ruca ends.\n"
+        let mut body = "This was not sent or saved yet, or Ruca has not seen an answer to it. \
+             It is gone when Ruca ends.\n"
             .to_owned();
         for place in places.iter().take(SHOWN) {
             body += &format!("\n{place}");
@@ -87,12 +102,12 @@ impl Desktop {
             Some(Navigation::Close | Navigation::Quit) => "Quit Anyway",
             _ => "Restart Anyway",
         };
-        controls::confirm_always(ctx, "unsent-text", "Unsent GitHub Text", &body, action)
+        controls::confirm_always(ctx, "unsent-text", "Unsent Text", &body, action)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pulls::Pulls;
     use egui_kittest::{Harness, kittest::Queryable};
@@ -109,8 +124,13 @@ mod tests {
         }
     }
 
+    /// What the user is asked about if Ruca were to end now.
+    pub(crate) fn asked(h: &Harness<'_, Desktop>) -> Vec<String> {
+        h.state().unsent_places(&h.ctx)
+    }
+
     /// Whether the window stays open.
-    fn close(h: &mut Harness<'_, Desktop>) -> bool {
+    pub(crate) fn close(h: &mut Harness<'_, Desktop>) -> bool {
         let viewports = &mut h.input_mut().viewports;
         let window = viewports.entry(egui::ViewportId::ROOT).or_default();
         window.events.push(egui::ViewportEvent::Close);
@@ -122,7 +142,7 @@ mod tests {
 
     #[test]
     fn quitting_with_unsent_github_text_asks_until_the_user_lets_go_of_it() -> io::Result<()> {
-        const QUESTION: &str = "Unsent GitHub Text";
+        const QUESTION: &str = "Unsent Text";
         let temp = tempfile::tempdir()?;
         let mut h = crate::tests::window(temp.path())?;
         #[cfg(target_os = "macos")]
@@ -209,7 +229,48 @@ mod tests {
         assert!(h.state().next.is_none());
         assert!(close(&mut h));
         h.run_steps(3);
-        h.get_by_label("Unsent GitHub Text");
+        h.get_by_label("Unsent Text");
+        Ok(())
+    }
+
+    /// A row in a Modal takes one pointer event in each pass, not a whole click.
+    fn press(h: &mut Harness<'_, Desktop>, label: &str) {
+        let pos = h.get_by_label(label).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+    }
+
+    #[test]
+    fn an_open_dialog_with_words_stays_below_the_one_question() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        #[cfg(target_os = "macos")]
+        {
+            h.state_mut().window_close = crate::lifecycle::WindowClose::Exit;
+        }
+        let command = crate::state::QuickCommand {
+            label: "Say hi".into(),
+            text: "echo hi".into(),
+            ..Default::default()
+        };
+        h.state_mut().quick_edit = Some((None, command));
+        h.run_steps(3);
+        assert!(close(&mut h));
+        h.run_steps(3);
+        h.get_by_label_contains("Quick command: Say hi");
+        press(&mut h, "Quit Anyway");
+        h.run_steps(1);
+        assert!(h.state().next.is_none(), "it goes on to the end");
+        assert!(!close(&mut h));
+        assert!(h.state().quick_edit.is_some());
         Ok(())
     }
 

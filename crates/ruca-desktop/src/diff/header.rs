@@ -52,7 +52,7 @@ pub(super) fn preview(
     let root = previews?;
     let preview = preview_of(Path::new(path))?;
     if !ruca_workspace::comparison::file::valid_path(path)
-        || !watch::known(ctx, "file", root.join(path), Path::is_file)
+        || !watch::known(ctx, root, "file", root.join(path), Path::is_file)
     {
         return None;
     }

@@ -36,6 +36,8 @@ pub(crate) struct Source {
     pub skip_attach: bool,
     /// The chosen comments of a pull request that the prompt quotes.
     pub taken: Option<Taken>,
+    /// The prompt as the task gave it.
+    pub began: String,
     /// The project's issue command as it was read with the dialog, and what to do with it.
     pub issue_command: Option<SetupChoice>,
     pub(super) outside_folder: bool,
@@ -93,6 +95,7 @@ impl crate::Desktop {
         (*next_name, *next_note, *next_agent) = (name, note, agent);
         source.chat = old.chat;
         source.board_status = old.board_status;
+        source.began = old.began;
         source.fetches = old.fetches;
         source.folder = old.folder;
         source.skip_attach = old.skip_attach;
@@ -175,6 +178,7 @@ impl Source {
         self.task = start.task;
         let review = self.task.as_ref().and_then(|t| t.review.as_ref());
         self.select_review(review.is_some_and(|r| r.remote.is_some()), setup);
+        self.began.clone_from(&prompt);
         (start.branch, prompt)
     }
 

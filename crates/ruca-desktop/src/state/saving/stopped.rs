@@ -248,6 +248,10 @@ impl Desktop {
     pub(crate) fn stays_open(&mut self) {
         self.window_writes.quit = Quit::No;
         self.unsent_let_go = false;
+        self.chat_text.goes_on();
+        if self.form.is_none() {
+            self.form = self.form_aside.take();
+        }
     }
 
     /// The way to the end is free: its question was answered, or there was none.

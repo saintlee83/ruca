@@ -5,6 +5,7 @@
 use crate::{explorer::sparse, job::Job};
 use eframe::egui;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use ruca_workspace::reach;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,9 +19,9 @@ const LOOK_REST: u32 = if cfg!(test) { 1 } else { 50 };
 /// Git needs minutes for a large repository on a network folder. One that hangs is given up.
 const GIT_LIMIT: Duration = Duration::from_secs(600);
 
-/// What was asked of the disk while a frame was drawn, by how many changes were noticed until
+/// What was asked of the disk while a frame was drawn, with how many changes were noticed until
 /// then. An answer that no frame needs any more is gone with the next one.
-type Known = egui::cache::FramePublisher<(usize, &'static str, PathBuf), bool>;
+type Known = egui::cache::FramePublisher<(&'static str, PathBuf), (usize, bool)>;
 
 fn changes() -> egui::Id {
     egui::Id::new("changes-on-disk")
@@ -29,22 +30,30 @@ fn changes() -> egui::Id {
 #[cfg(test)]
 thread_local!(pub static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
-/// What `ask` says of `path`, asked again only once something changed on disk: a folder on the
-/// network can take long to answer, and the window waits for it. `what` names the question.
+/// What `ask` says of `path` in the workspace at `root`, asked again only once something changed on
+/// disk: a folder on the network can take long to answer, and the window waits for it. One that
+/// does not answer leaves it as it was. `what` names the question.
 pub fn known(
     ctx: &egui::Context,
+    root: &Path,
     what: &'static str,
     path: PathBuf,
-    ask: impl FnOnce(&Path) -> bool,
+    ask: impl FnOnce(&Path) -> bool + Send + 'static,
 ) -> bool {
-    let key = (ctx.data(|d| d.get_temp(changes()).unwrap_or(0)), what, path);
+    let changes = ctx.data(|d| d.get_temp(changes()).unwrap_or(0));
+    let key = (what, path);
     let known = ctx.memory_mut(|m| m.caches.cache::<Known>().get(&key).copied());
-    let answer = known.unwrap_or_else(|| {
-        #[cfg(test)]
-        ASKED.set(ASKED.get() + 1);
-        ask(&key.2)
-    });
-    ctx.memory_mut(|m| m.caches.cache::<Known>().set(key, answer));
+    let answer = match known {
+        Some((at, answer)) if at == changes => answer,
+        _ => {
+            #[cfg(test)]
+            ASKED.set(ASKED.get() + 1);
+            let path = key.1.clone();
+            let said = reach::within(root, move || ask(&path));
+            said.unwrap_or(known.is_some_and(|(_, before)| before))
+        }
+    };
+    ctx.memory_mut(|m| m.caches.cache::<Known>().set(key, (changes, answer)));
     answer
 }
 
@@ -148,9 +157,9 @@ impl Seen {
 pub struct Watch {
     root: PathBuf,
     changed: Arc<AtomicBool>,
-    /// None when the system refused, for example at its inotify limit. Watching stops when
-    /// this is dropped.
-    _watcher: Option<RecommendedWatcher>,
+    /// Holds the watcher once a worker made it: that reads folders. It has none when the system
+    /// refused, for example at its inotify limit. Watching stops when this is dropped.
+    _watcher: Job<RecommendedWatcher>,
     front: bool,
     looking: Option<Job<Seen>>,
     seen: Option<Seen>,
@@ -167,9 +176,11 @@ impl Watch {
         // The workspace was opened shortly before.
         let since = SystemTime::now() - Duration::from_secs(1);
         let changed = Arc::new(AtomicBool::new(false));
+        let (waker, folder, flag) = (ctx.clone(), root.to_owned(), changed.clone());
+        let watcher = move || Self::listen(&waker, &folder, flag).map_err(std::io::Error::other);
         Self {
             root: root.to_owned(),
-            _watcher: Self::listen(ctx, root, changed.clone()).ok(),
+            _watcher: Job::start(ctx, watcher),
             changed,
             front: false,
             looking: None,
@@ -260,7 +271,8 @@ mod tests {
             ASKED.set(0);
             let mut said = vec![];
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                let known = |path: &&str| known(ctx, "file", path.into(), |_| answer);
+                let here = Path::new(".");
+                let known = |path: &&str| known(ctx, here, "file", path.into(), move |_| answer);
                 said = paths.iter().map(known).collect();
             });
             (said, ASKED.get())
@@ -332,7 +344,7 @@ mod tests {
         let ctx = egui::Context::default();
         std::fs::write(path.join("ignored"), "0")?;
         let mut watch = Watch::start(&ctx, &path);
-        watch._watcher = None;
+        watch._watcher = Job::start(&ctx, || Err(std::io::ErrorKind::Other.into()));
         watch.take();
         let shown = [path.join("ignored")];
         assert!(looked(&ctx, &mut watch, &shown), "a write just before");

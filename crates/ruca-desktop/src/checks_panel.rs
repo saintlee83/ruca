@@ -739,6 +739,7 @@ fn workspace_file(root: &Path, file: &str) -> Option<PathBuf> {
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
     let path = root.join(file);
+    ruca_workspace::reach::answers(root).ok()?;
     // A link can lead out of the workspace, as can a folder above the file.
     let real = canonical_path(&path).ok()?;
     let contained = real.starts_with(canonical_path(root).ok()?);

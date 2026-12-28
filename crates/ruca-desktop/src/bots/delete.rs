@@ -27,8 +27,8 @@ struct Line {
     refused: Option<String>,
 }
 
-/// One that was agreed to: its chats that had no message and are gone, or why it stayed.
-type Ended = (Uuid, Result<Vec<Uuid>, String>);
+/// One that was agreed to: what is gone with it, or why it stayed.
+type Ended = (Uuid, Result<groups::Gone, String>);
 
 pub(super) struct Deleting {
     group: bool,
@@ -202,7 +202,10 @@ impl Deleting {
             // One that has to stay does not keep the others.
             let delete = |(id, shown)| {
                 let gone = match &shown {
-                    Contents::Bot(shown) => chats.delete_bot(id, shown),
+                    Contents::Bot(shown) => chats.delete_bot(id, shown).map(|chats| groups::Gone {
+                        chats,
+                        ..Default::default()
+                    }),
                     Contents::Group(shown) => chats.delete_group(id, shown),
                 };
                 (id, gone.map_err(|error| error.to_string()))
@@ -331,9 +334,9 @@ impl Desktop {
                             continue;
                         };
                         match result {
-                            Ok(chats) => {
+                            Ok(with) => {
                                 deleting.gone.push(deleting.lines.remove(at).name);
-                                gone.push((id, chats));
+                                gone.push((id, with));
                             }
                             Err(error) => deleting.lines[at].refused = Some(error),
                         }
@@ -348,8 +351,8 @@ impl Desktop {
                 // The question shows what there is now before it can be agreed to again.
                 deleting.look(ctx, &self.sessions);
             }
-            for (id, chats) in gone {
-                self.deleted(id, group, &chats);
+            for (id, with) in gone {
+                self.deleted(id, group, &with);
             }
         }
         let Some(deleting) = &mut self.bot_list.deleting else {
@@ -370,23 +373,29 @@ impl Desktop {
             && let Some(Ok(done)) = job.settle(crate::sidebar::END_LIMIT)
         {
             for (id, result) in done {
-                if let Ok(chats) = result {
-                    self.deleted(id, deleting.group, &chats);
+                if let Ok(gone) = result {
+                    self.deleted(id, deleting.group, &gone);
                 }
             }
         }
     }
 
-    fn deleted(&mut self, id: Uuid, group: bool, gone: &[Uuid]) {
+    fn deleted(&mut self, id: Uuid, group: bool, gone: &groups::Gone) {
+        for room in &gone.threads {
+            self.chat_text.forget_room(*room);
+        }
         for tabs in self.benches.values_mut() {
             tabs.retain(|tab| match tab {
                 Tab::Room(of, ..) => *of != id,
-                Tab::Conversation(chat, _) => !gone.contains(chat),
+                Tab::Conversation(chat, _) => gone.chats.iter().all(|(gone, _)| gone != chat),
                 _ => true,
             });
         }
-        for chat in gone {
-            self.conversations.remove(chat);
+        for (chat, cwd) in &gone.chats {
+            if let Some(mut chat) = self.conversations.remove(chat) {
+                chat.let_draft_go();
+            }
+            self.chat_text.forget(cwd, Some(*chat), None);
         }
         let replies = &mut self.settings.bots.group_replies;
         if group {

@@ -607,3 +607,32 @@ fn clearing_a_chat_that_waits_for_its_fork_starts_over() -> io::Result<()> {
         },
     )
 }
+
+#[test]
+fn a_message_that_a_window_kept_is_sent_once() -> io::Result<()> {
+    alone("a_message_that_a_window_kept_is_sent_once", |chat| {
+        let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let draft = Uuid::new_v4();
+        let send = || {
+            let chats = chat.chats()?.of_draft(vec![draft]);
+            chats.send(chat.id, "once", worker)
+        };
+        assert!(!chat.chats()?.draft_sent(draft)?);
+        let turn = send()?;
+        chat.until(|turn| !["queued", "running"].contains(&&*turn.state))?;
+        assert!(chat.chats()?.draft_sent(draft)?);
+        assert_eq!(send().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(chat.turns()?.len(), 1);
+
+        // Asked in a side chat, which a second try does not make again.
+        let asked = Uuid::new_v4();
+        let beside = || {
+            let chats = chat.chats()?.of_draft(vec![asked]);
+            chats.fork_asking(chat.id, turn, Some("And why?".into()))
+        };
+        beside()?;
+        assert_eq!(beside().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(chat.chats()?.list()?.len(), 2);
+        Ok(())
+    })
+}

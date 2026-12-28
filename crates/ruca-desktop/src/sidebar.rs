@@ -222,28 +222,32 @@ pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") {
 
 /// Shows the folder, or the file in its folder, in the system's file manager.
 pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
-    let file = path.is_file();
-    let mut command;
-    if cfg!(target_os = "macos") {
-        command = std::process::Command::new("open");
-        if file {
-            command.arg("-R");
-        }
-        command.arg(path);
-    } else if cfg!(windows) {
-        command = std::process::Command::new("explorer");
-        if file {
-            command.arg(format!("/select,{}", path.display()));
+    let (ctx, path) = (ctx.clone(), path.to_owned());
+    // Its disk can take long to say what it is.
+    std::thread::spawn(move || {
+        let file = path.is_file();
+        let mut command;
+        if cfg!(target_os = "macos") {
+            command = std::process::Command::new("open");
+            if file {
+                command.arg("-R");
+            }
+            command.arg(&path);
+        } else if cfg!(windows) {
+            command = std::process::Command::new("explorer");
+            if file {
+                command.arg(format!("/select,{}", path.display()));
+            } else {
+                command.arg(&path);
+            }
         } else {
-            command.arg(path);
+            // Nothing portable selects a file there: its folder opens.
+            command = std::process::Command::new("xdg-open");
+            command.arg(path.parent().filter(|_| file).unwrap_or(&path));
         }
-    } else {
-        // Nothing portable selects a file there: its folder opens.
-        command = std::process::Command::new("xdg-open");
-        command.arg(path.parent().filter(|_| file).unwrap_or(path));
-    }
-    // Explorer reports a failure even when it opened the folder.
-    launch(ctx, command, path, cfg!(windows));
+        // Explorer reports a failure even when it opened the folder.
+        launch(&ctx, command, &path, cfg!(windows));
+    });
 }
 
 /// A command that runs this long did open what it was given, however it ends.
@@ -4557,7 +4561,14 @@ impl Desktop {
         self.forget_workspace(path);
         let _ = self.fill_now(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
+        self.chat_panes.remove(path);
+        self.chat_text.forget(path, None, None);
         if let Some(tabs) = self.benches.remove(path) {
+            for tab in &tabs.list {
+                if let Tab::Draft(id) = tab {
+                    self.chat_text.forget(path, None, Some(*id));
+                }
+            }
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {
                 if !terminal.ended {
                     let _ = terminal.stop();

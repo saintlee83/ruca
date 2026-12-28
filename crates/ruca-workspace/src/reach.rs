@@ -10,7 +10,7 @@ use std::{
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Output},
-    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +22,10 @@ const LISTING: Duration = Duration::from_secs(60);
 /// How many threads [`ask_again`] lets wait for one folder, unless the last one is this old.
 const PROBES: usize = 4;
 const MINUTE: Duration = Duration::from_secs(60);
+/// How long [`real`] and [`within`] do not ask again.
+const FRESH: Duration = Duration::from_secs(5);
+/// How long [`real`] waits for a newer answer than the one it has: a disk that is well needs less.
+const GLANCE: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 100 });
 
 #[derive(Default)]
 struct Folder {
@@ -30,6 +34,10 @@ struct Folder {
     probes: usize,
     /// When the last probe began, if nothing was answered since.
     asking: Option<Instant>,
+    /// Somebody waited in vain since it answered the last time.
+    silent: bool,
+    /// Where its path led when it answered the last time, and when that was.
+    real: Option<(PathBuf, Instant)>,
 }
 
 /// Whether what began at `began` can be taken for lost, with `left` such behind. What hangs since
@@ -65,6 +73,7 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 fn probe(path: &Path, folder: &mut Folder) -> io::Result<()> {
     let at = path.to_owned();
     thread::Builder::new().spawn(move || {
+        let real = at.canonicalize().ok();
         let _ = fs::read_dir(&at).map(|mut rows| rows.next().is_some());
         // The names in a folder can come from memory.
         for file in [".git", ".git/HEAD"] {
@@ -75,6 +84,8 @@ fn probe(path: &Path, folder: &mut Folder) -> io::Result<()> {
             folder.answers += 1;
             folder.probes -= 1;
             folder.asking = None;
+            folder.silent = false;
+            folder.real = real.map(|real| (real, Instant::now()));
         }
         TOLD.notify_all();
     })?;
@@ -83,27 +94,104 @@ fn probe(path: &Path, folder: &mut Folder) -> io::Result<()> {
     Ok(())
 }
 
-/// Fails with [`ErrorKind::TimedOut`] while the disk with the folder at `path` does not answer.
-/// Whether there is such a folder is not said.
+/// Fails with [`ErrorKind::TimedOut`] while the disk with the folder at `path` does not answer, for
+/// a thread that is quick at once if that is known. Whether there is such a folder is not said.
 pub fn answers(path: &Path) -> io::Result<()> {
-    let limit = QUICK.get().map_or(ANSWER, |quick| quick.min(ANSWER));
+    let quick = QUICK.get();
+    let limit = quick.map_or(ANSWER, |quick| quick.min(ANSWER));
     let mut asked = held(&ASKED);
     let folder = asked.entry(path.to_owned()).or_default();
     if folder.asking.is_none_or(|at| lost(at, folder.probes)) {
         probe(path, folder)?;
     }
+    if folder.silent && quick.is_some() {
+        return Err(no_answer(path));
+    }
     let before = folder.answers;
     let silent = |asked: &mut BTreeMap<PathBuf, Folder>| {
         (asked.get(path)).is_some_and(|folder| folder.answers == before)
     };
-    let (asked, waited) = TOLD
+    let (mut asked, waited) = TOLD
         .wait_timeout_while(asked, limit, silent)
         .unwrap_or_else(PoisonError::into_inner);
-    drop(asked);
     if waited.timed_out() {
+        if let Some(folder) = asked.get_mut(path) {
+            folder.silent = true;
+        }
         return Err(no_answer(path));
     }
     Ok(())
+}
+
+/// Whether the disk with the folder at `path` is known not to answer. Asks nothing.
+pub fn silent(path: &Path) -> bool {
+    held(&ASKED).get(path).is_some_and(|folder| folder.silent)
+}
+
+/// The same for what is asked in one frame after the other: one that answered shortly before is
+/// not asked again.
+pub fn answered(path: &Path) -> io::Result<()> {
+    let lately = held(&ASKED).get(path).is_some_and(|folder| {
+        let last = folder.real.as_ref();
+        !folder.silent && last.is_some_and(|(_, at)| at.elapsed() < FRESH)
+    });
+    if lately { Ok(()) } else { answers(path) }
+}
+
+/// Where the folder at `path` really is. A thread that is quick is told what is known if the disk
+/// does not say it at once, and so still knows it while that does not answer.
+pub fn real(path: &Path) -> io::Result<PathBuf> {
+    if QUICK.get().is_some() {
+        let mut asked = held(&ASKED);
+        if let Some(folder) = asked.get_mut(path)
+            && let Some(at) = folder.real.as_ref().map(|(_, at)| *at)
+        {
+            if at.elapsed() >= FRESH && folder.asking.is_none_or(|at| lost(at, folder.probes)) {
+                probe(path, folder)?;
+                let before = folder.answers;
+                let waits = |asked: &mut BTreeMap<PathBuf, Folder>| {
+                    (asked.get(path)).is_some_and(|folder| folder.answers == before)
+                };
+                let waited = TOLD.wait_timeout_while(asked, GLANCE, waits);
+                asked = waited.unwrap_or_else(PoisonError::into_inner).0;
+            }
+            // None if it answered that there is no such folder now.
+            let now = asked.get(path).and_then(|folder| folder.real.as_ref());
+            if let Some((now, _)) = now {
+                return Ok(now.clone());
+            }
+        }
+    }
+    answers(path)?;
+    path.canonicalize()
+}
+
+/// What `work` gives, which can take long on the disk with the folder at `path`. For a thread that
+/// is quick another one does it, and the disk is only asked before if it has not answered shortly
+/// before. It fails as [`answers`] when that takes too long, but the work goes on, and can still be
+/// done later.
+pub fn within<T: Send + 'static>(
+    path: &Path,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<T> {
+    let Some(limit) = QUICK.get() else {
+        return Ok(work());
+    };
+    answered(path)?;
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let _ = tx.send(work());
+    })?;
+    rx.recv_timeout(limit).map_err(|e| {
+        if e == mpsc::RecvTimeoutError::Disconnected {
+            return io::Error::other("The background task stopped unexpectedly.");
+        }
+        // What comes next does not wait as long again, unless only this was slow.
+        let mut asked = held(&ASKED);
+        let folder = asked.entry(path.to_owned()).or_default();
+        folder.silent = folder.asking.is_some() || probe(path, folder).is_ok();
+        no_answer(path)
+    })
 }
 
 /// Whether something is at `path`, or the error of [`answers`].

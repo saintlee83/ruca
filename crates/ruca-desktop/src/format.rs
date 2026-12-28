@@ -189,6 +189,7 @@ impl Desktop {
         let Some(text) = text.filter(|text| *text != file.saved) else {
             return Ok(());
         };
+        ruca_workspace::reach::answers(&file.workspace)?;
         let crlf = self.save_line_endings();
         let here = self.workspace.as_ref() == Some(&file.workspace);
         let open = self.explorer.as_mut().filter(|_| here).and_then(|e| {
@@ -211,10 +212,17 @@ impl Desktop {
                 (&closed.0, &mut closed.1)
             }
         };
-        if doc.dirty() || doc.text != file.saved || doc.changed_on_disk(root) {
+        let workspace = &file.workspace;
+        if doc.dirty() || doc.text != file.saved || doc.changed(root, workspace)? {
             return Ok(());
         }
-        doc.save_prepared(root, self.settings.final_newline, crlf, Some(text))?;
+        doc.save_prepared(
+            root,
+            workspace,
+            self.settings.final_newline,
+            crlf,
+            Some(text),
+        )?;
         if let Some(review) = self.conflict_reviews.get_mut(&file.workspace) {
             review.formatted(&file.path, &file.saved, &doc.text);
         }

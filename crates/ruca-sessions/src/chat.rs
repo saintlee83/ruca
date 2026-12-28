@@ -64,6 +64,7 @@ pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod said;
 pub mod schedule;
+mod sent_drafts;
 pub mod shell_env;
 pub mod sleep;
 pub mod steps;
@@ -272,6 +273,8 @@ pub struct Chats {
     db: Connection,
     observe_pressure: bool,
     attended: bool,
+    /// The IDs a window kept the message under that is sent with this.
+    draft: Vec<Uuid>,
     scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
     before_terminal: Option<schedule::Prepare>,
 }
@@ -953,10 +956,16 @@ impl Chats {
         let questions = matches!(admission, Admission::InteractiveQuestions);
         let by_hand = self.by_hand(id, &admission)?;
         let asks = by_hand && self.may_ask(id, info.provider)?;
-        let tx = (automatic || interactive || questions || by_hand || still_current.is_some())
-            .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
-            .transpose()
-            .map_err(db_err)?;
+        let of_draft = matches!(admission, Admission::Manual) && !self.draft.is_empty();
+        let tx = (automatic
+            || interactive
+            || questions
+            || by_hand
+            || of_draft
+            || still_current.is_some())
+        .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
+        .transpose()
+        .map_err(db_err)?;
         let db = tx.as_deref().unwrap_or(&self.db);
         let plan = match admission {
             Admission::Queued(..) => plans::on(db, &sid.to_string())?,
@@ -1025,6 +1034,9 @@ impl Chats {
         }
         if by_hand {
             bots::by_hand::mark(db, id, sid)?;
+        }
+        if of_draft {
+            self.note_draft(db)?;
         }
         if asks {
             self.enable_asks(sid)?;

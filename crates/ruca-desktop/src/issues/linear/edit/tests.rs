@@ -150,6 +150,7 @@ fn an_unsaved_title_outlives_a_failed_write_an_unreachable_service_and_another_i
     const PATH: &str = "/title";
     let (mut ui, sent) = open(PATH, |_| Err(io::Error::other("Lost the reply")));
     click(&mut ui, "Edit title");
+    assert!(crate::unsent::remembered(&ui.ctx).is_empty());
     editor(&ui, PATH, "1")
         .lock()
         .unwrap()
@@ -193,6 +194,9 @@ fn an_unsaved_title_outlives_a_failed_write_an_unreachable_service_and_another_i
         "Mine"
     );
     assert_eq!(sent.lock().unwrap().len(), 1);
+    let places = crate::unsent::remembered(&ui.ctx);
+    let key = kept.lock().unwrap().key.clone();
+    assert!(!key.is_empty() && places == [format!("Linear issue: {key}")]);
 }
 
 #[test]

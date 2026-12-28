@@ -99,7 +99,7 @@ impl Picker {
             focus: true,
             composing: false,
             pinned,
-            primary: Some(Job::start(ctx, move || {
+            primary: Some(Job::on(ctx, worktree, move || {
                 comparison::defaults(&path, upstream)
             })),
             detected: comparison::Defaults::default(),
@@ -126,7 +126,9 @@ impl Picker {
             if wait.is_zero() {
                 let path = self.owner.clone();
                 let query = self.query.clone();
-                self.search = Some(Job::start(ctx, move || comparison::search(&path, &query)));
+                self.search = Some(Job::on(ctx, &self.owner, move || {
+                    comparison::search(&path, &query)
+                }));
                 self.changed = None;
             } else {
                 ctx.request_repaint_after(wait);
@@ -285,7 +287,7 @@ impl Picker {
         if let Some(reference) = select {
             self.error = None;
             let path = self.owner.clone();
-            self.validation = Some(Job::start(ctx, move || {
+            self.validation = Some(Job::on(ctx, &self.owner, move || {
                 comparison::validate(&path, &reference)?;
                 Ok(reference)
             }));

@@ -1,12 +1,15 @@
 mod encoding;
+pub(crate) mod kept;
 mod text;
+mod writing;
 use crate::image_decode::Revision;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
 use encoding::Format;
+#[cfg(unix)]
 use same_file::Handle;
 use std::cell::Cell;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,11 +55,48 @@ thread_local! {
     pub(crate) static COMPARES: Cell<usize> = const { Cell::new(0) };
 }
 
+/// Files that a test lets nobody read or write, as on a disk that falls silent just then.
+#[cfg(all(test, unix))]
+pub(crate) mod held {
+    use std::{
+        path::Path,
+        sync::{Condvar, Mutex, PoisonError},
+    };
+
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(vec![]);
+    static FREED: Condvar = Condvar::new();
+
+    /// Tests run beside each other, so each has a name of its own.
+    pub(crate) struct Held(&'static str);
+
+    impl Held {
+        pub fn new(name: &'static str) -> Self {
+            NAMES.lock().unwrap().push(name);
+            Self(name)
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+            names.retain(|name| *name != self.0);
+            FREED.notify_all();
+        }
+    }
+
+    pub(super) fn wait(path: &Path) {
+        let held = |names: &mut Vec<&str>| names.iter().any(|name| Path::new(name) == path);
+        drop(FREED.wait_while(NAMES.lock().unwrap(), held).unwrap());
+    }
+}
+
 pub(crate) const DISK_CONFLICT: &str =
     "This file changed on disk since your edits. Use the banner to compare, reload, or overwrite.";
 
 pub struct Document {
     pub path: PathBuf,
+    /// Where its file really lies in the workspace, if a folder on the way to it is a link.
+    pub(crate) real: Option<PathBuf>,
     pub text: Text,
     saved: Text,
     /// The stamps of both when they were last compared, and whether they were the same text.
@@ -72,6 +112,16 @@ pub struct Document {
     pub read_only: bool,
     /// The state its file was in when it was read, unless it changed at that time.
     seen: Option<Seen>,
+    /// A save that the window no longer waits for.
+    writing: Option<writing::Writing>,
+    /// The file that such a save replaced, till that was told.
+    replaced: Option<Arc<FileIdentity>>,
+    /// What the text that is kept of it goes by. A document read anew has another one.
+    pub(crate) id: u64,
+    /// The text of an earlier visit that it was opened with, until the keeper knows of it.
+    pub(crate) kept: Option<Arc<kept::Kept>>,
+    /// Its editor was not shown yet, and Undo there leads to what is on disk.
+    pub(crate) undoes_to_disk: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +249,8 @@ impl Document {
         read_only: bool,
         decode: impl FnOnce(&File) -> io::Result<(String, Format)>,
     ) -> io::Result<Self> {
+        #[cfg(all(test, unix))]
+        held::wait(&path);
         let file = regular_file(root, &path, false)?;
         let seen = Seen {
             since: Instant::now(),
@@ -210,6 +262,7 @@ impl Document {
         let whole = Revision::of(&file.metadata()?) == seen.revision;
         let text = Text::from(text);
         Ok(Self {
+            real: root.canonicalize(&path).ok(),
             path,
             saved: text.clone(),
             text,
@@ -220,6 +273,11 @@ impl Document {
             stale: false,
             read_only,
             seen: whole.then_some(seen),
+            writing: None,
+            replaced: None,
+            id: kept::id(),
+            kept: None,
+            undoes_to_disk: false,
         })
     }
 
@@ -239,6 +297,10 @@ impl Document {
             self.stale = false;
             return;
         };
+        // Without its disk nothing is known of the file.
+        if found.as_ref().is_err_and(crate::reach::cut_off) {
+            return;
+        }
         let same = found
             .as_ref()
             .is_ok_and(|fresh| self.read_only == fresh.read_only && self.same_disk(fresh));
@@ -271,23 +333,6 @@ impl Document {
         }
     }
 
-    /// Whether the file on disk is no longer the one the edits started from: another file
-    /// in its place, other text in it, or none.
-    pub fn changed_on_disk(&self, root: &Dir) -> bool {
-        let Ok(file) = regular_file(root, &self.path, false) else {
-            return true;
-        };
-        !self.matches_bytes(&file).unwrap_or(false)
-            || FileIdentity::from_file(file.into_std())
-                .map_or(true, |handle| handle != *self.identity)
-    }
-
-    /// Compare the serialized bytes, including the BOM, even if both files
-    /// decode to the same editor text. The locked save checks these again.
-    fn matches_bytes(&self, file: impl Read) -> io::Result<bool> {
-        Ok(read_bytes(file)? == self.disk_format.encode(&self.saved)?.as_ref())
-    }
-
     pub(crate) fn format_label(&self) -> String {
         let ending = if self.format.crlf {
             "CRLF"
@@ -316,19 +361,11 @@ impl Document {
         self.stale = false;
     }
 
-    /// Check before formatting or adding a final newline can change a draft.
-    /// The write itself still checks again under the file lock.
-    pub(crate) fn check_save(&mut self, root: &Dir) -> io::Result<()> {
-        if self.dirty() && (self.stale || self.changed_on_disk(root)) {
-            self.stale = true;
-            return Err(io::Error::other(DISK_CONFLICT));
-        }
-        Ok(())
-    }
-
     pub fn discard(&mut self) {
+        self.landed();
         self.text = self.saved.clone();
         self.format = self.disk_format;
+        self.writing = None;
     }
 
     pub fn dirty(&self) -> bool {
@@ -361,115 +398,28 @@ impl Document {
     pub(crate) fn save_prepared(
         &mut self,
         root: &Dir,
+        workspace: &Path,
         final_newline: bool,
         crlf: Option<bool>,
         formatted: Option<String>,
     ) -> io::Result<()> {
         if formatted.is_some() {
-            self.check_save(root)?;
+            self.check_save(root, workspace)?;
         }
         let original = formatted.map(|text| std::mem::replace(&mut self.text, text.into()));
         let (before, ending) = (self.text.len(), self.format.crlf);
         if self.dirty() {
             self.prepare(final_newline, crlf);
         }
-        if let Err(error) = self.save(root) {
+        if let Err(error) = self.save_in(root, workspace) {
             self.text.truncate(before);
             self.format.crlf = ending;
             if let Some(original) = original {
                 self.text = original;
             }
+            self.typed();
             return Err(error);
         }
-        Ok(())
-    }
-
-    pub fn save(&mut self, root: &Dir) -> io::Result<()> {
-        let result = self.write_checked(root);
-        if result.is_err() && self.dirty() && self.changed_on_disk(root) {
-            self.stale = true;
-        }
-        result
-    }
-
-    fn write_checked(&mut self, root: &Dir) -> io::Result<()> {
-        if !self.dirty() {
-            return Ok(());
-        }
-        if self.read_only {
-            return Err(io::Error::other(
-                "This file was opened anyway: it is kept as it is on disk.",
-            ));
-        }
-        let bytes = self.format.encode(&self.text)?;
-
-        let parent = match self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            Some(path) => root.open_dir(path)?,
-            None => root.try_clone()?,
-        };
-        let name = self
-            .path
-            .file_name()
-            .ok_or_else(|| io::Error::other("Missing filename."))?;
-        let file = regular_file(&parent, Path::new(name), true)?;
-        let permissions = file.metadata()?.permissions();
-        if permissions.readonly() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "This file is read-only.",
-            ));
-        }
-        let current = Handle::from_file(file.into_std())?;
-        let conflict = || io::Error::other(DISK_CONFLICT);
-        #[cfg(windows)]
-        let same = FileIdentity::read(current.as_file())? == *self.identity;
-        #[cfg(unix)]
-        let same = current == *self.identity;
-        if !same {
-            return Err(conflict());
-        }
-        // A lock can outlive its holder for a moment: a process spawned elsewhere in the app
-        // between fork and exec carries the descriptor with it. A busy lock is tried again.
-        let mut tries = 0;
-        loop {
-            match current.as_file().try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if tries < 20 => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => return Err(io::Error::from(e)),
-            }
-        }
-        let mut replacement = cap_tempfile::TempFile::new(&parent)?;
-        crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
-        replacement.write_all(&bytes)?;
-        replacement.as_file().sync_all()?;
-        let staged = replacement.as_file().try_clone()?.into_std();
-        #[cfg(unix)]
-        let identity = FileIdentity::from_file(staged)?;
-        if !self.matches_bytes(current.as_file())? {
-            return Err(conflict());
-        }
-        let final_path = regular_file(&parent, Path::new(name), false)?;
-        if Handle::from_file(final_path.into_std())? != current {
-            return Err(conflict());
-        }
-        replacement.replace(name)?;
-        // Windows can tunnel the destination's creation time onto the replacement.
-        // Read the installed identity from the staged handle, never a fresh path lookup.
-        #[cfg(windows)]
-        let identity = FileIdentity::from_file(staged).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("File saved, but its identity could not be verified. Reload before saving again. {error}"),
-            )
-        })?;
-        self.identity = Arc::new(identity);
-        self.disk_format = self.format;
-        self.saved = self.text.clone();
-        self.seen = None;
-        self.stale = false;
         Ok(())
     }
 }
@@ -509,11 +459,11 @@ mod tests {
         root.write("file", "base")?;
         let mut doc = Document::open(&root, "file".into())?;
         doc.text = "draft".into();
-        doc.check_save(&root)?;
+        doc.check_save(&root, tmp.path())?;
         root.write("file", "later")?;
         for formatted in [None, Some("formatted".into())] {
             assert!(
-                doc.save_prepared(&root, true, Some(true), formatted)
+                doc.save_prepared(&root, tmp.path(), true, Some(true), formatted)
                     .is_err()
             );
             assert_eq!(doc.text, "draft");

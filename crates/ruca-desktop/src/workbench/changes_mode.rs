@@ -7,7 +7,10 @@ use super::{Desktop, Icon, Page, Tab, controls, egui, preview_find};
 use crate::{document::Document, job::Job, tabs::Tabs, watch};
 use egui::{Context, Id, Ui};
 use layout::Display;
-use ruca_workspace::comparison::{editor, file::valid_path};
+use ruca_workspace::{
+    comparison::{editor, file::valid_path},
+    reach,
+};
 use std::path::Path;
 
 pub(super) fn available(ctx: &Context, root: &Path, doc: &Document, untitled: bool) -> bool {
@@ -46,7 +49,7 @@ pub(super) fn available(ctx: &Context, root: &Path, doc: &Document, untitled: bo
     }
     // A linked worktree's marker is a file. Never discover a parent repo
     // after the directory has stopped being a Git worktree.
-    watch::known(ctx, "worktree", root.join(".git"), |marker| {
+    watch::known(ctx, root, "worktree", root.join(".git"), |marker| {
         let marker = marker.symlink_metadata();
         marker.is_ok_and(|m| m.is_file() || m.is_dir())
     })
@@ -161,6 +164,7 @@ impl Mode {
         if self.generation != Some(generation) {
             // Dropping the old receiver ensures an out-of-date Git read
             // cannot replace a newer HEAD or a different file.
+            let disk = root;
             let root = root.to_owned();
             let file = doc.path.clone();
             // A refresh can supersede the first read before it can be drawn.
@@ -173,7 +177,7 @@ impl Mode {
                 // Only what is asked for from now on is asked of the new rows, too.
                 head.display.at_cursor = false;
             }
-            self.job = Some(Job::start(ui.ctx(), move || {
+            self.job = Some(Job::on(ui.ctx(), disk, move || {
                 let original = editor::read(&root, &file)?;
                 let new = original.bytes.is_none();
                 let text =
@@ -188,11 +192,17 @@ impl Mode {
         }
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
-            let mut head = result.map_err(|e| e.to_string());
-            if let (Some(Ok(old)), Ok(new)) = (self.head.take(), &mut head) {
-                new.display.keep(old.display);
+            // What it showed stays while the disk does not answer, and Git is asked again.
+            if result.is_err() && matches!(self.head, Some(Ok(_))) && reach::silent(root) {
+                self.generation = None;
+                ui.ctx().request_repaint();
+            } else {
+                let mut head = result.map_err(|e| e.to_string());
+                if let (Some(Ok(old)), Ok(new)) = (self.head.take(), &mut head) {
+                    new.display.keep(old.display);
+                }
+                self.head = Some(head);
             }
-            self.head = Some(head);
         }
         let mut limited = false;
         ui.horizontal(|ui| {
