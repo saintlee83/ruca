@@ -164,6 +164,24 @@ fn the_agent_gets_the_command_and_the_user_sees_the_name() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn of_two_chats_with_the_same_title_the_one_clicked_is_mentioned() -> io::Result<()> {
+    let one = Uuid::new_v4();
+    let mut f = fixture(|_, two| vec![chat(one, "Fix the parser"), chat(two, "Fix the parser")])?;
+    write(&mut f.h, "Do as @pars");
+    let label = "Chat · Fix the parser · Working";
+    let mut rows: Vec<_> = f.h.get_all_by_label(label).collect();
+    assert_eq!(rows.len(), 2);
+    rows.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    rows[0].click();
+    f.h.run_steps(3);
+    f.h.state_mut().enqueue(&f.sessions, None)?;
+    let queued = f.sessions.chats()?.queue_list(f.id)?.pop().unwrap();
+    let (_, mentions) = split_mentions(&queued.prompt);
+    assert_eq!(mentions[0].target, Target::Chat(one));
+    Ok(())
+}
+
 /// A message as it was sent, and its words.
 fn sent(target: Uuid) -> (String, &'static str) {
     let mention = Mention::new("Parser", Target::Chat(target), "ruca-session").unwrap();

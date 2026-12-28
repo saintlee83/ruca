@@ -26,6 +26,12 @@ impl Peer {
             status,
         }
     }
+
+    pub fn id(&self) -> Uuid {
+        match self.target {
+            Target::Chat(id) | Target::Terminal(id) => id,
+        }
+    }
 }
 
 /// The mentions picked for each conversation's draft. They count while the draft names them.
