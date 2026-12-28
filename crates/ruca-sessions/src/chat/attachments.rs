@@ -22,6 +22,8 @@ pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 /// What attachments leave free on the disk, for the messages themselves and for other programs.
 pub(super) const SPARE: u64 = 256 * 1024 * 1024;
 const MAX_UPLOADS: u64 = 4096;
+/// Why a file that is not stored, or not any more, cannot be read.
+pub const UNKNOWN: &str = "Unknown attachment in this chat";
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -52,7 +54,7 @@ pub(super) fn get(db: &Connection, chat: Uuid, id: Uuid) -> io::Result<Attachmen
     )
     .optional()
     .map_err(db_err)?
-    .ok_or_else(|| invalid("Unknown attachment in this chat"))
+    .ok_or_else(|| invalid(UNKNOWN))
 }
 /// Read the original bytes without applying any provider's format rules.
 /// Check lengths before allocating and borrow each SQLite blob in place.
@@ -258,13 +260,19 @@ pub(super) fn forget(
     if in_use(tx, chat, id, keep_history)? {
         return Ok(false);
     }
+    remove(tx, &id.to_string())?;
+    Ok(true)
+}
+
+/// Removes a stored file in the caller's transaction, whatever still has it.
+pub(super) fn remove(tx: &Connection, id: &str) -> io::Result<()> {
     for sql in [
         "DELETE FROM chat_attachment_chunks WHERE id=?",
         "DELETE FROM chat_attachments WHERE id=?",
     ] {
-        tx.execute(sql, [id.to_string()]).map_err(db_err)?;
+        tx.execute(sql, [id]).map_err(db_err)?;
     }
-    Ok(true)
+    Ok(())
 }
 
 impl Chats {
@@ -295,7 +303,7 @@ impl Chats {
             ON CONFLICT(id) DO UPDATE SET drafted=1";
         let place = params![chat.to_string(), id.to_string()];
         match self.db.execute(sql, place).map_err(db_err)? {
-            0 => Err(invalid("Unknown attachment in this chat")),
+            0 => Err(invalid(UNKNOWN)),
             _ => Ok(()),
         }
     }

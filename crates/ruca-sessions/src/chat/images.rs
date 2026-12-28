@@ -15,7 +15,11 @@ use std::{
     io::{self, Cursor, Write},
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::Duration,
 };
+
+mod room;
 
 const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -107,10 +111,10 @@ pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<
 
 /// The room pictures the agent made leave for what the user attaches.
 pub(super) const LEFT_FREE: u64 = 32 * 1024 * 1024;
-/// How large all attachments may get before pictures of tools are not kept any more. There are far
-/// more of them than of any others.
-// shortcut: at the limit none is kept until chats are deleted, drop the oldest ones if that is
-// ever reached.
+/// What a picture of a tool is called, before its suffix.
+const TOOL: &str = "Tool image";
+/// How large all attachments may get before a new picture of a tool takes the place of the oldest
+/// ones. There are far more of them than of any others.
 const TOOLS_LIMIT: u64 = 1024 * 1024 * 1024;
 /// The pictures of tools that are kept for one turn, those of its subagents among them. An agent
 /// in a browser may get one back at each step.
@@ -141,7 +145,7 @@ fn keep_in(db: &Connection, turn: Uuid, steps: &mut [Step], held: &mut usize) {
         let gave = std::mem::take(&mut step.gave).into_iter();
         for given in gave.filter(|_| step.viewed.is_none()) {
             let kept = if *held < TURN_LIMIT {
-                store(db, turn, &given, "Tool image", true)
+                store(db, turn, &given, TOOL, Some(TOOLS_LIMIT))
             } else {
                 Err(invalid(&format!(
                     "Ruca keeps {TURN_LIMIT} images from tools for each turn."
@@ -158,7 +162,7 @@ fn keep_in(db: &Connection, turn: Uuid, steps: &mut [Step], held: &mut usize) {
         let Some(made) = step.made.take().filter(|_| step.image.is_none()) else {
             continue;
         };
-        match store(db, turn, &made, "Generated image", false) {
+        match store(db, turn, &made, "Generated image", None) {
             Ok(id) => step.image = Some(id),
             Err(error) => {
                 step.action = steps::NO_PREVIEW.into();
@@ -169,8 +173,15 @@ fn keep_in(db: &Connection, turn: Uuid, steps: &mut [Step], held: &mut usize) {
     }
 }
 
-/// Keeps one picture that the agent made or that a tool gave back.
-fn store(db: &Connection, turn: Uuid, made: &str, name: &str, of_tool: bool) -> io::Result<Uuid> {
+/// Keeps one picture that the agent made, or one that a tool gave back: beyond the `limit` for all
+/// attachments, older ones of tools go for that.
+fn store(
+    db: &Connection,
+    turn: Uuid,
+    made: &str,
+    name: &str,
+    limit: Option<u64>,
+) -> io::Result<Uuid> {
     if made.len() as u64 > IMAGE_BYTES.div_ceil(3) * 4 {
         return Err(invalid("The image is larger than 8 MiB."));
     }
@@ -184,7 +195,8 @@ fn store(db: &Connection, turn: Uuid, made: &str, name: &str, of_tool: bool) -> 
         return Err(invalid("Only PNG or JPEG images can be shown."));
     }
     let suffix = attachments::temporary_image_suffix(&bytes)?;
-    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
+    let begin = || Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err);
+    let mut tx = begin()?;
     let chat: String = tx
         .query_row(
             "SELECT chat FROM turns WHERE session=?",
@@ -193,15 +205,18 @@ fn store(db: &Connection, turn: Uuid, made: &str, name: &str, of_tool: bool) -> 
         )
         .map_err(db_err)?;
     let chat = chat.parse().map_err(io::Error::other)?;
-    if of_tool && attachments::stored(&tx)? + bytes.len() as u64 > TOOLS_LIMIT {
-        return Err(invalid(
-            "The files in your chats take 1 GB, so Ruca keeps no more images of tools.",
-        ));
-    }
     if attachments::free(&tx)? < bytes.len() as u64 + LEFT_FREE {
         return Err(invalid(
             "The disk is nearly full, so Ruca did not keep the image. Free up disk space to see the next one.",
         ));
+    }
+    if let Some(limit) = limit {
+        while !room::make(&tx, bytes.len() as u64, limit)? {
+            tx.commit().map_err(db_err)?;
+            // SQLite looks every tenth of a second whether one that waits can write.
+            thread::sleep(Duration::from_millis(110));
+            tx = begin()?;
+        }
     }
     let id = attachments::store(&tx, chat, &format!("{name}{suffix}"), &bytes)?;
     tx.commit().map_err(db_err)?;
@@ -367,7 +382,7 @@ mod tests {
         Ok(())
     }
 
-    fn turn(root: &Path) -> io::Result<(crate::chat::Chats, Uuid, Uuid)> {
+    pub(super) fn turn(root: &Path) -> io::Result<(crate::chat::Chats, Uuid, Uuid)> {
         let chats = Store::at(&root.join("profile"))?.chats()?;
         let (chat, turn) = (chats.create(root, Provider::Claude)?, Uuid::new_v4());
         chats
@@ -380,7 +395,7 @@ mod tests {
         Ok((chats, chat, turn))
     }
 
-    fn png() -> String {
+    pub(super) fn png() -> String {
         let mut png = Cursor::new(vec![]);
         let picture = image::RgbImage::new(4, 4);
         picture.write_to(&mut png, ImageFormat::Png).unwrap();
@@ -462,19 +477,6 @@ mod tests {
         // Neither field is in a step from before.
         let old: Step = serde_json::from_value(json!({"action":"Read","target":"a.rs"}))?;
         assert!(old.returned.is_empty() && old.withheld.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn pictures_of_tools_stop_before_those_the_agent_makes() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let (chats, _, turn) = turn(root.path())?;
-        attachments::DISK.set(Some(u64::MAX));
-        let large = "INSERT INTO chat_attachments(id,chat,name,size,received,ready,updated) VALUES('x','','a',?1,?1,1,0)";
-        chats.db.execute(large, [TOOLS_LIMIT]).map_err(db_err)?;
-        let error = store(&chats.db, turn, &png(), "Tool image", true).unwrap_err();
-        assert!(error.to_string().contains("1 GB"), "{error}");
-        store(&chats.db, turn, &png(), "Generated image", false)?;
         Ok(())
     }
 }
