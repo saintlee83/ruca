@@ -37,10 +37,14 @@ thread_local! {
 }
 
 pub(crate) struct Parsed {
-    /// The text it is of, and the workspace and the path that its pictures were looked up by.
+    /// The stamp of the text it is of, and the workspace and the path that its pictures were
+    /// looked up by.
     text: u64,
     workspace: PathBuf,
     path: PathBuf,
+    /// The same for the same text, which can have another stamp: after a save that failed, or
+    /// when the file is opened again.
+    content: u64,
     front: Option<Range<usize>>,
     /// Where the body begins, and in which line.
     body: usize,
@@ -191,6 +195,7 @@ impl Parsed {
             text: text.stamp(),
             workspace: workspace.to_owned(),
             path: path.to_owned(),
+            content: Id::new(text.as_str()).value(),
             front,
             body: begins,
             first_line,
@@ -214,7 +219,7 @@ impl Parsed {
     /// Another one when the document looks different at the same size: for another text, and
     /// for a picture that came or changed.
     pub(crate) fn stamp(&self) -> (u64, usize) {
-        (self.text, self.rooms.lock().unwrap().read)
+        (self.content, self.rooms.lock().unwrap().read)
     }
 
     /// An edit changes few parts. The others keep the size they had.
@@ -235,6 +240,7 @@ impl Parsed {
         rooms.sizes[..head].copy_from_slice(&old.sizes[..head]);
         rooms.sizes[now - tail..].copy_from_slice(&old.sizes[then - tail..]);
         rooms.look = old.look.take();
+        rooms.read = old.read;
         // Which part has the keyboard now shows once all were drawn.
         rooms.all_until = match old.focused {
             Some(_) => pass,

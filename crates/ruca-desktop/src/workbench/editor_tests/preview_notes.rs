@@ -217,6 +217,10 @@ fn preview_note_and_the_place_of_find_stay_when_a_picture_is_written_anew() -> i
         // The note itself is put in place anew, too, with the same text.
         fs::write(root.join("new"), &raw)?;
         fs::rename(root.join("new"), root.join("note.md"))?;
+        // A save that fails puts back the text it had prepared.
+        let docs = &mut h.state_mut().explorer.as_mut().unwrap().documents;
+        docs[1].text.push('\n');
+        docs[1].text.pop();
         let ctx = h.ctx.clone();
         h.state_mut().read_again(&ctx);
         crate::tests::documents_read(h);

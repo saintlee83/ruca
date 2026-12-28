@@ -490,6 +490,7 @@ impl Find {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Text;
 
     /// Where the matches begin and end.
     fn places(find: &Find, text: &str) -> Vec<(usize, usize)> {
@@ -497,7 +498,7 @@ mod tests {
         found.iter().map(|at| (at.start, at.end)).collect()
     }
 
-    fn replace_all(find: &Find, text: &mut String) -> usize {
+    fn replace_all(find: &Find, text: &mut Text) -> usize {
         let all = find.replacements(text, &find.found(text));
         let count = all.len();
         let ctx = egui::Context::default();
@@ -581,7 +582,7 @@ mod tests {
         find.query = "(".into();
         assert!(find.found(text).is_empty());
         // Groups fill in, and Preserve Case keeps each match's casing.
-        let mut text = String::from("Error error ERROR");
+        let mut text = Text::from("Error error ERROR");
         find.query = "e(rr)or".into();
         find.replacement = "f$1y".into();
         find.preserve_case = true;
@@ -591,14 +592,14 @@ mod tests {
         find.preserve_case = false;
         find.query = r"\B(foo)".into();
         find.replacement = "bar".into();
-        let mut text = String::from("xfoo foo");
+        let mut text = Text::from("xfoo foo");
         assert_eq!(replace_all(&find, &mut text), 1);
         assert_eq!(text, "xbar foo");
     }
 
     #[test]
     fn replacing_many_matches_in_a_large_file_takes_one_pass() {
-        let mut text = "a ".repeat(crate::document::MAX_BYTES / 4);
+        let mut text = Text::from("a ".repeat(crate::document::MAX_BYTES / 4));
         let find = Find {
             query: "a".into(),
             replacement: "bcd".into(),
@@ -620,7 +621,7 @@ mod tests {
             replacement: "$1".into(),
             ..Default::default()
         };
-        let mut text = String::from("one x\r\none y\n");
+        let mut text = Text::from("one x\r\none y\n");
         assert_eq!(replace_all(&find, &mut text), 2);
         assert_eq!(text, "one\r\none\n");
     }

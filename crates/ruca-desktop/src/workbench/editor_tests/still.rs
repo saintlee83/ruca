@@ -18,6 +18,16 @@ fn work(h: &mut Window, frames: usize) -> [usize; 4] {
     counts.map(|count| count.get())
 }
 
+/// Waits until no frame asks for another one at once.
+fn rests(h: &mut Window) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let at_once = std::time::Duration::from_millis(200);
+    while h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay < at_once {
+        assert!(std::time::Instant::now() < until, "the window never rests");
+        h.run_steps(1);
+    }
+}
+
 #[test]
 fn frames_in_which_nothing_happens_do_no_work_for_the_open_files() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -68,6 +78,7 @@ fn frames_in_which_nothing_happens_do_no_work_for_the_open_files() -> io::Result
             .values()
             .all(|link| link.revision.is_some())
     );
+    rests(&mut h);
     Ok(())
 }
 
@@ -100,6 +111,7 @@ fn typing_beside_the_preview_of_a_long_file_lays_out_little_of_it() -> io::Resul
     // After a pause the lines under the pointer are known again.
     h.run_steps(4);
     h.get_by_role_and_label(Role::Button, "Add note");
+    rests(&mut h);
     Ok(())
 }
 
