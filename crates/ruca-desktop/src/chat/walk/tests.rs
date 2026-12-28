@@ -718,6 +718,20 @@ fn the_first_letter_can_be_taken_back_on_macos() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn escape_in_the_list_of_languages_goes_back_to_the_code() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    send(&mut h, [Event::Text("```rs\nlet a;\n```".into())]);
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    press(&mut h, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(focused(&h), "Rust");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.query_by_label("GraphQL").is_none() && writing(&h));
+    assert_eq!(h.state().composer(), "```rs\nlet a;\n```");
+    Ok(())
+}
+
 /// Takes the keyboard away from the message box, as a click beside it does.
 fn leave(h: &mut Window) {
     let field = h.state().composer_input.unwrap();

@@ -91,7 +91,7 @@ fn the_queue_on_screen_waits_while_the_chat_is_open_in_its_cli() -> io::Result<(
 
     // The CLI's end is written to its terminal, not to the chats.
     becomes("exited");
-    drop(worker);
+    worker.unlock()?;
     h.get_by_label("Retry").click();
     let sent = |h: &Window| {
         let queued = egui::Id::new("sent-queued");

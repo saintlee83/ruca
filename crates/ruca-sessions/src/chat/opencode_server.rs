@@ -1,14 +1,17 @@
 //! An OpenCode 1 turn that can ask the user, over `opencode serve`. One server runs one turn. What
 //! it reports is put in the words of `opencode run --format json`, so that all that reads a turn
 //! stays the same, and both go on with the same sessions.
-use super::{Command, Provider, Store, Uuid, asks::opencode::Asker, invalid, subagents, wire};
+use super::{
+    Command, Provider, Store, Uuid, asks::opencode::Asker, delegation::Agent, invalid, subagents,
+    wire,
+};
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read},
     path::PathBuf,
-    process::{Child, ChildStdout},
+    process::{Child, ChildStdout, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -100,7 +103,56 @@ pub(super) struct Api {
     session: String,
 }
 
+/// Copies a session up to the message `until`, which stays out, or all of it, and gives the ID of the
+/// copy. Nothing is sent to a model.
+pub(super) fn fork(agent: &Agent, session: &str, until: Option<&str>) -> io::Result<String> {
+    let mut cmd = agent.command();
+    let password = command(&mut cmd);
+    let mut child = cmd
+        .current_dir(".")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let server = (child.stdout.take().unwrap(), password);
+    let forked = Api::open(server).and_then(|api| {
+        let mut asked = json!({});
+        if let Some(until) = until {
+            asked["messageID"] = until.into();
+        }
+        api.post(&format!("/session/{session}/fork"), &asked, SILENCE)
+            .map_err(|_| invalid("no answer"))
+    });
+    let _ = child.kill();
+    child.wait()?;
+    let (status, said) = forked?;
+    let copy = said["id"].as_str().filter(|_| status == 200);
+    let copy = copy.filter(|id| Provider::OpenCode.valid_session(id));
+    copy.map(str::to_owned).ok_or_else(|| {
+        let why = said["data"]["message"].as_str();
+        invalid(why.unwrap_or("no reason given"))
+    })
+}
+
 impl Api {
+    /// Waits for the server that prints to `output`.
+    fn open((output, password): (ChildStdout, String)) -> io::Result<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(SILENCE)
+            .build()
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            client,
+            address: address(output)?,
+            password,
+            session: String::new(),
+        })
+    }
+
     fn post(&self, path: &str, body: &Value, limit: Duration) -> reqwest::Result<(u16, Value)> {
         let sent = self
             .client
@@ -169,24 +221,11 @@ impl Server {
     pub fn start(
         store: &Store,
         turn: (Uuid, Uuid),
-        (output, password): (ChildStdout, String),
+        server: (ChildStdout, String),
         previous: Option<&str>,
         message: &Value,
     ) -> io::Result<(Self, Events)> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(SILENCE)
-            .build()
-            .map_err(io::Error::other)?;
-        let mut api = Api {
-            client,
-            address: address(output)?,
-            password,
-            session: String::new(),
-        };
+        let mut api = Api::open(server)?;
         let unsent = |why: &str| {
             invalid(&format!(
                 "OpenCode's server {why}, so the message was not sent"

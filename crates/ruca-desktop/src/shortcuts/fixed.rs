@@ -33,7 +33,7 @@ pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
     ("Toggle comment in the editor", COMMAND, Key::Slash),
     ("Move lines up in the editor", Modifiers::ALT, Key::ArrowUp),
     (
-        "Move lines down in the editor",
+        "Move lines down, or code language",
         Modifiers::ALT,
         Key::ArrowDown,
     ),

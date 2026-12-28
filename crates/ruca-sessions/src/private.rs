@@ -1,10 +1,21 @@
 use std::{fs, io, path::Path};
 
+/// A file whose lock ends with this.
+pub(crate) struct Locked(pub(crate) fs::File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // A program that is just being started, by any thread, shares the open file until it runs.
+        // Closing ours alone would leave it locked until then.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Acquire a private profile lock without following a link or waiting on another publisher.
-pub(crate) fn try_lock(path: &Path, create: bool) -> io::Result<Option<fs::File>> {
+pub(crate) fn try_lock(path: &Path, create: bool) -> io::Result<Option<Locked>> {
     let file = ownership_file(path, create)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Locked(file))),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e),
     }

@@ -27,6 +27,7 @@ use std::{
 
 mod input;
 mod tools;
+pub(super) use input::is_command;
 
 /// The oldest whose protocol all messages go over. Orca asks for the same one.
 const OLDEST: copilot::Version = (0, 68, 0);
@@ -592,12 +593,13 @@ impl Chats {
         }
     }
 
-    /// Sends the message. From here on it goes no other way.
+    /// Sends the message, after what was `retold`. From here on it goes no other way.
     pub(super) fn gemini_turn(
         &self,
         (chat, sid): (&Conversation, Uuid),
         opened: Opened<'_>,
         prompt: images::Message,
+        retold: Option<String>,
     ) -> io::Result<()> {
         let Opened {
             mut child,
@@ -606,7 +608,10 @@ impl Chats {
             session,
             mode,
         } = opened;
-        let blocks = input::blocks(prompt, &chat.cwd);
+        let mut blocks = input::blocks(prompt, &chat.cwd);
+        if let Some(retold) = retold {
+            blocks.insert(0, json!({"type":"text","text":retold}));
+        }
         let turn = self.gemini_prompt((chat.id, sid), &mut peer, &session.thread, mode, blocks);
         let gone = [io::ErrorKind::UnexpectedEof, io::ErrorKind::BrokenPipe];
         if peer.busy && turn.as_ref().is_err_and(|e| !gone.contains(&e.kind())) {

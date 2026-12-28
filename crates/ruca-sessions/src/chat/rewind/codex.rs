@@ -1,6 +1,7 @@
 //! Where the turns of a Codex chat are in Codex's session file, and the fork its next turn needs.
 use super::{
     Before, Chats, Point, Provider, Uuid, cli_session::lines, db_err, gone, invalid, params,
+    unforked,
 };
 use crate::chat::{Conversation, codex_rollout, codex_server, copilot, delegation};
 use rusqlite::OptionalExtension;
@@ -306,11 +307,8 @@ impl Chats {
             Some(next) => json!({"beforeTurnId":next.id}),
             None => json!({}),
         };
-        let fork = codex_server::fork(self, chat, exec, &thread, until).map_err(|e| {
-            invalid(&format!(
-                "Codex could not fork its conversation for this chat, so nothing was sent. Send this message again to retry. Codex said: {e}"
-            ))
-        })?;
+        let fork = codex_server::fork(self, chat, exec, &thread, until)
+            .map_err(|e| unforked(Provider::Codex, &e))?;
         // A turn that runs on elsewhere can have got more while Codex started.
         self.check_cli_session(chat.id, &thread, &last, &home)?;
         self.db
