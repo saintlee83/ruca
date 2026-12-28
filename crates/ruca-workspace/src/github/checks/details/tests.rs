@@ -141,6 +141,44 @@ fn a_job_after_the_first_hundred_is_found_by_its_id_or_name() {
     assert_eq!(jobs.as_array().unwrap().len(), 1);
     assert_eq!(jobs[0]["name"], "test");
 
+    // A job that ran again has another ID. The one of its name stands for it.
+    let again = ok(json!({"jobs":[job(50,"lint",false),job(51,"test",false)]}));
+    let (out, _) = serve(
+        vec![
+            ok(pr()),
+            ok(check.clone()),
+            ok(workflow()),
+            first.clone(),
+            again,
+            ok(pr()),
+        ],
+        |base| {
+            let name = Some("test");
+            read_fixture(
+                base,
+                Selection {
+                    name,
+                    ..selection()
+                },
+            )
+        },
+    );
+    let jobs = out.unwrap()["jobs"].take();
+    assert_eq!(jobs.as_array().unwrap().len(), 1);
+    assert_eq!(jobs[0]["id"], 51);
+
+    // Late, the check shows without a further search.
+    let (out, calls) = serve(
+        vec![ok(pr()), ok(workflow()), first.clone(), ok(pr())],
+        |base| {
+            let base = format!("{base}/repos/acme/test");
+            let api = Api::open(&base, Some("fixture-only"), Duration::from_secs(9))?;
+            read_at(&api, run())
+        },
+    );
+    assert!(out.is_ok());
+    assert_eq!(calls.len(), 4);
+
     // The search has an end, and then shows the first jobs as before.
     let mut answers = vec![ok(pr()), ok(workflow())];
     answers.extend(std::iter::repeat_n(first, 10));

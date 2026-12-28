@@ -906,12 +906,15 @@ fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> i
         "completedAt":text(&check["completed_at"]),"title":text(&output["title"]),"summary":text(&output["summary"]),"text":text(&output["text"]),"annotations":annotations,"jobs":jobs}),
     )
 }
-/// The page of the run's jobs with the selected one, or the first if none has it. GitHub gives a
-/// job the ID of its check run, which tells jobs of one name apart.
+/// The page of the run's jobs with the selected one. If none has it, as after a re-run, it is the
+/// first with a job of its name, or else the first. GitHub gives a job the ID of its check run,
+/// which tells jobs of one name apart.
 fn jobs_page(api: &Api<'_>, run: u64, check: Option<u64>, name: Option<&str>) -> io::Result<Value> {
     // shortcut: a job after the first 1,000 is not found, read on if a run of that size turns up.
     const PAGES: usize = 10;
-    let mut first = None;
+    let name = name.filter(|name| !name.is_empty());
+    let mut best = Value::Null;
+    let mut named = false;
     for page in 1..=PAGES {
         let more = if page > 1 {
             format!("&page={page}")
@@ -924,18 +927,21 @@ fn jobs_page(api: &Api<'_>, run: u64, check: Option<u64>, name: Option<&str>) ->
         {
             return Ok(json!({"jobs":[row]}));
         }
-        let named = check.is_none()
-            && name.is_some_and(|name| rows.iter().any(|r| text(&r["name"]) == Some(name)));
-        let last = rows.len() < 100 || check.is_none() && name.is_none();
-        if named {
-            return Ok(found);
+        let more = rows.len() >= 100;
+        let here = name.is_some_and(|name| rows.iter().any(|r| text(&r["name"]) == Some(name)));
+        if best.is_null() || here && !named {
+            best = found;
         }
-        first.get_or_insert(found);
-        if last {
+        named |= here;
+        // Without time for what follows, the whole check would not show.
+        if !more
+            || check.is_none() && (named || name.is_none())
+            || api.remaining()? < Duration::from_secs(10)
+        {
             break;
         }
     }
-    Ok(first.unwrap_or_default())
+    Ok(best)
 }
 fn workflow_jobs(
     api: &Api<'_>,
