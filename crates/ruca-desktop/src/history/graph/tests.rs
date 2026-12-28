@@ -496,6 +496,7 @@ fn a_list_ends_at_the_most_it_holds_and_draws_what_is_in_view() -> io::Result<()
     h.run_steps(6);
     h.get_by_label_contains("the latest 10000 commits");
     h.get_by_label_contains("Revision 005");
+    crate::conflicts::tests::rests(&mut h);
     rows::DRAWN.set(0);
     h.run_steps(5);
     assert!(rows::DRAWN.get() < 5 * 60, "{}", rows::DRAWN.get());
@@ -523,6 +524,7 @@ fn commits_that_cannot_be_loaded_are_not_asked_for_again_and_again() -> io::Resu
     });
     h.run_steps(10);
     assert!(graph(&h).following.is_none());
+    crate::conflicts::tests::rests(&mut h);
     h.get_by_label_contains(LOST);
     fs::rename(&away, &head)?;
     click(&mut h, "Load more");

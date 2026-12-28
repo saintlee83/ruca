@@ -4,7 +4,7 @@ use crate::{
     Desktop,
     conflicts::{
         FOUND,
-        tests::{repository, text, wait, window},
+        tests::{repository, rests, text, wait, window},
     },
     shortcuts::Command,
     tabs::Tab,
@@ -103,6 +103,7 @@ fn a_conflict_stands_in_its_file_and_the_stretches_around_it_open() {
     assert_eq!(blocks(&h).folds.stretches(), [[68, 79], [120, 125]]);
     assert_eq!(text(&h, "file"), whole);
     assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), whole);
+    rests(&mut h);
     // Accepting a side folds nothing anew.
     h.get_by_label("Next conflict").click();
     h.run_steps(8);
@@ -340,6 +341,145 @@ fn only_the_text_that_was_saved_for_it_is_marked_as_resolved() {
     assert!(unmerged(&repo).unwrap().is_empty());
     let done = fs::read_to_string(repo.join("file")).unwrap();
     assert_eq!(done, "mine\nlater\n");
+}
+
+#[test]
+fn what_another_program_writes_after_the_save_is_not_marked_as_resolved() {
+    let root = tempfile::tempdir().unwrap();
+    let files = &[("file", &b"123"[..], Some(MARKERS.as_bytes()))];
+    let repo = repository(root.path(), files);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    h.get_by_label("Accept Current").click();
+    wait(&mut h, "Save and mark as resolved");
+    h.get_by_label("Save and mark as resolved").click();
+    let read = || fs::read_to_string(repo.join("file")).unwrap();
+    while read() != "mine\n" {
+        h.run_steps(1);
+    }
+    // Before Git was asked.
+    fs::write(repo.join("file"), "an agent's\n").unwrap();
+    wait(&mut h, "saved, but not marked as resolved");
+    assert_eq!(unmerged(&repo).unwrap().len(), 1);
+    // It can be marked once it was seen.
+    assert_eq!(text(&h, "file"), "an agent's\n");
+    h.get_by_label("Mark resolved").click();
+    wait(&mut h, "All conflicts resolved");
+}
+
+#[test]
+fn a_file_that_could_not_be_marked_says_so_on_its_own_page() {
+    let root = tempfile::tempdir().unwrap();
+    let files = ["one", "two"].map(|name| (name, &b"123"[..], Some(MARKERS.as_bytes())));
+    let repo = repository(root.path(), &files);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    h.get_by_label("Accept Current").click();
+    wait(&mut h, "Save and mark as resolved");
+    let lock = repo.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    h.get_by_label("Save and mark as resolved").click();
+    h.run_steps(1);
+    h.get_by_label("two  ·  Both modified").click();
+    wait(&mut h, "Another Git command is changing");
+    for _ in 0..200 {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.get_by_label_contains("Another Git command is changing");
+    let file = |h: &Window| h.state().conflict_reviews[&repo].file().map(Path::to_owned);
+    assert_eq!(file(&h).as_deref(), Some(Path::new("one")));
+    fs::remove_file(&lock).unwrap();
+    h.get_by_label("Mark resolved").click();
+    // One that is chosen meanwhile comes after it.
+    h.run_steps(1);
+    h.get_by_label("two  ·  Both modified").click();
+    wait(&mut h, "Conflict 1 of 1");
+    assert_eq!(file(&h).as_deref(), Some(Path::new("two")));
+    assert_eq!(unmerged(&repo).unwrap().len(), 1);
+}
+
+#[test]
+fn a_button_of_the_review_in_the_group_beside_works_at_the_first_press() {
+    let root = tempfile::tempdir().unwrap();
+    let files = &[("file", &b"123"[..], Some(MARKERS.as_bytes()))];
+    let repo = repository(root.path(), files);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    h.get_by_label("Open file").click();
+    h.run_steps(4);
+    let tabs = h.state_mut().benches.get_mut(&repo).unwrap();
+    let index = tabs.index_of(&Tab::File("file".into()).key()).unwrap();
+    tabs.move_to_group(index, true, false, false);
+    h.run_steps(4);
+    let own = h.state().benches[&repo].editor_id(&repo, Path::new("file"));
+    let own = own.with("source");
+    let type_there = |h: &mut Window, event: Event| {
+        let tabs = h.state_mut().benches.get_mut(&repo).unwrap();
+        tabs.focus(tabs.index_of(&Tab::File("file".into()).key()).unwrap());
+        h.run_steps(2);
+        h.ctx.memory_mut(|m| m.request_focus(own));
+        h.run_steps(1);
+        h.input_mut().events.push(event);
+        h.run_steps(3);
+    };
+    type_there(&mut h, Event::Text("typed".into()));
+    let typed = text(&h, "file").to_owned();
+    assert!(typed.contains("typed"));
+    let pos = h.get_by_label("Accept Current").rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        h.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    let accepted = typed.replace(MARKERS, "mine\n");
+    assert_ne!(accepted, typed);
+    assert_eq!(text(&h, "file"), accepted);
+    // The tab takes that back, too, and does it again.
+    let key = |modifiers| Event::Key {
+        key: Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    type_there(&mut h, key(Modifiers::COMMAND));
+    assert_ne!(text(&h, "file"), accepted);
+    type_there(&mut h, key(Modifiers::COMMAND | Modifiers::SHIFT));
+    assert_eq!(text(&h, "file"), accepted);
+}
+
+#[test]
+fn a_draft_that_was_given_up_in_the_tab_does_not_come_back_in_the_review() {
+    let root = tempfile::tempdir().unwrap();
+    let files = &[("file", &b"123"[..], Some(MARKERS.as_bytes()))];
+    let repo = repository(root.path(), files);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    edit(&mut h, "file", "draft ");
+    h.get_by_label("Open file").click();
+    h.run_steps(4);
+    fs::write(repo.join("file"), "theirs\n").unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().read_again(&ctx);
+    wait(
+        &mut h,
+        "This file changed on disk while you have unsaved edits",
+    );
+    h.get_by_label("Reload from Disk").click();
+    h.run_steps(4);
+    assert_eq!(text(&h, "file"), "theirs\n");
+    h.state_mut().open_conflicts(&repo);
+    wait(&mut h, "Mark resolved");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(text(&h, "file"), "theirs\n");
 }
 
 #[test]

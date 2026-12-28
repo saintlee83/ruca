@@ -67,6 +67,17 @@ pub(crate) fn wait<S>(h: &mut Harness<'_, S>, label: &str) {
     h.run_steps(2);
 }
 
+/// Waits until no frame asks for another one at once.
+#[track_caller]
+pub(crate) fn rests<S>(h: &mut Harness<'_, S>) {
+    let until = Instant::now() + Duration::from_secs(60);
+    let at_once = Duration::from_millis(200);
+    while h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay < at_once {
+        assert!(Instant::now() < until, "{:?}", h.ctx.repaint_causes());
+        h.run_steps(1);
+    }
+}
+
 /// A window with the review of the repository in front.
 pub(crate) fn window(root: &Path, repo: &Path) -> Harness<'static, Desktop> {
     let store = Store::new(root.join("state"));
@@ -664,4 +675,88 @@ fn a_tab_that_has_not_opened_its_file_yet_and_the_review_have_one_text() {
         let open: Vec<_> = explorer.documents.iter().map(|doc| &doc.path).collect();
         assert_eq!(open, [file], "away: {away}");
     }
+}
+
+/// Puts another text into the first file that is open, as an edit does.
+fn write(h: &mut Harness<'_, Desktop>, text: &str) {
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents[0].text = text.into();
+    h.run_steps(4);
+}
+
+#[test]
+fn a_line_that_is_left_from_between_the_sides_is_no_end_of_a_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    for left in ["=======", "||||||| base"] {
+        write(&mut h, &format!("mine\n{left}\ntheirs\n"));
+        h.get_by_label_contains("cannot be sure where");
+        for label in ["No conflict markers are left", "Save and mark as resolved"] {
+            assert!(
+                h.query_by_label_contains(label).is_none(),
+                "{left}: {label}"
+            );
+        }
+        write(&mut h, "mine\ntheirs\n");
+        h.get_by_label("Save and mark as resolved");
+    }
+    // A heading of a side is one of the file's own lines, and only as often as the side has it.
+    let title = "Welcome\n=======\n";
+    set_sides(&repo, "file", &[(b'2', title), (b'3', "theirs\n")]);
+    write(&mut h, title);
+    h.state_mut().review.invalidate();
+    wait(&mut h, "Save and mark as resolved");
+    write(&mut h, &title.repeat(2));
+    h.get_by_label_contains("cannot be sure where");
+}
+
+#[test]
+fn nothing_is_said_of_conflicts_in_a_file_that_cannot_be_read_any_more() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    let edited = format!("{}more\n", String::from_utf8_lossy(MARKERS));
+    write(&mut h, &edited);
+    fs::write(repo.join("file"), b"\0\xff").unwrap();
+    h.state_mut().review.invalidate();
+    wait(
+        &mut h,
+        "This file changed on disk while you have unsaved edits",
+    );
+    for label in ["No conflict markers are left", "Save and mark as resolved"] {
+        assert!(h.query_by_label_contains(label).is_none(), "{label}");
+    }
+    assert_eq!(text(&h, "file"), edited);
+}
+
+#[test]
+fn the_conflicts_of_another_merge_begin_at_its_first_file() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("one", b"123", Some(MARKERS))]);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    h.get_by_label("Accept Current").click();
+    wait(&mut h, "Save and mark as resolved");
+    h.get_by_label("Save and mark as resolved").click();
+    wait(&mut h, "All conflicts resolved");
+    fs::write(repo.join("two"), MARKERS).unwrap();
+    let sides = [b'1', b'2', b'3'].map(|side| (side, "a side\n"));
+    set_sides(&repo, "two", &sides);
+    let selected = |h: &Harness<'_, Desktop>| h.state().conflict_reviews[&repo].selected.clone();
+    h.state_mut().open_conflicts(&repo);
+    wait(&mut h, "Conflict 1 of 1");
+    assert_eq!(selected(&h).as_deref(), Some("two"));
+    assert!(h.query_by_label("one  ·  Both modified").is_none());
+    // With edits the page stays.
+    fs::write(repo.join("a third"), MARKERS).unwrap();
+    set_sides(&repo, "a third", &sides);
+    h.get_by_label("Accept Incoming").click();
+    wait(&mut h, "Save and mark as resolved");
+    h.state_mut().open_conflicts(&repo);
+    wait(&mut h, "a third  ·  Both modified");
+    assert_eq!(selected(&h).as_deref(), Some("two"));
+    assert_eq!(text(&h, "two"), "theirs\n");
 }

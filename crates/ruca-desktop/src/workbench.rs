@@ -3210,8 +3210,9 @@ impl Desktop {
                 conflict_blocks::Blocks::take_undo(ui, id.with("source"));
             }
         }
-        // A line asked for, once its file is the one shown.
+        // A line asked for, once its file is the one shown. It is for the file's own tab.
         if focused
+            && plain
             && self
                 .reveal_line
                 .as_ref()
@@ -3231,7 +3232,10 @@ impl Desktop {
             reveal = Some(at..at);
             focus = true;
         }
-        if focused && let Some(found) = self.search.take_place(&doc.path, &doc.text) {
+        if focused
+            && plain
+            && let Some(found) = self.search.take_place(&doc.path, &doc.text)
+        {
             reveal = Some(found);
             focus = true;
         }
@@ -3450,7 +3454,8 @@ impl Desktop {
                     find.removed = find::Removed::default();
                 }
                 if let Some(blocks) = &mut view.conflicts {
-                    let can = focused && !doc.read_only;
+                    // A press on one in the group beside selects that group, and is one already.
+                    let can = !doc.read_only && !self.disk_change.comparing();
                     let under = blocks.draw(parent, &output, laid, &mut folds, wrap.edge, can);
                     parent.painter().set(comparison, egui::Shape::Vec(under));
                 }

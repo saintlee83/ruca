@@ -522,3 +522,22 @@ fn the_counts_of_a_search_that_still_runs_are_not_said() -> io::Result<()> {
     assert_eq!(said, ["Search: Searching…", "Search: No files, Text 3"]);
     Ok(())
 }
+
+#[test]
+fn a_result_in_a_file_of_the_conflict_review_is_shown_in_the_tab_of_the_file() -> io::Result<()> {
+    use crate::conflicts::tests as review;
+    let root = tempfile::tempdir()?;
+    let text = "<<<<<<< a\nmine\n=======\nneedle\n>>>>>>> b\n";
+    let files = &[("file", &b"123"[..], Some(text.as_bytes()))];
+    let repo = review::repository(root.path(), files);
+    let mut h = review::window(root.path(), &repo);
+    review::wait(&mut h, "Conflict 1 of 1");
+    h.state_mut().right_sidebar_open = true;
+    h.run_steps(3);
+    search_for(&mut h, "needle");
+    click(&mut h, "Line 4: needle");
+    assert!(is_front(&h, "file"));
+    let place = text.find("needle").unwrap();
+    assert_eq!(selected(&h, "file"), (place, "needle".into()));
+    Ok(())
+}

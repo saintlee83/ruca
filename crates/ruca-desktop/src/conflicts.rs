@@ -5,7 +5,7 @@ use crate::controls;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     ops::Range,
     path::{Path, PathBuf},
@@ -15,15 +15,20 @@ mod navigation;
 pub(crate) use navigation::{editor_navigation, marker_line};
 
 use crate::{
-    Desktop, document::Document, explorer::Explorer, job::Job, navigation::Navigation, tabs::Tab,
+    Desktop,
+    document::{Document, Text},
+    explorer::Explorer,
+    job::Job,
+    navigation::Navigation,
+    tabs::Tab,
     workbench::conflict_blocks::Blocks,
 };
 use cap_std::{fs::Dir, time::SystemTime};
 use ruca_workspace::Store;
 use ruca_workspace::index::conflict::{
     Resolution, Unmerged, marker_size,
-    markers::{self, WIDTH, bare, bracket, marker},
-    resolve, unmerged,
+    markers::{self, WIDTH, bare, between, bracket, marker},
+    resolve, times, unmerged,
 };
 use ruca_workspace::index::paused::{Side, Sides, sides, stashed};
 
@@ -55,8 +60,10 @@ pub struct Split<'a> {
     pub found: Vec<Region>,
     /// The markers of `found`, except the separators.
     markers: Vec<&'a str>,
-    /// Lines outside of them that have the form of a marker.
+    /// Lines outside of them that have the form of a marker, and of one that stands between the
+    /// texts of a conflict.
     strays: Vec<&'a str>,
+    loose: Vec<&'a str>,
     /// A marker is missing, or more lines than one could be the same marker.
     unclear: bool,
 }
@@ -73,6 +80,7 @@ pub fn split(text: &str, width: usize) -> Split<'_> {
         found: vec![],
         markers: vec![],
         strays: vec![],
+        loose: vec![],
         unclear: false,
     };
     let mut at = 0;
@@ -83,6 +91,8 @@ pub fn split(text: &str, width: usize) -> Split<'_> {
         if block < width {
             if bracket(lines[at].as_bytes(), width.min(WIDTH)) {
                 split.strays.push(lines[at]);
+            } else if between(bare(lines[at].as_bytes()), width) {
+                split.loose.push(lines[at]);
             }
             at += 1;
             continue;
@@ -178,8 +188,8 @@ thread_local! {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Rule {
     width: usize,
-    /// Those lines, which the base or a side has in its own text.
-    own: HashSet<Vec<u8>>,
+    /// Those lines, which the base or a side has in its own text, and how often at most.
+    own: HashMap<Vec<u8>, usize>,
 }
 
 impl Rule {
@@ -189,9 +199,15 @@ impl Rule {
         FOUND.set(FOUND.get() + 1);
         let split = split(text, self.width);
         // A side's own line is no marker, and any other line like one may be.
-        let own = |line: &&str| self.own.contains(bare(line.as_bytes()));
+        let own = |line: &&str| self.own.contains_key(bare(line.as_bytes()));
         let sure = !split.unclear && !split.markers.iter().any(own) && split.strays.iter().all(own);
-        sure.then_some(split.found)
+        // Without a conflict nothing may be left of one either. Git's own look counts the same.
+        let left = || {
+            let lines = split.strays.iter().chain(&split.loose);
+            let times = times(lines.map(|line| bare(line.as_bytes())));
+            (times.iter()).any(|(line, times)| self.own.get(*line).is_none_or(|most| times > most))
+        };
+        (sure && !(split.found.is_empty() && left())).then_some(split.found)
     }
 }
 
@@ -280,10 +296,17 @@ impl Shown {
                 if let Some(conflict) = conflict {
                     let width = marker_size(worktree, path)?;
                     let split = split(&document.text, width);
-                    let lines = split.markers.iter().chain(&split.strays);
-                    let lines = lines.map(|line| bare(line.as_bytes())).collect();
-                    let own = conflict.own(worktree, &lines)?;
-                    let own = own.into_keys().map(<[u8]>::to_vec).collect();
+                    let lines = split
+                        .markers
+                        .iter()
+                        .chain(&split.strays)
+                        .chain(&split.loose);
+                    let lines = lines.map(|line| bare(line.as_bytes()));
+                    // It can stand in a side, where it is loose only once that is settled.
+                    let line = "=".repeat(width);
+                    let lines = lines.chain([line.as_bytes()]).collect();
+                    let own = conflict.own(worktree, &lines)?.into_iter();
+                    let own = own.map(|(line, most)| (line.to_vec(), most)).collect();
                     // A stash can come back while something else is in progress.
                     let stash = |region: &Region| region.names[1] == "Stashed changes";
                     if split.found.iter().any(stash) {
@@ -373,6 +396,8 @@ const NONE_LEFT: &str = "No conflict markers are left in this file.";
 const CHANGED: &str =
     "The file or its conflict changed since it was shown. Nothing was done. Look at it again.";
 
+const UNMARKED: &str = "The file was saved, but not marked as resolved. Look at it again.";
+
 /// `text` with the name of a side, if it has one.
 pub(crate) fn named(text: &str, name: &str) -> String {
     if name.is_empty() {
@@ -447,9 +472,9 @@ pub struct ConflictReview {
     pub(crate) blocks: Option<Blocks>,
     /// There are too many documents to open the one of the page.
     full: bool,
-    /// The file was saved to be marked as resolved, which waits for the look after that, and the
-    /// one to go to then.
-    settles: bool,
+    /// The text that was saved to be marked as resolved, which waits for the look after that, and
+    /// the file to go to then.
+    settles: Option<Text>,
     next: Option<String>,
     /// Why the last act failed, and why the worktree could not be read.
     failed: Option<String>,
@@ -476,7 +501,7 @@ impl ConflictReview {
             editing: false,
             blocks: None,
             full: false,
-            settles: false,
+            settles: None,
             next: None,
             failed: None,
             unread: None,
@@ -529,6 +554,10 @@ impl ConflictReview {
         self.acting = false;
         let (done, look) = result.unwrap_or_else(|error| (None, Err(error)));
         let changed = matches!(done, Some(Ok(())));
+        if matches!(done, Some(Err(_))) {
+            // The page stays with the file that this is about.
+            self.next = None;
+        }
         self.failed = match done {
             Some(done) => done.err().map(|error| error.to_string()),
             None => self.failed.take(),
@@ -608,6 +637,15 @@ impl ConflictReview {
         self.held.contains(path)
     }
 
+    /// The formatter wrote a file that was saved with the text `before`.
+    pub(crate) fn formatted(&mut self, file: &Path, before: &str, now: &Text) {
+        if self.file.as_deref() == Some(file)
+            && let Some(saved) = self.settles.as_mut().filter(|saved| **saved == *before)
+        {
+            saved.clone_from(now);
+        }
+    }
+
     /// Marks the file as resolved that was saved for it, once a look has seen what was saved.
     /// `busy` says that its formatter still runs.
     fn settle_saved(
@@ -617,16 +655,20 @@ impl ConflictReview {
         doc: Option<&Document>,
         busy: bool,
     ) {
-        if !self.settles || busy || self.job.is_some() {
+        if busy || self.job.is_some() {
             return;
         }
-        self.settles = false;
+        let Some(saved) = self.settles.take() else {
+            return;
+        };
         // For the file that was picked meanwhile.
         ctx.request_repaint();
         if doc.is_some_and(Document::dirty) {
             return;
         }
-        let same = |shown: &&Shown| doc.is_some_and(|doc| shown.text.as_ref() == Ok(&*doc.text));
+        // Another program or a save by itself can have written another one since.
+        let same = doc.is_some_and(|doc| doc.text == *saved);
+        let same = |shown: &&Shown| same && shown.text.as_ref() == Ok(&*saved);
         let shown = self.shown.as_ref().filter(same);
         let marks = |shown: &Shown| {
             let mut choices = shown.choices();
@@ -636,8 +678,7 @@ impl ConflictReview {
             self.act(ctx, store, Resolution::MarkResolved);
         } else if shown.is_none_or(|shown| shown.conflict.is_some()) {
             let marked = "The file was saved, but it may still have conflict markers.";
-            self.failed = Some(shown.map_or(CHANGED, |_| marked).into());
-            // The page stays with the file that this is about.
+            self.failed = Some(shown.map_or(UNMARKED, |_| marked).into());
             self.next = None;
         }
     }
@@ -738,7 +779,7 @@ impl ConflictReview {
                     });
             });
         self.next = chosen.or(self.next.take());
-        if let Some(path) = self.next.take_if(|_| !self.settles) {
+        if let Some(path) = (self.next).take_if(|_| self.settles.is_none() && !self.acting) {
             self.selected = Some(path);
             self.failed = None;
             self.refresh(ui.ctx());
@@ -808,7 +849,8 @@ impl ConflictReview {
         if let Err(why) = &shown.text {
             ui.label(RichText::new(why).weak());
         }
-        let mark = dirty && settled && shown.allows(Resolution::MarkResolved);
+        // Of a file that cannot be read nobody knows how its conflicts are found.
+        let mark = dirty && settled && shown.text.is_ok() && shown.allows(Resolution::MarkResolved);
         let hint = if mark {
             NONE_LEFT.to_owned()
         } else {
@@ -819,7 +861,7 @@ impl ConflictReview {
         }
         let mut act = None;
         ui.horizontal_wrapped(|ui| {
-            if self.settles {
+            if self.settles.is_some() {
                 crate::motion::spinner(ui);
             } else if mark {
                 if ui.button("Save and mark as resolved").clicked() {
@@ -864,11 +906,18 @@ pub(crate) fn editor_id(workspace: &Path, file: &Path) -> egui::Id {
 impl Desktop {
     /// Shows a workspace's conflicts, read afresh, but after what is being settled there.
     pub(crate) fn open_conflicts(&mut self, workspace: &Path) {
-        (self.conflict_reviews).retain(|of, review| {
-            // It is read again as it is drawn. The files edited in it stay.
-            review.drawn = review.drawn.filter(|_| of != workspace);
-            of != workspace || review.acting || !review.held.is_empty()
-        });
+        let edited = self.unsaved_in_review(workspace).is_some();
+        (self.conflict_reviews)
+            .retain(|of, review| of != workspace || review.acting || !review.held.is_empty());
+        if let Some(review) = self.conflict_reviews.get_mut(workspace) {
+            // It is read again as it is drawn. Only edits keep the page where it is.
+            review.drawn = None;
+            if !edited && !review.acting && review.settles.is_none() {
+                (review.job, review.read_at) = (None, None);
+                (review.selected, review.next) = (None, None);
+                review.files.clear();
+            }
+        }
         let bench = self.benches.entry(workspace.to_owned()).or_default();
         bench.reveal(Tab::Conflicts);
     }
@@ -897,6 +946,15 @@ impl Desktop {
                 && ([shown.as_ref(), asked].contains(&Some(path)) || !explorer.close_saved(path))
         });
         if !open {
+            if let Some(file) = review
+                .selected
+                .as_ref()
+                .filter(|_| review.settles.is_some())
+            {
+                self.error = Some(format!(
+                    "{file} was saved, but not marked as resolved, because the conflict review was closed before that."
+                ));
+            }
             review.held.clear();
             if !review.acting {
                 self.conflict_reviews.remove(workspace);
@@ -941,8 +999,10 @@ impl Desktop {
                 if let Some(index) = index {
                     explorer.active = index;
                     let saved = self.save_file(ui.ctx());
+                    let documents = self.explorer.iter().flat_map(|e| &e.documents);
+                    let text = { documents }.nth(index).map(|doc| doc.text.clone());
                     if let Some(review) = self.conflict_reviews.get_mut(workspace) {
-                        review.settles = saved;
+                        review.settles = text.filter(|_| saved);
                     }
                 }
             }

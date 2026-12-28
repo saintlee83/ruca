@@ -277,10 +277,14 @@ impl Desktop {
         let doc = &mut explorer.documents[index];
         let path = doc.path.clone();
         if action == Action::Reload {
+            let own = self.benches[&workspace].editor_id(&workspace, &path);
             let input = match front {
                 Some((file, id)) if file == path => id,
-                _ => self.benches[&workspace].editor_id(&workspace, &path),
+                _ => own,
             };
+            // It can be open in its tab and in the conflict review.
+            let editors = [own, crate::conflicts::editor_id(&workspace, &path)];
+            let other = editors.into_iter().find(|id| *id != input);
             let input = input.with("source");
             let state = egui::TextEdit::load_state(ctx, input);
             // Keep the old undo history with its draft. Ctrl+Z in the new
@@ -290,6 +294,10 @@ impl Desktop {
                 fresh.cursor.set_char_range(prior.cursor.char_range());
             }
             fresh.store(ctx, input);
+            let other = other.and_then(|id| egui::TextEdit::load_state(ctx, id.with("source")));
+            if let Some(mut other) = other {
+                other.clear_undoer();
+            }
             self.disk_change.undo = Some(Undo {
                 workspace: workspace.clone(),
                 reloaded: disk.identity.clone(),
