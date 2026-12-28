@@ -782,6 +782,48 @@ fn the_plus_menu_and_an_empty_workspace_open_no_file_of_an_older_text() -> io::R
 }
 
 #[test]
+fn tabs_of_the_same_title_are_each_their_own_row_of_the_plus_menu() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let names = ["src/main.rs", "tests/main.rs"];
+    for name in names {
+        let path = root.path().join("project").join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, "")?;
+        h.state_mut().next = Some(crate::navigation::Navigation::File(name.into()));
+        settle(&mut h);
+        assert!(is_front(&h, name));
+        // The next one does not take its place.
+        let workspace = h.state().workspace.clone().unwrap();
+        h.state_mut().benches.get_mut(&workspace).unwrap().preview = None;
+    }
+    for (at, name) in names.into_iter().enumerate() {
+        h.get_by_label("New tab").click();
+        settle(&mut h);
+        type_text(&mut h, "main.rs");
+        settle(&mut h);
+        let mut rows = drawn(&h, "Switch to tab");
+        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(rows.len(), 2);
+        let pos = rows[at].center();
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        h.step();
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+        settle(&mut h);
+        assert!(is_front(&h, name), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_list_that_stopped_at_its_limit_says_so_in_every_place() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = with_files(root.path(), &[])?;

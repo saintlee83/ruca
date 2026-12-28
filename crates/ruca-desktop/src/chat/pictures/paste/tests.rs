@@ -60,6 +60,7 @@ fn window(root: &Path, split: bool) -> io::Result<(Window, PathBuf)> {
     configure_style(&h.ctx);
     h.run_steps(4);
     focus(&mut h, 0);
+    crate::chat::drafts::tests::known(&mut h);
     Ok((h, path))
 }
 

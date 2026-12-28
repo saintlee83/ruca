@@ -277,7 +277,7 @@ impl Picker {
     fn list(
         &mut self,
         ui: &mut Ui,
-        rows: Vec<WidgetText>,
+        rows: Vec<(Id, WidgetText)>,
         best: usize,
         loading: bool,
         keys: Keys,
@@ -313,7 +313,7 @@ impl Picker {
         }
         let moved = std::mem::replace(&mut self.shown, at) != at;
         // The keyboard stays in the message box, so a screen reader is told of the marked row.
-        if let Some(row) = rows.get(at) {
+        if let Some((_, row)) = rows.get(at) {
             controls::say_row(ui, ui.id().with("composer-picked"), row.text(), at, count);
         }
         egui::ScrollArea::vertical()
@@ -321,9 +321,8 @@ impl Picker {
             .max_height(240.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for (index, text) in rows.into_iter().enumerate() {
-                    // By its name too: files that arrive during a click must not take it.
-                    let id = text.text().to_owned();
+                for (index, (id, text)) in rows.into_iter().enumerate() {
+                    // By what it stands for: files that arrive during a click must not take it.
                     let row = ui.push_id(id, |ui| ui.selectable_label(index == at, text));
                     let row = row.inner;
                     if index == at && moved {
@@ -363,7 +362,10 @@ impl Picker {
             return List::Closed;
         }
         found.sort_by_key(|(rank, _)| *rank);
-        let rows = found.iter().map(|(_, name)| label(&format!("@{name}")));
+        let rows = found
+            .iter()
+            .enumerate()
+            .map(|(at, (_, name))| (Id::new(at), label(&format!("@{name}"))));
         let chosen = self.list(ui, rows.collect(), 0, false, keys);
         if let Some((row, tab)) = chosen {
             word.mention(ui, field, text, &format!("@{}", found[row].1));
@@ -413,6 +415,19 @@ enum Choice<'a> {
     File(String),
     Bot(Uuid),
     Peer(&'a mentions::Peer),
+}
+
+impl Choice<'_> {
+    /// Two chats can have the same title.
+    fn id(&self) -> Id {
+        match self {
+            Self::Command(name) => Id::new(name),
+            Self::Offer(name, text) => Id::new((name, text)),
+            Self::File(path) => Id::new(("file", path)),
+            Self::Bot(id) => Id::new(id),
+            Self::Peer(peer) => Id::new(peer.id()),
+        }
+    }
 }
 
 /// What the lists need to know of the conversation in this frame.
@@ -521,7 +536,13 @@ impl Chat {
             let live = egui::accesskit::Live::Polite;
             (ui.ctx()).accesskit_node_builder(note.id, |node| node.set_live(live));
         }
-        let (choices, labels): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        let (choices, labels): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .map(|(choice, label)| {
+                let id = choice.id();
+                (choice, (id, label))
+            })
+            .unzip();
         let chosen = self.picker.list(ui, labels, best, loading, keys);
         if mention && self.picker.files.partial && !none {
             let note = RichText::new(NAMES_CUT).size(12.5).weak();
