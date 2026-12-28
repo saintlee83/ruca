@@ -40,6 +40,10 @@ impl Watch {
             self.looked = Some(Instant::now());
             self.looking = Some(Job::start(ctx, || program.newly_replaced()));
         }
+        // An idle window draws no frame by itself. The end of a look brings one anyway.
+        if let (None, Some(at)) = (&self.looking, self.looked) {
+            ctx.request_repaint_after(LOOK_AGAIN.saturating_sub(at.elapsed()));
+        }
         // An error is no news: while an upgrade is under way, the file can be missing.
         matches!(looked, Some(Ok(true)))
     }
