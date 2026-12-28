@@ -335,7 +335,7 @@ impl Dialog {
                 }
                 if self.busy() {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.weak(if posting {
                             "Creating issue…"
                         } else {
@@ -677,7 +677,7 @@ impl Assignees {
                     self.results.clear();
                 }
                 if self.pending.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
             });
             if let Some(message) = &self.message {

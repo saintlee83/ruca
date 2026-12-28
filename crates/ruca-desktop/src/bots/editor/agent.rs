@@ -190,7 +190,7 @@ impl Switch {
                             ui.weak(format!("• {line}"));
                         }
                     } else if self.review.is_some() {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     }
                 });
                 if let Some(error) = &self.error {

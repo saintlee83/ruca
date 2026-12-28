@@ -83,7 +83,7 @@ impl Linking {
                             ui.close();
                         }
                         if busy {
-                            ui.spinner();
+                            crate::motion::spinner(ui);
                         }
                     },
                 );

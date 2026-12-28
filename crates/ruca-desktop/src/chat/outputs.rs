@@ -363,7 +363,7 @@ impl View {
 }
 
 /// Where the keys of the focused box scroll to: by a row, a page or to an end.
-pub(super) fn keys(
+pub(crate) fn keys(
     ui: &Ui,
     held: egui::Id,
     (row, page, last): (f32, f32, f32),

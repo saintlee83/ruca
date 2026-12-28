@@ -244,7 +244,7 @@ impl Desktop {
         let mut stop = false;
         egui::TopBottomPanel::top("creation-setup").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.label("Waiting for setup");
                 stop = ui
                     .button("Keep as draft")

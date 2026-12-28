@@ -128,7 +128,7 @@ impl Selected {
     ) {
         let p = theme::palette(ui.ctx());
         let Some(result) = &self.detail else {
-            ui.spinner();
+            crate::motion::spinner(ui);
             return;
         };
         let detail = match result {
@@ -206,7 +206,7 @@ impl Selected {
             let free = self.saving.is_none();
             ui.push_id(("bot-item", bot, number), |ui| edit.ui(ui, free));
             if !free {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 return;
             }
             let ready = edit.change(number);
@@ -262,7 +262,7 @@ impl Selected {
             self.request = Uuid::new_v4();
         }
         if self.saving.is_some() {
-            ui.spinner();
+            crate::motion::spinner(ui);
             return;
         }
         let text = self.draft.trim();
@@ -499,7 +499,7 @@ impl Needs {
                 }
             }
             None => {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         }
         if !self.cursors.is_empty() || next.is_some() {

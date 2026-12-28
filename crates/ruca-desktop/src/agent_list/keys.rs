@@ -1,10 +1,7 @@
 //! The arrows and Enter of the search field, as in Orca: they go through the rows while the
 //! keyboard stays in the field.
 use crate::controls;
-use eframe::egui::{
-    Context, Event, Id, Key, Modifiers, Rect, Response, Sense, TextEdit, Ui, Vec2,
-    accesskit::{Live, Role},
-};
+use eframe::egui::{Context, Event, Id, Key, Modifiers, Response, TextEdit, Ui};
 use ruca_sessions::Uuid;
 
 #[derive(Default)]
@@ -16,6 +13,8 @@ pub(crate) struct Keys {
     enter: bool,
     /// The row an arrow went to; without one Enter opens the first.
     at: Option<Uuid>,
+    /// Something is searched for: the first row is what that found.
+    typed: bool,
     /// The rows as last drawn.
     rows: Vec<Uuid>,
     scroll: bool,
@@ -67,6 +66,7 @@ impl Keys {
             }
         }
         self.active = field.has_focus() || self.enter;
+        self.typed = !search.trim().is_empty();
         if field.changed() {
             self.at = None;
         }
@@ -84,18 +84,15 @@ impl Keys {
         self.active && marked(self.at, &self.rows) == Some(row)
     }
 
-    /// Tells a screen reader the row an arrow went to, as the keyboard stays in the field.
-    pub(crate) fn tell(&self, ui: &Ui, row: Uuid, at: Rect, words: impl FnOnce() -> String) {
-        if self.at != Some(row) || !self.marks(row) {
-            return;
+    /// Tells a screen reader the row an arrow went to or a search found first, as the keyboard
+    /// stays in the field. Not the first of all: an agent at work changes which one that is.
+    pub(crate) fn tell(&self, ui: &Ui, row: Uuid, words: impl FnOnce() -> String) {
+        if self.marks(row)
+            && (self.typed || self.at == Some(row))
+            && let Some(at) = self.rows.iter().position(|shown| *shown == row)
+        {
+            controls::say_row(ui, field_id(), &words(), at, self.rows.len());
         }
-        let id = field_id().with(row);
-        ui.interact(Rect::from_min_size(at.min, Vec2::ZERO), id, Sense::hover());
-        ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_role(Role::Label);
-            node.set_live(Live::Polite);
-            node.set_value(words());
-        });
     }
 
     /// Whether the marked row has to come into view.

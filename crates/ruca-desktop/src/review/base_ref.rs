@@ -367,7 +367,7 @@ impl Review {
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| match &self.branch_scope.result {
                 None => {
-                    ui.vertical_centered(|ui| ui.spinner());
+                    ui.vertical_centered(crate::motion::spinner);
                 }
                 Some(Err(err)) => {
                     ui.colored_label(p.destructive, "Branch compare unavailable");

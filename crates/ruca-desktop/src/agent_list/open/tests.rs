@@ -506,7 +506,7 @@ fn the_keys_of_the_search_field_go_through_the_rows() {
     assert_eq!(marked(&h).as_deref(), Some("Other"));
     // The keyboard stays in the field, so a screen reader is told.
     let told = |h: &Panel| {
-        let mut nodes = h.query_all_by_value("Other");
+        let mut nodes = h.query_all_by_value("Other, 3 of 3");
         nodes.any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite)
     };
     assert!(told(&h));

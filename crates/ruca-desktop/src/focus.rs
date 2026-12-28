@@ -179,6 +179,23 @@ pub fn by_keys(ctx: &Context) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(state_id()).keys = true);
 }
 
+/// Gives the keyboard to a list that takes its keys without a focus. What had the focus, also
+/// under a dialog that closes now, does not get it back, nor does what comes to its place.
+pub fn release(ctx: &Context) {
+    ctx.memory_mut(|m| {
+        if let Some(focused) = m.focused() {
+            m.surrender_focus(focused);
+        }
+    });
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        (state.last, state.want) = (None, Want::Nothing);
+        if let Some(window) = state.levels.first_mut() {
+            (window.held, window.before) = (None, None);
+        }
+    });
+}
+
 /// Shift+F10 on the widget with the focus, for a context menu under an id of its own.
 /// The others open by [`finish`].
 pub fn menu_key(response: &Response, popup: Id) {

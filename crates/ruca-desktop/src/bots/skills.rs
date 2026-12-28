@@ -143,7 +143,7 @@ impl Skills {
         }
         let Some(read) = &self.read else {
             if self.reading.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             return;
         };
@@ -186,7 +186,7 @@ impl Skills {
                 self.look(ui.ctx(), folder);
             }
             if self.looking.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         }
         self.adding(ui.ctx(), sessions, bot);

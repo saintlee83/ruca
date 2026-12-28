@@ -81,7 +81,7 @@ pub(super) fn question<T: Send + 'static>(
             controls::dialog_body(ui, 150.0, |ui| match &asked.plan {
                 None => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label(waiting);
                     });
                 }

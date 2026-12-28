@@ -291,7 +291,7 @@ fn draw(
     let Some(texture) = texture else {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let side = rect.width().min(rect.height()).min(24.0);
-        egui::Spinner::new().paint_at(
+        crate::motion::Spinner::new().paint_at(
             ui,
             egui::Rect::from_center_size(rect.center(), Vec2::splat(side)),
         );
@@ -408,7 +408,7 @@ fn line(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.style_mut().interaction.selectable_labels = false;
                 if busy {
-                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.add(crate::motion::Spinner::new().size(14.0));
                 } else {
                     let icon = crate::icons::widget(Icon::named("Image"), 14.0, p.muted_foreground);
                     ui.add(icon);

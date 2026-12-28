@@ -159,7 +159,7 @@ impl Shared {
                 return;
             }
             None => {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 return;
             }
         };

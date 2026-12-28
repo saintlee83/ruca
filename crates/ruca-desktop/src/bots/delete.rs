@@ -235,7 +235,7 @@ impl Deleting {
                     ui.colored_label(p.destructive, error);
                 }
                 None if self.review.is_some() => {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 None => {}
             }

@@ -188,7 +188,7 @@ impl Editor {
                 self.pending = Some(Job::start(ui.ctx(), move || store.setup_imports(&path)));
             }
             if loading {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         });
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {

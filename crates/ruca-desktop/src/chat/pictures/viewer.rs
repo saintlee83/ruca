@@ -262,7 +262,7 @@ impl Viewer {
                             theme.destructive,
                         );
                     }
-                    Load::Reading(_) => egui::Spinner::new()
+                    Load::Reading(_) => crate::motion::Spinner::new()
                         .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(32.0))),
                     Load::Ready(p) => {
                         if self.full.is_none() && self.pending_index.is_none() && navigate.is_none()

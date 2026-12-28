@@ -112,6 +112,28 @@ fn the_keyboard_leaves_a_sidebar_that_closes() -> io::Result<()> {
     Ok(())
 }
 
+/// The list has no focus, and what had it before the palette opened does not take it back.
+#[test]
+fn a_command_gives_the_keyboard_to_the_list_for_good() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, field) = started(root.path())?;
+    press(&mut h, Modifiers::COMMAND, Key::K);
+    let command = eframe::egui::Event::Text("Focus worktree list".into());
+    h.input_mut().events.push(command);
+    h.run_steps(4);
+    assert!(focused(&h).is_some_and(|id| id != field));
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.run_steps(6);
+    assert!(h.state().palette.is_none());
+    assert_eq!((region(&h), focused(&h)), (Region::Sidebar, None));
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(region(&h), Region::Sidebar);
+    // Escape leaves the list, and the start page gets the keyboard again.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(focused(&h), Some(field));
+    Ok(())
+}
+
 /// Columns of the board that are scrolled away lie behind the parts beside it.
 #[test]
 fn the_key_goes_only_to_what_is_in_sight() -> io::Result<()> {

@@ -146,6 +146,24 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 
 Sorted by agent activity or recent activity, workspaces and bots keep their places while the pointer is over their list, the keys are in it, or one of its menus or a drag is open. What a row says stays up to date, and new or deleted workspaces show at once. The list is sorted again when you leave it, after a minute without a movement, or when you choose another order.
 
+The mark at the front of a card shows what goes on in the workspace. Each state has its own shape:
+
+| Mark | State |
+| :- | :- |
+| Bell | An agent needs you |
+| Half-full circle | A program or an agent works |
+| Cup | The workspace sleeps |
+| Triangle | A shell or a chat is open |
+| Empty ring | None of these |
+
+A dot before the mark means that something in the workspace is unread. The icon of a pull request shows whether it is a draft, open, closed or merged. A chain link means that you linked it and Ruca has not read its state. The sign after its number shows how its checks stand: a tick if they pass, a cross if they fail, an exclamation mark if one needs action, a ring while they run and a dash if they were cancelled.
+
+**Focus worktree list** (Command+Shift+0 on macOS, Ctrl+Shift+0 elsewhere) marks the card of the open workspace. The arrow keys, Home and End move the mark, and the list scrolls with it. Enter opens the marked workspace. Command+Backspace on macOS, Ctrl+Backspace elsewhere, and the forward Delete key ask about deleting it. Escape or a click takes the mark away. If you scrolled the marked card out of sight, a key that opens or deletes only brings it back: press it again.
+
+A screen reader reads each card as its name, then what applies of these: an agent waits for you, unread, what else goes on, pinned, the pull request and what failed. It reads the card that you mark with the keys, too, but does not interrupt you when a card changes later. For a header it adds whether it is expanded, and while it is collapsed whether something under it waits for you, is unread or works.
+
+If Ruca cannot read the worktrees of a project, a warning sign follows the project’s name. Click it to try again, or point at it to see why. With the keyboard, press Tab until it has the focus, then Enter: a menu shows Git’s words, **Retry scan** and **Copy details**. A right-click opens the same menu.
+
 - **Pinned** stays at the top. To also see a pinned workspace in its normal group, enable **Keep pinned workspaces in their groups** under **Card display**. Keyboard navigation visits the workspace once.
 - Drag a card to **Pinned** to keep its status, or to a status heading to change it. A collapsed heading leaves the order alone. If dragging changes the sort to Manual, **Back to …** in the notice restores the previous sort. Use **Parent & Children** in a card's menu to nest worktrees and **Status** to move them between statuses. A profile from an earlier Ruca also has the **Workspace board** with a column for each status. With the keyboard, Tab goes through its cards, Enter opens one, and its menu changes the status, pins or unpins the workspace, or selects it to change several at once. Escape closes the board while the keyboard is in it or nowhere.
 - **PR status** groups open reviews under In review. Drafts and workspaces without a known review appear in In progress. Done and Closed require a matching branch and commit in the recent review history. Results depend on GitHub access and the available page of reviews.
@@ -222,6 +240,8 @@ This fetch begins while the dialog is open, so that **Create** usually doesn't w
 In a large repository Git writes the files with four workers at once. To choose another number, set `checkout.workers` in Git, for example `git config checkout.workers 1`. With a sparse preset, Git 2.36 or newer writes only the chosen folders and the files beside them. An older one writes everything first and then removes the rest. For a bare repository, a preset needs Git 2.36.
 
 **Choose task…** accepts the number of an issue or pull request from Origin or Upstream, or a full GitHub.com URL. Press Enter or choose **Load**, review the result and confirm use of another repository if prompted. Escape closes the lookup and keeps the workspace form. **Use task** replaces the proposed branch and prompt. A PR can supply a checkout base only when its repository matches origin or upstream. Ruca checks that the fetched commit still matches the PR. A local branch does not confer permission to push to a fork.
+
+**Add emoji** beside a name opens a grid of emoji. Type to search it by their English names. Tab or the down arrow marks the first one, the arrow keys move the mark and Enter takes the emoji. Escape closes only the grid.
 
 Switching projects keeps a manually entered prompt, the agent surface and the permission choice. A task suggestion stays with its project while the form is open. For a PR checkout, setup starts off and any approval applies only to that review. Returning to the original base restores the earlier setup choice.
 
@@ -795,7 +815,7 @@ Ruca always looks on this computer. In a shell on another machine, a path is a l
 
 Links that a program gives its text itself, as `gh`, `ls --hyperlink` and compilers do, open the same way. The text can say something else than where the link leads, so Ruca shows the target when you point at it; for a file, hold Command or Ctrl. Only web addresses open, and files and folders of your workspaces on this computer.
 
-A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, Ruca can show a desktop notification when an agent or chat finishes, fails or needs your input, or when a terminal rings the bell. Choose which under **Settings → Notifications**. **Suppress while focused** leaves out the workspace you are looking at. Ruca on Windows shows no notifications yet.
+A dot on the tab marks sessions producing output or finishing in the background, and [the marks on the workspace card](#workspaces) say which. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, Ruca can show a desktop notification when an agent or chat finishes, fails or needs your input, or when a terminal rings the bell. Choose which under **Settings → Notifications**. **Suppress while focused** leaves out the workspace you are looking at. Ruca on Windows shows no notifications yet.
 
 Open **Activity** to filter or group terminal and chat threads across workspaces. Unread threads come first, and the latest of them on top. A thread that you read keeps its place until something happens in it or you open the list again. Each shows how long ago it finished, asked or began to work, and the full time when you point at it. What is unread in your chats stays so when you close Ruca. An answer that ended in the meantime is unread too, without a notification. The marks of terminals begin anew. After a start, the threads of a workspace are listed once you open it. A terminal preview is read-only. Clearing an activity item keeps the session running. A thread of a bot that you mark as read or unread, or clear, is marked for the bot as well. On macOS, turn on **Settings → Notifications → Unread count on Dock icon** to see on Ruca’s Dock icon how many of these threads are unread. It is off by default and works without notifications too.
 
@@ -914,6 +934,14 @@ If your `keybindings.json` already uses one of these keys for another command, t
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, this one uses the default for that value and says so. It saves nothing until you choose **Save without them**, and then keeps a copy of the file as [Desktop recovery](#desktop-recovery) describes.
+
+### Screen readers and less motion
+
+In a list that you search, such as the command palette, **Quick Open**, the menu of <kbd>+</kbd>, the browser's addresses, links to notes and the fonts, the keyboard stays in the field while the arrow keys move a mark through the rows. The same goes for the tab switcher, without a field. A screen reader says the marked row and its place, such as “2 of 12”, once the mark has stayed there for half a second, and says it again only when the mark moves. It also says how many matches there are where Ruca shows that.
+
+If a search or a list of issues or pull requests takes longer than half a second, that is said once, and then what came of it. When an agent ends its turn in a chat that you have in view, a screen reader says so. For the other chats there are the notifications.
+
+Ruca moves less if the system asks for that: with **Reduce motion** in the accessibility settings of macOS, **Animation effects** turned off on Windows, or **Reduce animation** in GNOME. Panels, folds, switches and lists then change at once, and what turns or pulses while something loads stands still. Animated pictures still play. Ruca looks at the setting when it starts and each time its window gets the keyboard.
 
 ### Agent history and handoff
 

@@ -211,7 +211,7 @@ impl Memory {
         }
         let Some(read) = self.read.take() else {
             if self.reading.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             return;
         };

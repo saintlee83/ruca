@@ -242,7 +242,7 @@ impl Installs {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Manage installs").size(16.0).strong());
             if self.job.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.weak(if self.copying {
                     "Copying…"
                 } else {

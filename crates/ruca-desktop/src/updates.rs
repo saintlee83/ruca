@@ -99,7 +99,7 @@ impl Updates {
                 ui.label(egui::RichText::new("Software updates").size(16.0).strong());
                 controls::dialog_body(ui, 110.0, |ui| {
                     if self.pending.is_some() {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     }
                     if let Some(m) = &self.message {
                         ui.label(m);
