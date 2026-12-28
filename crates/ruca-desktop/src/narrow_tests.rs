@@ -22,6 +22,12 @@ fn sized(h: &mut Window, size: Vec2) {
     h.run_steps(5);
 }
 
+/// Whether the window draws its next frame by itself, and now.
+fn at_once(h: &Window) -> bool {
+    let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    root.repaint_delay < Duration::from_millis(100)
+}
+
 fn is_control(node: &Node) -> bool {
     use Role::{Button, CheckBox, ComboBox, RadioButton, TextInput};
     let role = node.accesskit_node().role();
@@ -33,30 +39,43 @@ fn said(node: &Node) -> String {
     node.label().or(node.value()).unwrap_or_default()
 }
 
-/// Every control from the top of the page down to `last` is in the window, and beside the others
-/// or around them.
-pub(crate) fn tidy(h: &Window, last: &str) {
-    let screen = h.ctx.screen_rect().expand(0.5);
-    let foot = h.get_by_label(last).rect().bottom();
-    let bars = Rect::from_x_y_ranges(
-        crate::rail::WIDTH..=f32::INFINITY,
-        crate::theme::HEADER_HEIGHT..=foot,
-    );
-    let all: Vec<(String, Rect)> = (h.root().children_recursive())
+/// The controls from the top of the page down to `foot`, without the rail's.
+fn held<S>(h: &Harness<'_, S>, bars: Rect) -> Vec<(String, Rect)> {
+    (h.root().children_recursive())
         .filter(is_control)
         .map(|node| (said(&node), node.rect()))
         .filter(|(_, rect)| bars.contains(rect.center()))
-        .collect();
+        .collect()
+}
+
+/// Every control in `bars` is in the window, and beside the others or around them.
+pub(crate) fn apart<S>(h: &Harness<'_, S>, bars: Rect, what: &str) {
+    let screen = h.ctx.screen_rect().expand(0.5);
+    let all = held(h, bars);
     for (at, (name, rect)) in all.iter().enumerate() {
-        assert!(screen.contains_rect(*rect), "{last}: {name} at {rect:?}");
+        assert!(screen.contains_rect(*rect), "{what}: {name} at {rect:?}");
         for (other, there) in &all[at + 1..] {
             let both = rect.intersect(*there);
             assert!(
                 both.width() < 1.0 || both.height() < 1.0,
-                "{last}: {name} {rect:?} and {other} {there:?}"
+                "{what}: {name} {rect:?} and {other} {there:?}"
             );
         }
     }
+}
+
+/// The page from its top down to the foot of `last`.
+fn down_to(h: &Window, last: &str) -> Rect {
+    let foot = h.get_by_label(last).rect().bottom();
+    Rect::from_x_y_ranges(
+        crate::rail::WIDTH..=f32::INFINITY,
+        crate::theme::HEADER_HEIGHT..=foot,
+    )
+}
+
+/// [`apart`] for the bars of the page, down to `last`.
+pub(crate) fn tidy(h: &Window, last: &str) {
+    apart(h, down_to(h, last), last);
 }
 
 /// A menu's or a dialog's rows take pointer presses, not accessibility clicks.
@@ -215,6 +234,12 @@ fn what_the_editors_bar_folds_is_in_its_menu_for_the_pointer_and_the_keys() -> i
     press(&mut h, "More actions");
     press(&mut h, "Preview");
     assert!(h.state().previews.contains(Path::new("plan.md")));
+    // An entry says what its button says.
+    write_in(&mut h, "page.html");
+    press(&mut h, "More actions");
+    h.get_by_label("Preview HTML").hover();
+    h.run_steps(10);
+    h.get_by_label("Open the saved page in Ruca Browser");
     Ok(())
 }
 
@@ -265,6 +290,13 @@ fn the_chats_header_cuts_a_title_and_not_the_buttons_beside_it() -> io::Result<(
         sized(&mut h, size);
         tidy(&h, "Chat settings");
     }
+    // The choosers, cut by now, take all that the icons leave them.
+    let mut row = held(&h, down_to(&h, "Chat settings"));
+    row.sort_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()));
+    for pair in row.windows(2) {
+        let gap = pair[1].1.left() - pair[0].1.right();
+        assert!(gap < 16.0, "{gap} points between {pair:?}");
+    }
     // A sidebar that is asked for leaves even less, about 100 points.
     h.state_mut().show_side(crate::side_room::Side::Left);
     sized(&mut h, vec2(380.0, 240.0));
@@ -310,7 +342,8 @@ fn the_bar_of_tasks_goes_on_in_a_second_row() -> io::Result<()> {
         (View::Projects, GitHub, None),
         (View::PRs, GitLab, Some("Search merge requests or !123")),
         (View::PRs, Linear, None),
-        (View::PRs, Jira, None),
+        // The field of the second bar, up to what its hint says it takes.
+        (View::PRs, Jira, Some("Project key")),
     ] {
         h.state_mut().tasks = issues::Tasks::new(view, source);
         h.state_mut().page = Page::Tasks;
@@ -333,10 +366,24 @@ fn the_bar_of_tasks_goes_on_in_a_second_row() -> io::Result<()> {
                     .fonts(|fonts| fonts.layout_no_wrap(hint.into(), font, Default::default()));
                 let mut nodes = h.root().children_recursive();
                 let field = nodes.find(|node| node.accesskit_node().role() == Role::TextInput);
-                let field = field.unwrap().rect().width();
-                assert!(field >= text.size().x + 7.0, "{hint} in {size:?}: {field}");
+                let field = field.unwrap().rect();
+                assert!(
+                    field.width() >= text.size().x + 7.0,
+                    "{hint} in {size:?}: {field:?}"
+                );
+                let row = h.query_by_label("Saved filters").map(|node| node.rect());
+                let same = row.is_none_or(|row| row.y_range().contains(field.center().y));
+                assert!(same || size != WIDE, "{hint} in a row of its own");
             }
         }
+    }
+    // The field gives way before Refresh, which goes on in another row with it only.
+    h.state_mut().tasks = issues::Tasks::new(View::PRs, GitLab);
+    for width in (380..700).step_by(10) {
+        sized(&mut h, vec2(width as f32, 400.0));
+        let field = h.get_by_role(Role::TextInput).rect();
+        let refresh = h.get_by_label("Refresh").rect().center().y;
+        assert!(field.y_range().contains(refresh), "{width}: {field:?}");
     }
     Ok(())
 }
@@ -403,6 +450,16 @@ fn the_rail_folds_into_more_what_a_low_window_has_no_room_for() -> io::Result<()
     assert_eq!(h.state().page, Page::Tasks);
     // The menu says what is open in it.
     assert!(rail(&h, "More, Tasks").is_some());
+    // Nothing is open that it could show in the list.
+    h.state_mut().page = Page::Workbench;
+    h.state_mut().workspace = None;
+    sized(&mut h, vec2(WIDE.x, 240.0));
+    assert!(h.state().sidebar_open);
+    press(&mut h, "More");
+    h.get_by_label("Reveal current").hover();
+    h.run_steps(10);
+    h.get_by_label("Nothing is open");
+    h.key_press(Key::Escape);
     sized(&mut h, WIDE);
     assert!(rail(&h, "Tasks").is_some() && rail(&h, "Customize").is_some());
     Ok(())
@@ -482,7 +539,163 @@ fn the_question_about_unsaved_changes_keeps_its_buttons_under_a_long_error() -> 
     // The notice with the same words would lie over the buttons.
     assert!(h.query_by_label("Dismiss").is_none());
     h.key_press(Key::Escape);
-    h.run_steps(5);
+    // It comes back by itself, without another key or a move of the pointer.
+    h.step();
+    while at_once(&h) && h.query_by_label("Dismiss").is_none() {
+        h.step();
+    }
     h.get_by_label("Dismiss");
+    Ok(())
+}
+
+/// Leaves the file as it is on the disk.
+fn save_all(h: &mut Window) {
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents.iter_mut().for_each(|doc| doc.discard());
+}
+
+/// Makes the window so narrow that the unsaved file has no room for Reload, but a saved one has.
+fn just_too_narrow(h: &mut Window) {
+    for width in (400..1000).rev().step_by(10) {
+        sized(h, vec2(width as f32, 400.0));
+        if h.query_by_label("Reload").is_none() {
+            return;
+        }
+    }
+    panic!("the bar never folds");
+}
+
+#[test]
+fn the_bars_are_settled_at_once_at_every_width() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = repository(root.path())?;
+    write_in(&mut h, "plan.md");
+    let workspace = h.state().workspace.clone().unwrap();
+    for (tab, last) in [
+        (Tab::File("plan.md".into()), "Save"),
+        (Tab::Changes, "Refresh"),
+        (Tab::Chat, "Chat settings"),
+    ] {
+        let bench = h.state_mut().benches.get_mut(&workspace).unwrap();
+        bench.reveal(tab);
+        h.run_steps(4);
+        for width in (360..=1000).step_by(20) {
+            h.set_size(vec2(width as f32, 400.0));
+            h.run_steps(2);
+            let first = held(&h, down_to(&h, last));
+            assert!(first.len() > 2);
+            tidy(&h, last);
+            h.run_steps(2);
+            assert_eq!(first, held(&h, down_to(&h, last)), "{last} at {width}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_button_keeps_the_keyboard_while_others_come_and_go() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = repository(root.path())?;
+    write_in(&mut h, "plan.md");
+    just_too_narrow(&mut h);
+    let focused = |h: &Window| {
+        let mut nodes = h.root().children_recursive();
+        nodes.find(|node| node.is_focused()).map(|node| said(&node))
+    };
+    for name in ["Preview", "Table of Contents", "More actions"] {
+        h.get_by_label(name).focus();
+        h.run_steps(3);
+        assert_eq!(focused(&h).as_deref(), Some(name));
+        // As by a save with the keys.
+        save_all(&mut h);
+        h.run_steps(3);
+        h.get_by_label("Reload");
+        assert_eq!(focused(&h).as_deref(), Some(name));
+        write_in(&mut h, "plan.md");
+        assert!(h.query_by_label("Reload").is_none());
+    }
+    // The lists of the Changes tab, as a switch and as a menu.
+    let workspace = h.state().workspace.clone().unwrap();
+    let bench = h.state_mut().benches.get_mut(&workspace).unwrap();
+    bench.reveal(Tab::Changes);
+    sized(&mut h, WIDE);
+    h.get_by_label("Side by side").focus();
+    h.run_steps(3);
+    sized(&mut h, SMALL[1]);
+    h.get_by_role_and_label(Role::ComboBox, "View");
+    assert_eq!(focused(&h).as_deref(), Some("Side by side"));
+    Ok(())
+}
+
+#[test]
+fn nothing_leaves_an_open_menu_for_the_bar() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = repository(root.path())?;
+    write_in(&mut h, "plan.md");
+    just_too_narrow(&mut h);
+    press(&mut h, "More actions");
+    let wrap = h.get_by_label("Word Wrap").rect();
+    // Autosave ends while the pointer is on its way: there is room for Reload now.
+    save_all(&mut h);
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Word Wrap").rect().top(), wrap.top());
+    let reload = h.get_by_label("Reload").rect();
+    assert!(reload.top() > h.get_by_label("Save").rect().bottom());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Word Wrap").is_none());
+    let reload = h.get_by_label("Reload").rect();
+    assert!(reload.top() < h.get_by_label("Save").rect().bottom());
+    // The rail's menu, in a window that gets higher.
+    sized(&mut h, vec2(640.0, 240.0));
+    press(&mut h, "More");
+    h.get_by_label("Auto-hide rail");
+    sized(&mut h, vec2(640.0, 300.0));
+    h.get_by_label("Auto-hide rail");
+    Ok(())
+}
+
+#[test]
+fn the_editors_menu_is_whole_or_scrolls() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = repository(root.path())?;
+    fs::write(
+        root.path().join("project/front.md"),
+        "---\na: b\n---\n# One\n",
+    )?;
+    write_in(&mut h, "front.md");
+    h.state_mut().previews.insert("front.md".into());
+    let seen = |h: &Window, name: &str| {
+        let menu = h.ctx.memory(|m| {
+            let layers = m.areas().visible_layer_ids();
+            let mut menus = layers.iter().filter(|l| l.order == egui::Order::Foreground);
+            menus.next().map(|layer| m.area_rect(layer.id).unwrap())
+        });
+        let menu = menu.unwrap();
+        assert!(h.ctx.screen_rect().contains_rect(menu), "{menu:?}");
+        // The page may have a button of that name.
+        let mut found = h.query_all_by_label(name).map(|node| node.rect());
+        found.any(|rect| menu.contains_rect(rect))
+    };
+    // A high window has room for all of it.
+    sized(&mut h, vec2(360.0, 900.0));
+    press(&mut h, "More actions");
+    assert!(seen(&h, "Changes") && seen(&h, "Front Matter"));
+    h.key_press(Key::Escape);
+    sized(&mut h, vec2(380.0, 240.0));
+    for _ in 0..2 {
+        press(&mut h, "More actions");
+        assert!(seen(&h, "Changes") && !seen(&h, "Front Matter"));
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -900.0),
+            modifiers: Default::default(),
+        });
+        h.run_steps(20);
+        assert!(seen(&h, "Front Matter"));
+        // It opens at its top again.
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
     Ok(())
 }

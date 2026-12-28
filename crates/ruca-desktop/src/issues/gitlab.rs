@@ -408,7 +408,7 @@ impl Tasks {
             };
             // The field, and Refresh after it.
             controls::row_for(ui, 200.0 + 40.0);
-            let width = (ui.available_width() - 40.0).clamp(44.0, 230.0);
+            let width = (ui.available_size_before_wrap().x - 40.0).clamp(44.0, 230.0);
             let response = ui.add(
                 egui::TextEdit::singleline(&mut list.draft)
                     .id_salt(("gitlab-search", path, kind))

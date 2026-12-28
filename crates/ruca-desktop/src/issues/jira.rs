@@ -421,7 +421,7 @@ impl Tasks {
     ) -> (Option<Start>, Option<String>) {
         let mut created_url = None;
         if !self.pages.reading() {
-            controls::toolbar(ui, theme::palette(ui.ctx()).card, |ui| {
+            controls::toolbar_rows(ui, theme::palette(ui.ctx()).card, |ui| {
                 created_url = self.creation.button(ui, path, &self.applied);
                 self.saved_menu(ui, path);
                 let custom = self.draft.mode == Preset::Custom;
@@ -430,7 +430,9 @@ impl Tasks {
                 } else {
                     &mut self.draft.project
                 };
-                let width = (ui.available_width() - 82.0).max(56.0);
+                // The field, and Apply after it.
+                controls::row_for(ui, 200.0 + 82.0);
+                let width = (ui.available_size_before_wrap().x - 82.0).max(56.0);
                 let response = ui.add(
                     egui::TextEdit::singleline(input)
                         .id_salt(("jira-query", path, custom))

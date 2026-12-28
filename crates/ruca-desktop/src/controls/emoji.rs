@@ -134,9 +134,6 @@ impl Picker {
         self.grid.clear();
         ui.set_max_width(270.0);
         let moved = before != (self.inside, self.marked) || search.changed();
-        // The grid scrolls in a window too low for it, under the search.
-        let tall = (ui.ctx().screen_rect().height() - 80.0).max(60.0);
-        let grid = egui::ScrollArea::vertical().max_height(tall);
         let shown = |ui: &mut Ui| {
             for (at, emoji) in found.into_iter().enumerate() {
                 let marked = marks && at == self.marked;
@@ -166,7 +163,8 @@ impl Picker {
                 }
             }
         };
-        grid.show(ui, |ui| ui.horizontal_wrapped(shown));
+        // Under the search.
+        super::menu_entries(ui, 80.0, |ui| ui.horizontal_wrapped(shown));
         picked
     }
 }

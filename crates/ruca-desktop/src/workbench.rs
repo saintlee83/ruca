@@ -2750,7 +2750,7 @@ impl Desktop {
             // The name, its state, Save and the menu are always there. What does not fit beside
             // them goes into the menu.
             let kept = wide(&name_text).min(120.0) + state_width + button("Save") + icon;
-            let [switches, compares, contents, page, reloads] = controls::staying(
+            let mut stays = controls::staying(
                 ui.available_width() - kept,
                 [
                     markdown.then(|| button(switch_label)),
@@ -2761,6 +2761,15 @@ impl Desktop {
                     Some(button("Reload")),
                 ],
             );
+            // While the menu is open nothing leaves it: a save that ends would move its entries.
+            let kept_as = ui.id().with("folded");
+            let last = ui.data(|d| d.get_temp::<(egui::Id, [bool; 5])>(kept_as));
+            if let Some((menu, before)) = last
+                && egui::Popup::is_id_open(ui.ctx(), menu)
+            {
+                stays = std::array::from_fn(|at| stays[at] && before[at]);
+            }
+            let [switches, compares, contents, page, reloads] = stays;
             let hint = shortcuts::tip(
                 ui.ctx(),
                 &self.settings.shortcuts,
@@ -2777,6 +2786,7 @@ impl Desktop {
                 }
                 wanted.filter(|wanted| *wanted != changes)
             };
+            let html_hint = "Open the saved page in Ruca Browser";
             // Orca's view switcher menu: the view Markdown files open in.
             let default_view = |ui: &mut Ui, view: &mut String| {
                 ui.label(RichText::new("Default Markdown view").size(11.0).weak());
@@ -2785,27 +2795,27 @@ impl Desktop {
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty() || untitled, "Save").clicked();
-                if reloads && controls::ghost_button(ui, true, "Reload").clicked() && focused {
-                    self.next = Some(Navigation::Reload);
-                }
-                if compares {
-                    requested = compare(ui);
-                }
-                if page {
+                controls::part(ui, reloads, |ui| {
+                    if controls::ghost_button(ui, true, "Reload").clicked() && focused {
+                        self.next = Some(Navigation::Reload);
+                    }
+                });
+                controls::part(ui, compares, |ui| requested = compare(ui));
+                controls::part(ui, page, |ui| {
                     show_html = controls::small_icon_button(ui, Icon::Globe, "Preview HTML")
-                        .on_hover_text("Open the saved page in Ruca Browser")
+                        .on_hover_text(html_hint)
                         .clicked();
-                }
-                if switches {
+                });
+                controls::part(ui, switches, |ui| {
                     let switch = controls::ghost_button(ui, true, switch_label);
                     toggle |= switch.clicked();
                     switch.context_menu(|ui| default_view(ui, &mut self.settings.markdown_view));
-                }
-                if contents
-                    && controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked()
-                {
-                    view.md_toc = !view.md_toc;
-                }
+                });
+                controls::part(ui, contents, |ui| {
+                    if controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked() {
+                        view.md_toc = !view.md_toc;
+                    }
+                });
                 // Orca's More actions.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
                 // Retain the source or preview Find field while its menu owns focus.
@@ -2823,9 +2833,12 @@ impl Desktop {
                         ui.data_mut(|d| d.insert_temp(front_owner, owner));
                     }
                 }
-                egui::Popup::menu(&more)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
+                let menu = egui::Popup::default_response_id(&more);
+                ui.data_mut(|d| d.insert_temp(kept_as, (menu, stays)));
+                let menu = egui::Popup::menu(&more)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                menu.show(|ui| {
+                    controls::menu_entries(ui, 24.0, |ui| {
                         // What the bar has no room for.
                         if !reloads {
                             let press = |ui: &mut Ui, folded: bool, label: &str| {
@@ -2845,7 +2858,13 @@ impl Desktop {
                             if press(ui, markdown && !changes && !contents, "Table of Contents") {
                                 view.md_toc = !view.md_toc;
                             }
-                            show_html |= press(ui, html && !page, "Preview HTML");
+                            if html && !page {
+                                let entry = ui.button("Preview HTML").on_hover_text(html_hint);
+                                if entry.clicked() {
+                                    show_html = true;
+                                    ui.close();
+                                }
+                            }
                             if press(ui, true, "Reload") && focused {
                                 self.next = Some(Navigation::Reload);
                             }
@@ -2919,6 +2938,7 @@ impl Desktop {
                             }
                         }
                     });
+                });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     // Orca's path: a click renames the file there, its menu copies it.
                     if focused && let Some(typed) = &mut self.header_rename {

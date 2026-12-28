@@ -176,6 +176,24 @@ fn a_low_window_scrolls_the_grid_after_the_mark_and_keeps_the_search() {
 }
 
 #[test]
+fn the_grid_is_as_high_as_before_once_the_search_is_empty_again() {
+    let mut h = open(false);
+    let high = |h: &Window| {
+        let field = h.get_by_label("Search emoji").rect();
+        let layer = h.ctx.layer_id_at(field.center()).unwrap();
+        h.ctx.memory(|m| m.area_rect(layer.id)).unwrap().height()
+    };
+    let whole = high(&h);
+    write(&mut h, "cat");
+    assert!(high(&h) < whole / 2.0, "{} of {whole}", high(&h));
+    for _ in 0..3 {
+        press(&mut h, Key::Backspace);
+    }
+    assert!(searched(&h).is_empty());
+    assert_eq!(high(&h), whole);
+}
+
+#[test]
 fn typing_goes_on_searching_wherever_the_mark_is() {
     let mut h = open(false);
     press(&mut h, Key::Tab);

@@ -13,7 +13,9 @@ mod emoji;
 mod room;
 pub(crate) mod spoken;
 pub use emoji::emoji_picker;
-pub use room::{button_width, limit, row_for, staying, toolbar_rows, within};
+pub use room::{
+    button_width, chooser_width, limit, menu_entries, part, row_for, staying, toolbar_rows, within,
+};
 pub(crate) use spoken::{say_loading, say_row};
 
 /// An IME may report its closing key before or in the same frame as

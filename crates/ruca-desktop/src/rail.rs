@@ -22,6 +22,8 @@ const INSET: f32 = 6.0;
 const GAP: f32 = 10.0;
 const ABOVE: f32 = 8.0;
 const BELOW: f32 = 6.0;
+/// Why there is nothing to reveal.
+const NOTHING: &str = "Nothing is open";
 /// Orca's hover intent on the window's edge before the rail comes out, so sweeping past the
 /// edge does nothing, and the grace after the pointer leaves, so overshooting the rail by a
 /// few points does not slam it shut.
@@ -365,9 +367,11 @@ impl Desktop {
                 self.show_list(ui.ctx(), true);
             }
             for ((_, icon, label, page), stays) in pages.into_iter().zip(stays) {
-                if stays && rail_button(ui, icon, label, self.page == page).clicked() {
-                    self.visit_from_rail(ui.ctx(), page);
-                }
+                controls::part(ui, stays, |ui| {
+                    if rail_button(ui, icon, label, self.page == page).clicked() {
+                        self.visit_from_rail(ui.ctx(), page);
+                    }
+                });
             }
             // Orca's More, once something is folded into it: Customize with that above.
             let lists = self.lists_workspaces();
@@ -383,9 +387,7 @@ impl Desktop {
             };
             let customize = rail_button(ui, Icon::Ellipsis, &label, current.is_some());
             let shown = egui::Popup::menu(&customize).show(|ui| {
-                let tall = (ui.ctx().screen_rect().height() - 24.0).max(1.0);
-                let scroll = egui::ScrollArea::vertical().max_height(tall);
-                scroll.show(ui, |ui| {
+                controls::menu_entries(ui, 24.0, |ui| {
                     for (_, icon, label, page) in folded {
                         if controls::menu_item(ui, icon, label).clicked() {
                             self.visit_from_rail(ui.ctx(), page);
@@ -398,6 +400,7 @@ impl Desktop {
                         ui.add_enabled_ui(self.workspace.is_some(), |ui| {
                             let reveal = controls::menu_item(ui, Icon::Crosshair, "Reveal current");
                             self.scroll_to_current |= reveal.clicked();
+                            reveal.on_disabled_hover_text(NOTHING);
                         });
                     }
                     if more {
@@ -450,7 +453,7 @@ impl Desktop {
                     rail_button(ui, Icon::Crosshair, "Reveal current", false)
                 })
                 .inner
-                .on_disabled_hover_text("Nothing is open");
+                .on_disabled_hover_text(NOTHING);
             if reveal.clicked() {
                 self.scroll_to_current = true;
             }

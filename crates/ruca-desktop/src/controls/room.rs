@@ -16,11 +16,43 @@ pub fn staying<const N: usize>(room: f32, parts: [Option<f32>; N]) -> [bool; N] 
     })
 }
 
+/// Draws a part of a bar if it stays. Folded it takes its ID all the same: what comes after it
+/// would get another one, and lose the keyboard or its open menu.
+pub fn part(ui: &mut Ui, stays: bool, draw: impl FnOnce(&mut Ui)) {
+    if stays {
+        ui.scope(draw);
+    } else {
+        ui.skip_ahead_auto_ids(1);
+    }
+}
+
+/// The entries of a menu. They scroll in a window too low for them and for `rest`, which is what
+/// else the menu has, and start at the first one each time it opens.
+pub fn menu_entries<R>(ui: &mut Ui, rest: f32, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let tall = (ui.ctx().screen_rect().height() - rest).max(60.0);
+    let mut area = egui::ScrollArea::vertical()
+        .max_height(tall)
+        // Else it keeps to the height of the frame before, when it had fewer.
+        .min_scrolled_height(tall);
+    let (id, pass) = (ui.id().with("entries"), ui.ctx().cumulative_pass_nr());
+    let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(id), pass));
+    if last + 1 < pass {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, draw).inner
+}
+
 /// How wide a button with this label is.
 pub fn button_width(ui: &Ui, label: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let text = truncated(ui, label, font, Color32::PLACEHOLDER, f32::INFINITY);
     text.size().x + 2.0 * ui.spacing().button_padding.x
+}
+
+/// How wide a chooser is that shows this, where its row leaves it that much.
+pub fn chooser_width(ui: &Ui, shown: &str) -> f32 {
+    // Rounded down by a hair, the room would cut the last letter.
+    button_width(ui, shown) + ui.spacing().icon_spacing + ui.spacing().icon_width + 1.0
 }
 
 /// Goes on in the next row of a layout that wraps when `wide` does not fit in this one. A frame
@@ -88,6 +120,8 @@ pub(super) fn choice<T: Copy + PartialEq>(
     let shown = shown.map_or("", |(_, label)| *label);
     let mut picked = current;
     row_for(ui, room.min(ui.spacing().combo_width));
+    // The frame of the switch takes two.
+    ui.skip_ahead_auto_ids(1);
     within(ui, room, |ui| {
         let menu = egui::ComboBox::from_id_salt(("choice", options.first().map(|o| o.1)))
             .selected_text(shown)

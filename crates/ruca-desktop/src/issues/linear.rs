@@ -295,12 +295,13 @@ impl Tasks {
                 .teams
                 .iter()
                 .find(|t| Some(&t.id) == self.team.as_ref())
-                .map_or("All teams", |t| t.name.as_str());
-            controls::row_for(ui, 110.0);
-            let chooser = egui::ComboBox::from_id_salt("linear-team")
-                .width(110.0)
-                .selected_text(current)
-                .show_ui(ui, |ui| {
+                .map_or("All teams", |t| t.name.as_str())
+                .to_owned();
+            let wide = controls::chooser_width(ui, &current).clamp(110.0, 240.0);
+            controls::row_for(ui, wide);
+            let chooser = controls::within(ui, wide, |ui| {
+                let chooser = egui::ComboBox::from_id_salt("linear-team").width(110.0);
+                chooser.selected_text(current).show_ui(ui, |ui| {
                     changed |= ui
                         .selectable_value(&mut self.team, None, "All teams")
                         .changed();
@@ -319,7 +320,8 @@ impl Tasks {
                     } else if self.next_team.is_some() && ui.button("More teams").clicked() {
                         self.load_teams(ui, path);
                     }
-                });
+                })
+            });
             controls::name(&chooser.response, "Team");
             if changed {
                 self.projects.restart();
@@ -457,6 +459,34 @@ mod tests {
         assert!(card(&data)?.finished);
         assert!(cursor(&json!({"pageInfo":{"hasNextPage":true}})).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_team_with_a_long_name_stays_in_the_bar() {
+        let team = |name: &str| Team {
+            id: name.into(),
+            name: name.into(),
+        };
+        let long = "Customer experience and internal tools for the whole company";
+        let tasks = Tasks {
+            initialized: true,
+            teams: vec![team(long)],
+            team: Some(long.into()),
+            ..Default::default()
+        };
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, tasks: &mut Tasks| {
+                let ink = crate::theme::palette(ui.ctx()).card;
+                controls::toolbar_rows(ui, ink, |ui| tasks.toolbar(ui, Path::new("unused")));
+            },
+            tasks,
+        );
+        crate::configure_style(&h.ctx);
+        for width in (320..1000).step_by(20) {
+            h.set_size(egui::vec2(width as f32, 400.0));
+            h.run_steps(3);
+            crate::narrow_tests::apart(&h, egui::Rect::EVERYTHING, &width.to_string());
+        }
     }
 
     #[test]
