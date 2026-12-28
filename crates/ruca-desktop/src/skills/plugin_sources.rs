@@ -4,14 +4,23 @@ use std::path::{Path, PathBuf};
 
 pub(super) const MAX_METADATA: u64 = 4 << 20;
 
+/// The text of a file, unless it is too large for settings.
+fn text(path: &Path) -> Option<String> {
+    let about = path.metadata().ok()?;
+    let small = about.is_file() && about.len() <= MAX_METADATA;
+    std::fs::read_to_string(path).ok().filter(|_| small)
+}
+
 pub(super) fn json(path: &Path) -> Value {
-    let small = path
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= MAX_METADATA);
-    small
-        .then(|| std::fs::read(path).ok())
-        .flatten()
-        .and_then(|data| serde_json::from_slice(&data).ok())
+    text(path)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The same for a file that its agent lets have comments and a comma too many.
+pub(super) fn commented(path: &Path) -> Value {
+    text(path)
+        .and_then(|text| serde_json::from_str(&ruca_workspace::jsonc(&text)?).ok())
         .unwrap_or_default()
 }
 

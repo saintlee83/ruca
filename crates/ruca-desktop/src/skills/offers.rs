@@ -3,8 +3,9 @@
 //!
 //! All of it is foreign text. Files are only read, a bounded number of them, and none through a
 //! link that leads out of the home folder or the repository.
+use super::named::Named;
 use super::places::{Own, Project, reach};
-use super::{codex_plugins, field, plugin_sources, start_of};
+use super::{codex_plugins, field, named, plugin_sources, start_of};
 use crate::{chat::hidden, search::fold};
 use ruca_sessions::chat::Provider;
 use ruca_workspace::skill_copy::Place;
@@ -123,6 +124,20 @@ impl Root {
         Self {
             folder: place.path(),
             inside,
+        }
+    }
+
+    /// The same for a folder that settings name.
+    fn named(named: Named, own: &Own, agent: Provider, project: &Project) -> Self {
+        let inside = match named.by_project {
+            true => project.top().cloned().or(named.level),
+            false => own.home.clone(),
+        };
+        let own = own.of(agent).filter(|_| !named.by_project);
+        let itself = (!named.by_project).then(|| named.folder.clone());
+        Self {
+            inside: inside.into_iter().chain(own).chain(itself).collect(),
+            folder: named.folder,
         }
     }
 }
@@ -512,8 +527,13 @@ fn copilot(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
     let personal = places.iter().position(|place| place.folder == "skills");
     let personal = personal.unwrap_or(places.len());
     let mut roots = roots(own, Provider::Copilot, project);
+    let named = named::folders(own, Provider::Copilot, project).into_iter();
+    let (of_project, of_user): (Vec<_>, Vec<_>) = named.partition(|named| named.by_project);
+    let root = |named| Root::named(named, own, Provider::Copilot, project);
     // A bot's come after the project's and before the user's own.
-    roots.splice(personal..personal, bot);
+    let before = of_project.into_iter().map(root).chain(bot);
+    roots.splice(personal..personal, before);
+    roots.extend(of_user.into_iter().map(root));
     let mut found = nested(Provider::Copilot, roots);
     for this in &mut found {
         // As it is typed.
@@ -527,7 +547,7 @@ fn copilot(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
             && this.name.len() <= 64
     });
     let settings = own.of(Provider::Copilot);
-    let settings = settings.map(|own| plugin_sources::json(&own.join("settings.json")));
+    let settings = settings.map(|own| plugin_sources::commented(&own.join("settings.json")));
     switch_off(&mut found, &settings.unwrap_or_default()["disabledSkills"]);
     found
 }
@@ -546,14 +566,21 @@ fn switch_off(found: &mut [Found], off: &Value) {
 
 fn open_code(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
     let mut roots = roots(own, Provider::OpenCode, project);
+    let named = named::folders(own, Provider::OpenCode, project).into_iter();
+    roots.extend(named.map(|named| Root::named(named, own, Provider::OpenCode, project)));
     roots.extend(bot);
     let mut found = nested(Provider::OpenCode, roots);
     in_words(&mut found);
     found
 }
 
-fn gemini(own: &Own, project: &Project) -> Vec<Found> {
+fn gemini(own: &Own, project: &Project, workspace: &Path) -> Vec<Found> {
     let mut found = nested(Provider::Gemini, roots(own, Provider::Gemini, project));
+    for (_, folder) in named::extensions(own, Some(workspace)) {
+        if let Ok(file) = folder.join("SKILL.md").canonicalize() {
+            found.extend(described(Provider::Gemini, file, None));
+        }
+    }
     for this in &mut found {
         // As Gemini does, so that they can name a file.
         let no_file = [':', '\\', '/', '<', '>', '*', '?', '"', '|'];
@@ -565,7 +592,7 @@ fn gemini(own: &Own, project: &Project) -> Vec<Found> {
     let mut on = true;
     // What the project says of all skills wins, and of single ones both count.
     for folder in [user, project].into_iter().flatten() {
-        let settings = &plugin_sources::json(&folder.join("settings.json"))["skills"];
+        let settings = &plugin_sources::commented(&folder.join("settings.json"))["skills"];
         on = settings["enabled"].as_bool().unwrap_or(on);
         switch_off(&mut found, &settings["disabled"]);
     }
@@ -652,7 +679,7 @@ pub(crate) fn offers(
         Provider::Copilot => copilot(own, &project, bot),
         Provider::OpenCode => open_code(own, &project, bot),
         // It takes none for one run, so not those of a bot.
-        Provider::Gemini => gemini(own, &project),
+        Provider::Gemini => gemini(own, &project, workspace),
         Provider::Unsupported => vec![],
     };
     // One file can be reached in two ways.

@@ -6,7 +6,7 @@ use serde::{
 use std::fmt;
 
 /// Keep strings and line boundaries intact while removing JSONC comments and trailing commas.
-pub(super) fn jsonc(text: &str) -> Option<String> {
+pub fn jsonc(text: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut bytes = text.as_bytes().to_vec();
     let mut i = 0;
