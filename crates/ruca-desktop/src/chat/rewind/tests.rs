@@ -292,6 +292,8 @@ fn the_question_says_what_gemini_will_not_know_any_more() -> io::Result<()> {
     let mut h = f.window();
     ask(&mut h, "Second question");
     h.get_by_label("Gemini can't go back in its own session, so your next message starts a new one and brings along the text of this chat before this message, the newest 100 KB at most. Gemini won't know what its tools returned, any pictures, or what was said outside this chat, such as in a terminal.");
+    crate::controls::dialog_tests::gets_low_again(&mut h);
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     click(&mut h, "Rewind");
     wait(&mut h, |h| !h.state().rewind.waiting());
     assert_eq!(f.said()?, ["First question"]);
