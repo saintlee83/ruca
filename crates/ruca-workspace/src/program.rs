@@ -45,24 +45,15 @@ fn own() -> io::Result<&'static Path> {
     Ok(OWN.get_or_init(|| own))
 }
 
-/// Whether `file` belongs neither to the system nor to an owner of one of `known`.
+/// The program at `path`, unless another user put it there: in a folder for everybody, as `/tmp`,
+/// anyone can take the name once the program is gone. `started` is the file that runs, also a
+/// deleted one, whose owner is as good as this user.
 #[cfg(target_os = "linux")]
-fn foreign(file: &Path, known: [&str; 2]) -> io::Result<bool> {
+fn ours(path: PathBuf, started: Option<fs::Metadata>) -> io::Result<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    // Of a link itself: whoever made it chose where it leads.
-    let owner = fs::symlink_metadata(file)?.uid();
-    let owns = |path| fs::metadata(path).is_ok_and(|meta| meta.uid() == owner);
-    Ok(owner != 0 && !known.into_iter().any(owns))
-}
-
-/// The program to start for work in the background: the file this process was started from, or what
-/// an upgrade put in its place.
-pub fn path() -> io::Result<PathBuf> {
-    let path = there(own()?)?;
-    // In a folder for everybody, as `/tmp`, another user can take the name once the program is gone.
-    // The two are this user, and the file that runs, also a deleted one.
-    #[cfg(target_os = "linux")]
-    if foreign(&path, ["/proc/self", "/proc/self/exe"])? {
+    let this = fs::metadata("/proc/self")?;
+    let known = [Some(this.uid()), started.map(|meta| meta.uid()), Some(0)];
+    if !belongs(&path, &known)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -72,6 +63,24 @@ pub fn path() -> io::Result<PathBuf> {
             ),
         ));
     }
+    Ok(path)
+}
+
+/// Whether `file` belongs to one of `known`. A link has to as well: whoever made it chose where it
+/// leads.
+#[cfg(target_os = "linux")]
+fn belongs(file: &Path, known: &[Option<u32>]) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let owners = [fs::symlink_metadata(file)?.uid(), fs::metadata(file)?.uid()];
+    Ok(owners.iter().all(|owner| known.contains(&Some(*owner))))
+}
+
+/// The program to start for work in the background: the file this process was started from, or what
+/// an upgrade put in its place.
+pub fn path() -> io::Result<PathBuf> {
+    let path = there(own()?)?;
+    #[cfg(target_os = "linux")]
+    let path = ours(path, fs::metadata("/proc/self/exe").ok())?;
     Ok(path)
 }
 
@@ -95,7 +104,18 @@ fn installed_at() -> io::Result<PathBuf> {
 /// The program that a restart starts.
 pub fn installed() -> io::Result<PathBuf> {
     let at = installed_at()?;
-    if at == own()? { path() } else { there(&at) }
+    if at == own()? {
+        return path();
+    }
+    let image = there(&at)?;
+    // What runs is a copy inside the image, whose owner says nothing about the image.
+    #[cfg(target_os = "linux")]
+    let image = {
+        let started = RUNS.get().filter(|started| started.path == image);
+        let started = started.and_then(|started| started.runs.file.metadata().ok());
+        ours(image, started)?
+    };
+    Ok(image)
 }
 
 /// A new program that did not change for this long is taken for complete.
@@ -358,15 +378,15 @@ mod tests {
         if fs::metadata(&path)?.uid() == 0 {
             return Ok(());
         }
-        // Seen from root, which owns `/proc`, it is the file of somebody else.
-        let root = ["/proc", "/proc"];
-        assert!(foreign(&path, root)?);
-        assert!(!foreign(&path, ["/proc", "/proc/self"])?);
-        assert!(!foreign(&path, [path.to_str().unwrap(), "/proc"])?);
-        assert!(!foreign(Path::new("/proc/version"), ["/none", "/none"])?);
+        let mine = Some(fs::metadata(&path)?.uid());
+        assert!(!belongs(&path, &[Some(0)])?);
+        assert!(belongs(&path, &[Some(0), mine])?);
+        // Both the link and what it leads to count.
         let link = temp.path().join("link");
         symlink("/proc/version", &link)?;
-        assert!(foreign(&link, root)?);
+        assert!(!belongs(&link, &[Some(0)])? && !belongs(&link, &[mine])?);
+        assert!(belongs(&link, &[Some(0), mine])?);
+        assert_eq!(ours(path.clone(), None)?, path);
         Ok(())
     }
 
