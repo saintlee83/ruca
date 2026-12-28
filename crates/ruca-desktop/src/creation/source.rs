@@ -314,7 +314,10 @@ impl Source {
                 remote,
                 &online,
             )?;
-            let fork = Fork::of(&project.path, &header).map_err(|error| error.to_string());
+            let fork = match Fork::of(&project.path, &header, &online) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                fork => fork.map_err(|error| error.to_string()),
+            };
             if let Some(fork) = fork.transpose() {
                 let _ = self.fork.set(fork);
             }

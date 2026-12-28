@@ -218,7 +218,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
             "{there} has not been fetched. Choose Fetch, or Push for a new branch."
         ))
     })?;
-    pull_fork::check(path, &remote, &target)?;
+    pull_fork::check(path, &remote, &target, Some(online))?;
     let destination = format!("refs/heads/{target}");
     let args = ["ls-remote", "--symref", "--", whom, "HEAD", &destination];
     online.await_shell()?;
@@ -329,7 +329,7 @@ impl Plan {
         let _mutation = activity::begin(path)?;
         activity::no_am(path, "pushing")?;
         self.check_address(path)?;
-        pull_fork::check(path, &self.remote, &self.target)?;
+        pull_fork::check(path, &self.remote, &self.target, Some(online))?;
         let ours = commit(path, &format!("refs/heads/{}", self.branch))?;
         // Then it replaces no commit that was not counted.
         if history(path, &["merge-base", "--is-ancestor", &self.head, &ours]).is_err() {

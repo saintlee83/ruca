@@ -146,13 +146,25 @@ impl Online {
 
     /// Waits for the login shell, which the Git that is to follow needs.
     pub(super) fn await_shell(&self) -> io::Result<()> {
-        self.show(Some(Work {
-            server: true,
-            said: "".into(),
-        }));
-        let read = crate::git::await_shell(|| self.stopped());
+        self.shown(|| crate::git::await_shell(|| self.stopped()))
+    }
+
+    /// What `read` gives, which asks a server without Git and changes nothing. An error of the kind
+    /// `Interrupted` once this is stopped.
+    pub(crate) fn ask<T: Send + 'static>(
+        &self,
+        read: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        self.shown(|| super::remote::reading(self, read))
+    }
+
+    /// Shows that a server is waited for during `wait`.
+    fn shown<T>(&self, wait: impl FnOnce() -> T) -> T {
+        let said = "".into();
+        self.show(Some(Work { server: true, said }));
+        let done = wait();
         self.show(None);
-        read
+        done
     }
 
     /// Runs a `cmd` that asks a server until it ends or is stopped with whatever it started.

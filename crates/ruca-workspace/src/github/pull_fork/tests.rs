@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     github::{pull_details::Revision, service_test::serve},
-    index::remote::{Bring, Online, Operation, force, push_destination, transfer},
+    index::remote::{Bring, Online, Operation, force, push_destination, transfer, transfer_online},
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -101,12 +101,16 @@ impl Project {
     }
 
     fn of(&self, item: Value) -> io::Result<Option<Fork>> {
+        self.of_until(item, &Online::default())
+    }
+
+    fn of_until(&self, item: Value, online: &Online) -> io::Result<Option<Fork>> {
         let header = Header {
             revision: Revision::from_item("team/app", 7, &item).unwrap(),
             item,
             access: None,
         };
-        Fork::of(&self.path, &header)
+        Fork::of(&self.path, &header, online)
     }
 
     fn connected() -> Self {
@@ -414,6 +418,52 @@ fn only_a_fork_that_the_user_may_change_becomes_the_place() {
         // A plus is no more than a letter of the name behind `refs/heads/`.
         assert_eq!(project.of(item).is_ok(), value == "+a", "{at} {value}");
     }
+}
+
+#[test]
+fn a_question_that_github_does_not_answer_ends_with_the_stop() {
+    use std::{thread, time::Instant};
+    let project = Project::connected();
+    project.commit("mine");
+    let there = project.there();
+    let mut closed = project.item();
+    closed["maintainer_can_modify"] = false.into();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    SERVER.set(format!("http://{}", silent.local_addr().unwrap()));
+    let stopped = |ask: &dyn Fn(&Online) -> io::Result<()>| {
+        let online = Online::default();
+        let (silent, stops) = (&silent, &online);
+        let error = thread::scope(|scope| {
+            let call = scope.spawn(move || {
+                let call = silent.accept().unwrap();
+                assert!(stops.work().is_some_and(|work| work.stops()));
+                stops.stop();
+                call
+            });
+            let began = Instant::now();
+            let error = ask(&online).unwrap_err();
+            assert!(began.elapsed().as_secs() < 20, "{error}");
+            drop(call.join().unwrap());
+            error
+        });
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+        assert!(online.work().is_none());
+        error.to_string()
+    };
+    stopped(&|online| project.of_until(closed.clone(), online).map(drop));
+    let push = |online: &Online| transfer_online(&project.path, PUSH, None, None, Some(online));
+    for push in [
+        &|online: &Online| push(online).map(drop) as io::Result<()>,
+        &|online: &Online| force::plan(&project.path, online).map(drop),
+    ] as [&dyn Fn(&Online) -> io::Result<()>; 2]
+    {
+        assert_eq!(
+            stopped(push),
+            "The push was stopped before it began. Nothing was pushed."
+        );
+    }
+    SERVER.take();
+    assert_eq!(project.there(), there);
 }
 
 #[test]

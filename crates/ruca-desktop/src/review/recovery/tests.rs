@@ -7,6 +7,7 @@ use ruca_workspace::{
         pull_details::{Header, Revision},
         pull_fork::Fork,
     },
+    index::remote::Online,
 };
 use std::{
     fs, io,
@@ -714,7 +715,7 @@ pub(crate) fn from_a_fork(path: &Path, head: &str) -> io::Result<Option<Fork>> {
         item,
         access: None,
     };
-    Fork::of(path, &header)
+    Fork::of(path, &header, &Online::default())
 }
 
 /// GitHub cannot be reached here, so the push itself ends with that.

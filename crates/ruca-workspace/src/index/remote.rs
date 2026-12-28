@@ -795,7 +795,7 @@ pub fn transfer_online(
             &args,
             "The fetch was stopped. Your files and local branches are as they were.",
         )
-        .map_err(|error| pull_fork::not_fetched(path, remote, error))?;
+        .map_err(|error| pull_fork::not_fetched(path, remote, error, online))?;
         return Ok(Target {
             remote: remote.into(),
             branch: None,
@@ -827,7 +827,7 @@ pub fn transfer_online(
             // By its whole name: a branch can start with a plus, and a tag can be called the same.
             let source = format!("refs/heads/{dest}");
             args.extend(["--", remote, &source]);
-            run(path, &args).map_err(|error| pull_fork::not_fetched(path, remote, error))?;
+            run(path, &args).map_err(|error| pull_fork::not_fetched(path, remote, error, None))?;
         }
         Operation::Update(how) => {
             let refmap = tracking_refspec(path, remote)?.map(|spec| format!("--refmap={spec}"));
@@ -840,11 +840,11 @@ pub fn transfer_online(
                 &args,
                 "The pull was stopped while it was fetching. Your files and local branches are as they were.",
             )
-            .map_err(|error| pull_fork::not_fetched(path, remote, error))?;
+            .map_err(|error| pull_fork::not_fetched(path, remote, error, online))?;
             update::bring_in(path, &current, (remote, dest), how, online)?;
         }
         Operation::Push { force_with_lease } => {
-            pull_fork::check(path, remote, dest)?;
+            pull_fork::check(path, remote, dest, online)?;
             let destination = format!("refs/heads/{dest}");
             let refspec = format!("HEAD:{destination}");
             let mut args = vec![

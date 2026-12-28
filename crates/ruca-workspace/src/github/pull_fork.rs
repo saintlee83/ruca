@@ -6,7 +6,7 @@ use crate::{
     git,
     index::{
         activity,
-        remote::{AGREED, Failure, config, lines, safe_name},
+        remote::{AGREED, Failure, Online, config, lines, safe_name},
     },
     invalid,
 };
@@ -53,6 +53,23 @@ fn server(_: &Path) -> io::Result<(String, Option<String>)> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(nowhere);
     Ok((server, Some("test".into())))
+}
+
+/// What `read` gives, which asks GitHub, until `online` is stopped.
+fn ask<T: Send + 'static>(
+    online: Option<&Online>,
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let Some(online) = online else { return read() };
+    #[cfg(test)]
+    let read = {
+        let server = SERVER.with_borrow(Clone::clone);
+        move || {
+            SERVER.set(server);
+            read()
+        }
+    };
+    online.ask(read)
 }
 
 /// The address as GitHub gives it.
@@ -138,8 +155,9 @@ fn not_allowed(pull: &str) -> String {
 
 impl Fork {
     /// Reads from GitHub's answer where the pull request comes from. None if that is no fork, and
-    /// an error that says why if the user cannot push there.
-    pub fn of(path: &Path, header: &Header) -> io::Result<Option<Self>> {
+    /// an error that says why if the user cannot push there. One of the kind `Interrupted` once
+    /// `online` is stopped.
+    pub fn of(path: &Path, header: &Header, online: &Online) -> io::Result<Option<Self>> {
         let (item, revision) = (&header.item, &header.revision);
         let base = item["base"]["repo"]["full_name"].as_str();
         let base = base.unwrap_or(&revision.repo);
@@ -155,7 +173,8 @@ impl Fork {
             return Err(invalid(why));
         }
         let (name, branch) = source.ok_or_else(|| invalid(gone(&pull)))?;
-        if !allowed(path, item, &name)? {
+        let (at, of, its) = (path.to_owned(), item.clone(), name.clone());
+        if !ask(Some(online), move || allowed(&at, &of, &its))? {
             return Err(invalid(not_allowed(&pull)));
         }
         Ok(Some(Self {
@@ -335,9 +354,23 @@ pub(crate) fn agreed(path: &Path, branch: &str, remote: &str, target: &str) {
     }
 }
 
-/// What is no longer as it was when `remote` was made for `pull`, asked of GitHub. `target` is
-/// the branch to push to, and None for a fetch.
+/// What is no longer as it was when `remote` was made for `pull`, asked of GitHub until `online` is
+/// stopped. `target` is the branch to push to, and None for a fetch.
 fn changed(
+    path: &Path,
+    remote: &str,
+    pull: &str,
+    target: Option<&str>,
+    online: Option<&Online>,
+) -> io::Result<Option<String>> {
+    let (path, remote, pull) = (path.to_owned(), remote.to_owned(), pull.to_owned());
+    let target = target.map(str::to_owned);
+    ask(online, move || {
+        changes(&path, &remote, &pull, target.as_deref())
+    })
+}
+
+fn changes(
     path: &Path,
     remote: &str,
     pull: &str,
@@ -390,12 +423,21 @@ fn changed(
 
 /// Refuses a push to `target` on `remote`, if that was made for a pull request, unless GitHub says
 /// that this is still where it comes from and that the user may change it.
-pub(crate) fn check(path: &Path, remote: &str, target: &str) -> io::Result<()> {
+pub(crate) fn check(
+    path: &Path,
+    remote: &str,
+    target: &str,
+    online: Option<&Online>,
+) -> io::Result<()> {
     let Some(pull) = pull_of(path, remote)? else {
         return Ok(());
     };
-    match changed(path, remote, &pull, Some(target)) {
+    match changed(path, remote, &pull, Some(target), online) {
         Ok(None) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(io::Error::new(
+            error.kind(),
+            "The push was stopped before it began. Nothing was pushed.",
+        )),
         Ok(Some(why)) => Err(invalid(format!("{why} {KEPT}"))),
         Err(error) => Err(io::Error::new(
             error.kind(),
@@ -407,12 +449,17 @@ pub(crate) fn check(path: &Path, remote: &str, target: &str) -> io::Result<()> {
 }
 
 /// `error` of a fetch from `remote` with what GitHub says of the pull request it was made for.
-pub(crate) fn not_fetched(path: &Path, remote: &str, error: io::Error) -> io::Error {
+pub(crate) fn not_fetched(
+    path: &Path,
+    remote: &str,
+    error: io::Error,
+    online: Option<&Online>,
+) -> io::Error {
     let missing = crate::index::remote::why(&error).is_some_and(Failure::missing);
     let pull = missing.then(|| pull_of(path, remote).ok().flatten());
     match pull
         .flatten()
-        .map(|pull| changed(path, remote, &pull, None))
+        .map(|pull| changed(path, remote, &pull, None, online))
     {
         Some(Ok(Some(why))) => invalid(format!(
             "{why} Nothing was fetched, and your files and branches are as they were."
