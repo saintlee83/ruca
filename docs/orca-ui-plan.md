@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **477 of 528 planned desktop UI tasks were complete (90.3%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **486 of 537 planned desktop UI tasks were complete (90.5%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -57,13 +57,13 @@ The default view of the app; backend already exists for every item — 15 tasks 
 - ✓ [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar`
 - ✓ [S] Show loading and empty workspace rows, reset filters and cancel an in-progress creation — `sidebar/sections.rs`, `creation/progress.rs`. While Git writes the files, cancelling removes the new folder and branch, unless the workspace is open in Ruca. Once a hook may run, it keeps the checkout and skips the launch.
 - ✓ [S] Show the Drop folder to add project overlay and Orca's drop messages — `sidebar.rs sidebar_body`
-- ✓ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — The list cursor supports the arrow keys, Home, End, Enter, and Cmd+Backspace. It stays on its workspace when the list changes. Deleting needs a workspace of that project to be open.
+- ✓ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace, sidebar/list_keys.rs` — The list cursor supports the arrow keys, Home, End, Enter, and Cmd+Backspace. It stays on its workspace when the list changes. The list scrolls with the marked card. A key acts only on a card in sight; for one that was scrolled away it first brings it back. Deleting needs a workspace of that project to be open.
 - ✓ [S] Show hover chevron, Project actions and Create workspace buttons on project headers — `sidebar.rs project_list`
 - ✓ [S] Word and flatten the project actions menu as Orca's — `sidebar.rs context_menu`
 - ✓ [S] Word the Remove Project dialog and count its workspaces and terminals — `sidebar.rs Prompt::RemoveProject`
 - ✓ [M] Drag project headers to reorder them or move them into groups, with a Project order option — `sidebar.rs`
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
-- ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
+- ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings` — By key or right-click the mark opens a menu with Git's words, Retry scan and Copy details.
 - ✓ [M] Start and list the other projects while the disk of one does not answer — `reach.rs, sidebar/listings.rs`, `ruca-workspace/src/reach.rs` — The window waits at most about a second for the last workspace, then opens without it. A silent project says so, with Retry, and keeps its rows, tabs and settings. Another workspace opens once its disk answers, and the open one can be used until then.
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — Ruca has no Discord or X destination for the menu.
 - ✓ [S] Step to the next and previous workspace from the other pages and with the sidebar closed — `sidebar.rs step_workspace`, `sidebar/sections.rs listed_order` — Settings keeps the keys to itself.
@@ -78,7 +78,7 @@ Cards are the main list content; all items reuse existing metadata, lineage and 
 - ✓ [M] Turn the card hover into Orca's sectioned hover card — `sidebar.rs card.on_hover_ui`
 - ✓ [M] Show linked issues, PR checks, notes and live ports on cards — `sidebar.rs`, `github/badges.rs`. Check rollups require GitHub access. A missing result leaves the status unknown.
 - ✓ [M] Attach and remove linked reviews and issues of an existing workspace in Edit Details — `sidebar/details.rs`, `creation/lookup.rs`, `ruca-workspace references/details.rs` — GitHub items are found by number or URL. GitHub Enterprise URLs cannot be linked.
-- ✓ [S] Add Show/Hide child workspaces and child agent summaries — `sidebar/lineage.rs` — Parent cards show the direct child count and roll up unread and working agents across collapsed descendants.
+- ✓ [S] Add Show/Hide child workspaces and child agent summaries — `sidebar/lineage.rs` — Parent cards show the direct child count and roll up unread and working agents across collapsed descendants. A folded card also shows that an agent below it waits for you.
 - ✓ [M] Show deletion errors with Retry, local conflicts and GitHub branch conflicts on the card — `sidebar.rs`, `review.rs`. Local conflicts open Conflict Review. A remote conflict links to the PR.
 - ✓ [M] Word and complete the card context menu as Orca's — `sidebar.rs card.context_menu`
 - ✓ [M] Rename in place on the card title and match the details dialog (Display Name, Notes, Enter saves) — `sidebar/details.rs, workbench.rs`
@@ -125,11 +125,11 @@ Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 �
 Completes the workbench layout model before other surfaces open into it — 13 tasks (S 4 · M 8 · L 1)
 
 - ✓ [L] Split the workspace into tab groups with their own strips (chat panes too) — `tabs.rs, workbench.rs, split.rs` — Supports up to two groups, side by side or stacked.
-- ✓ [M] Drag tabs onto group edges to split, and drag a conversation from Agents onto a group to resume — `workbench.rs, workbench/agent_drop.rs`.
+- ✓ [M] Drag tabs onto group edges to split, and drag a conversation from Agents onto a group to resume — `workbench/tab_drop.rs, workbench/agent_drop.rs` — The outer fifth of the work area splits it, and a mark over the panes shows where a tab lands, also between two tabs of the other strip. With two groups the one under the pointer takes the tab, and a group of one tab can change sides; Orca would make a third group.
 - ✓ [M] Show the empty-split chooser (search, New Agent, Terminal, Browser, Markdown, Files) — `workbench.rs session_page` — The chooser is the first screen in a workspace with no tabs.
 - ✓ [M] Make the pane header chromeless when untitled with drag handle and Close Pane — `split.rs pane`
 - ✓ [M] Dim inactive panes and add pane opacity, divider and padding settings — `split.rs, terminal.rs, settings.rs`
-- ✓ [M] Drag a pane onto another pane or out into its own tab — `split.rs`
+- ✓ [M] Drag a pane onto another pane or out into its own tab — `split.rs, workbench/tab_drop.rs` — It lands beside, above or below the pane, on the side nearest to the pointer, or at the marked place of either group's strip.
 - ✓ [S] Start a split in the focused pane's OSC 7 directory — `terminal_session.rs Titles, workbench.rs`
 - ✓ [S] Target terminal menu commands at the clicked pane, including Reset Terminal, Copy Terminal ID and Copy Pane ID — `split.rs, terminal_session.rs`.
 - ✓ [S] Show case and regex controls in terminal Find, count individual matches and step with Enter and Shift+Enter — `split.rs, terminal/search.rs`.
@@ -692,6 +692,15 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ◐ [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — `terminal/session_title.rs, agent_report.rs` — On macOS and Linux with Agent status hooks, Claude Code names the conversation it has open. Its tab follows that through `/clear` and `/resume`, for any command, for one started by hand in a shell and for a terminal kept from an earlier run; after `/branch` from the next prompt on. Without the hooks it works for a conversation continued in the CLI, a launch command that names a session ID and a new Claude conversation, which Ruca starts with an ID of its own (`--session-id`). Codex names no thread in its terminal: a new conversation is named after the first prompt, and one started by hand or kept from an earlier run has the title Codex sets, which holds the thread's name.
 - [M] Automatic updates show a 'Downloading Orca {version}…' toast, then 'Installing Orca {version}…' with 'Orca will restart automatically.' — There is no background download, no install and restart, and no toasts.
 - [S] A copied webhook key leaves the clipboard after a minute unless something else replaced it — There is no secret copy and no timed clear.
+- ✓ [M] Tell a screen reader the state of cards, headers and folds — `sidebar/states.rs, sidebar/list_keys.rs, fold_words.rs` — A card is read as its name, whether an agent waits for you, unread, what else goes on, pinned, pull request and failure; a folded header tells whether something under it waits, is unread or works; every fold says whether it is expanded. Each state has a shape of its own. Not yet tried with a real screen reader.
+- ✓ [M] Say the marked row of every searched list, its match count and long waits to a screen reader — `controls/spoken.rs` — The keyboard stays in the field. Said once, when the mark has rested.
+- ✓ [S] Say the end of an agent's turn in the chat in view — `chat/ended.rs` — Also in rooms and for terminal agents shown as chats. An error is said without the credentials that it can repeat.
+- ✓ [S] Use the emoji picker by key — `controls/emoji.rs`
+- ✓ [M] Follow the system's reduced motion — `motion.rs` — Asked at the start and when the window gets the keyboard. Animated pictures still play.
+- ✓ [L] Show a workspace's whole tab strip at once after a start — `workbench/strip_filling.rs, terminal/opening.rs, explorer/expected.rs` — A worker reads terminals and files, those in view first. What is typed in a terminal that is still being read goes to it.
+- ✓ [L] Read terminal output beside the frames and take it in within a time limit per frame — `terminal_session/reader.rs, terminal_session.rs, terminal/following.rs` — A flood in a hidden tab does not hold up the window. Output beyond the 4 MiB that a session keeps is lost to scrollback, as before.
+- ✓ [M] Draw nothing while terminals are quiet or the window cannot be seen — `terminal/following.rs, status_bar/resources.rs, vendor/egui-winit, automations.rs` — Output, bells, questions and due automations still wake it. Windows and Wayland tell only that a window is minimized; on Windows a frame every three seconds stays.
+- ✓ [S] Keep the tab of a file that cannot be opened — `explorer/expected.rs, workbench/editor_view.rs` — It is crossed out, says why, and opens the file once it is back.
 
 ### 37. Upstream Orca changes (November 29 to December 5, 2026)
 

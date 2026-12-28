@@ -223,7 +223,7 @@ impl Editor {
                 *self = Self::default();
             }
             if self.pending.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         });
         if let Some(error) = &self.error {

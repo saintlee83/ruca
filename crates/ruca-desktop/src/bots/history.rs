@@ -205,7 +205,7 @@ impl History {
                     ui.colored_label(p.destructive, error.to_string());
                 }
                 None => {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
             });
         ui.horizontal(|ui| {

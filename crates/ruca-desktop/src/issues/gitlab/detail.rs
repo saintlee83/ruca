@@ -68,7 +68,7 @@ impl<T: Send + 'static> Read<T> {
         }
         if self.pending.is_some() {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(crate::motion::Spinner::new().size(14.0));
                 ui.weak(loading);
             });
         }

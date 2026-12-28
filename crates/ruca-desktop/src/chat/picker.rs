@@ -311,8 +311,7 @@ impl Picker {
         let moved = std::mem::replace(&mut self.shown, at) != at;
         // The keyboard stays in the message box, so a screen reader is told of the marked row.
         if let Some(row) = rows.get(at) {
-            let row = format!("{}, {} of {count}", row.text(), at + 1);
-            controls::say(ui, ui.id().with("composer-picked"), &row);
+            controls::say_row(ui, ui.id().with("composer-picked"), row.text(), at, count);
         }
         egui::ScrollArea::vertical()
             .id_salt("composer-picker")

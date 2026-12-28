@@ -24,6 +24,8 @@ pub(crate) mod drop_tests;
 mod folder;
 mod force_delete;
 mod lineage;
+mod list_keys;
+pub(crate) use list_keys::ListKeys;
 mod listings;
 pub(crate) use listings::Readings;
 pub(crate) mod marks;
@@ -33,6 +35,7 @@ pub(crate) mod project_badges;
 mod recent_tabs;
 pub(crate) mod saves;
 pub(crate) mod sleeping;
+mod states;
 use lineage::nest;
 use project_badges::monogram;
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
@@ -57,6 +60,7 @@ use eframe::egui::{
 };
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
+use ruca_workspace::github::pull_details::lifecycle::Standing;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::repo_hooks::Hooks;
 use ruca_workspace::workspace_meta::Metadata;
@@ -574,9 +578,11 @@ struct Card<'a> {
     live: bool,
     /// A program is at work in one of those sessions.
     working: bool,
+    /// An agent asks for the user.
+    waiting: bool,
     current: bool,
-    /// The open pull request of the branch, as `#12` or `Draft #12`.
-    pull: Option<String>,
+    /// The number of its pull request, and how that stands if it is known.
+    pull: Option<(u64, Option<Standing>)>,
     /// Open terminal agents and native conversations in this workspace.
     agents: Vec<AgentLine>,
     /// How many parents up the card's lineage goes, so it sits indented under its parent.
@@ -937,7 +943,9 @@ impl Listing {
     /// [`scan_failure`]'s card.
     fn trouble(&self) -> Option<(&'static str, &'static str, String)> {
         if let Some(failed) = &self.failed {
-            return Some(("failed", "Couldn't scan worktrees", failed.clone()));
+            // Git can name an address with its password there, and this is shown and copied.
+            let failed = ruca_workspace::redact::shown(failed);
+            return Some(("failed", "Couldn't scan worktrees", failed));
         }
         let lines: Vec<_> = self
             .left_out
@@ -985,7 +993,8 @@ fn silent_row(ui: &mut Ui, project: &Project, text: &str) -> bool {
 
 /// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
 /// again, and a hover shows its card, whose Details hold Git's words and their copy button.
-/// Whether a scan was asked for.
+/// Pressed by key or by a screen reader, it opens a menu with the same. Whether a scan was
+/// asked for.
 fn scan_failure(
     ui: &mut Ui,
     at: Rect,
@@ -998,6 +1007,18 @@ fn scan_failure(
     let id = egui::Id::new(("scan-failed", &project.path));
     let mark = ui.interact(at, id, Sense::click());
     mark.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+    let words = format!("{title}. {failed}");
+    let ctx = ui.ctx().clone();
+    ctx.accesskit_node_builder(id, |node| node.set_description(&*words));
+    let copy_details = || {
+        let host = if cfg!(target_os = "macos") {
+            format!("Path: {}\nClient platform: macOS", project.path.display())
+        } else {
+            "Execution host: local".to_owned()
+        };
+        let diagnostics = format!("Repository: {}\n{host}\nFailure: {failed}", project.name);
+        crate::toast::copy(&ctx, diagnostics, "details");
+    };
     // Faded while a scan runs.
     let ink = if scanning {
         p.destructive.gamma_multiply(0.6)
@@ -1006,7 +1027,34 @@ fn scan_failure(
     };
     let icon = Rect::from_center_size(at.center(), vec2(14.0, 14.0));
     icons::paint(ui.painter(), icon, Icon::AlertTriangle, ink);
-    let mut retry = mark.clicked();
+    let by_key = mark.clicked() && !mark.clicked_by(egui::PointerButton::Primary);
+    let mut retry = mark.clicked() && !by_key;
+    let menu = egui::Popup::menu(&mark)
+        .open_memory((by_key || mark.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(260.0);
+            controls::say(ui, id.with("said"), &words);
+            ui.strong(*title);
+            scan_words(ui, id.with("words"), failed);
+            ui.separator();
+            let again = ui
+                .add_enabled_ui(!scanning, |ui| {
+                    controls::menu_item(ui, Icon::Refresh, "Retry scan")
+                })
+                .inner;
+            let copy = controls::menu_item(ui, Icon::Copy, "Copy details");
+            if copy.clicked() {
+                copy_details();
+            }
+            if again.clicked() || copy.clicked() {
+                ui.close();
+            }
+            again.clicked()
+        });
+    if let Some(menu) = menu {
+        return menu.inner && !scanning;
+    }
     // Each hover starts from the short card.
     let open_id = id.with("details");
     if !mark.hovered() && !mark.is_tooltip_open() {
@@ -1062,19 +1110,39 @@ fn scan_failure(
                 |ui: &mut Ui| controls::small_icon_button(ui, Icon::Copy, "Copy details"),
             );
             if copy.clicked() {
-                let host = if cfg!(target_os = "macos") {
-                    format!("Path: {}\nClient platform: macOS", project.path.display())
-                } else {
-                    "Execution host: local".to_owned()
-                };
-                let diagnostics =
-                    format!("Repository: {}\n{host}\nFailure: {failed}", project.name);
-                crate::toast::copy(ui.ctx(), diagnostics, "details");
+                copy_details();
             }
         }
         ui.data_mut(|d| d.insert_temp(open_id, open));
     });
     retry && !scanning
+}
+
+/// Git's words in the menu of a failed scan. When they are long, Tab stops at them, and the
+/// arrows scroll them.
+fn scan_words(ui: &mut Ui, id: egui::Id, words: &str) {
+    const TALL: f32 = 160.0;
+    let p = theme::palette(ui.ctx());
+    let (font, width) = (theme::mono(11.0), ui.available_width() - 12.0);
+    let text = ui.fonts(|f| f.layout(words.to_owned(), font, p.muted_foreground, width));
+    let last = text.size().y - TALL;
+    let mut area = egui::ScrollArea::vertical().id_salt(id).max_height(TALL);
+    let kept = id.with("offset");
+    if last > 0.0 {
+        let room = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), TALL));
+        let place = ui.interact(room, id, Sense::click());
+        controls::name(&place, "Details");
+        crate::focus::takes_keys(&place);
+        let from = ui.data(|d| d.get_temp(kept)).unwrap_or(0.0);
+        let steps = (14.0, TALL, last);
+        if place.has_focus()
+            && let Some(to) = crate::chat::outputs::keys(ui, id, steps, from)
+        {
+            area = area.vertical_scroll_offset(to);
+        }
+    }
+    let shown = area.show(ui, |ui| ui.label(text));
+    ui.data_mut(|d| d.insert_temp(kept, shown.state.offset.y));
 }
 
 /// What a workspace goes by: the name it was given, its branch, or its directory.
@@ -1131,6 +1199,7 @@ impl<'a> Card<'a> {
             unread: meta.is_some_and(|m| m.unread),
             live: false,
             working: false,
+            waiting: false,
             current: false,
             pull: None,
             agents: vec![],
@@ -1220,7 +1289,8 @@ fn worktree_card(
             .hline(x..=rect.left() - 2.0, whole.center().y, p.hairline());
     }
     response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::SelectableLabel, true, card.current, card.title)
+        let words = states::words(card, content.checks);
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, card.current, words)
     });
     if !ui.is_rect_visible(rect) {
         return (response, None);
@@ -1441,44 +1511,27 @@ fn worktree_card(
         toggle.paint(ui, p);
     }
 
-    let dot = pos2(rect.left() + 14.0, y);
+    // What is unread has a place of its own, as it goes with any of the others.
     if card.unread {
-        painter.circle_filled(dot, 3.5, p.unread);
-    } else if card.working {
-        painter.circle_filled(dot, 3.5, p.status_warning);
-    } else if card.asleep {
-        icons::paint(
-            &painter,
-            Rect::from_center_size(dot, vec2(13., 13.)),
-            Icon::Coffee,
-            p.muted_foreground,
-        );
-    } else if card.live {
-        painter.circle_filled(dot, 3.5, p.status_success);
-    } else {
-        painter.circle_stroke(dot, 3.0, (1.2, p.wash(0.35)));
+        painter.circle_filled(pos2(rect.left() + 5.5, y), 3.0, p.unread);
     }
-    if let Some(pull) = &card.pull
+    let state = states::State::of(card);
+    states::paint(&painter, pos2(rect.left() + 16.0, y), state, p);
+    if let Some((number, standing)) = card.pull
         && right - left > 85.
     {
-        // Orca's pull request chip: the icon and the number, green while open, gray as a draft.
-        let draft = pull.starts_with("Draft");
-        let ink = if draft {
-            p.muted_foreground
-        } else {
-            p.status_success
-        };
-        let number = pull.trim_start_matches("Draft ");
+        // Orca's pull request chip: the icon of how it stands, and the number.
+        let (icon, ink) = states::pull_look(standing, p);
         let text = controls::truncated(
             ui,
-            number,
+            &format!("#{number}"),
             theme::mono(11.0),
             ink,
             (right - left - 54.).min(70.),
         );
         if let Some(checks) = content.checks {
             let center = pos2(right - 4., y);
-            painter.circle_filled(center, 3.5, checks.color(p));
+            states::paint_checks(&painter, center, checks, p);
             let hit = ui.interact(
                 Rect::from_center_size(center, vec2(12., 16.)),
                 response.id.with("checks"),
@@ -1493,8 +1546,8 @@ fn worktree_card(
         right -= 14.0;
         icons::paint(
             &painter,
-            Rect::from_center_size(pos2(right + 5.0, y), vec2(11.0, 11.0)),
-            Icon::GitPullRequest,
+            Rect::from_center_size(pos2(right + 5.0, y), vec2(12.0, 12.0)),
+            icon,
             ink,
         );
         right -= 8.0;
@@ -1664,10 +1717,14 @@ fn worktree_card(
             });
         }
     }
-    if let Some(pr) = focused {
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_description(format!("PR #{} {}", pr.number, pr.title))
-        });
+    let aside = [
+        focused.map(|pr| format!("PR #{} {}", pr.number, pr.title)),
+        card.notice.map(|why| format!("Delete failed: {why}")),
+    ];
+    let aside: Vec<_> = aside.into_iter().flatten().collect();
+    if !aside.is_empty() {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(aside.join("\n")));
     }
     if let Some(notice) = card.notice {
         let used = controls::text(
@@ -1742,8 +1799,10 @@ fn worktree_card(
         let middle = rows_top + AGENT_LINE * (index as f32 + 0.5);
         let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
         if line.status == "Working" {
-            // A turning arc, as Orca's spinner.
-            let turn = ui.input(|i| i.time) as f32 * 4.0;
+            // A turning arc, as Orca's spinner. An agent works for minutes: do not draw the whole
+            // window at the display's rate.
+            let after = std::time::Duration::from_millis(50);
+            let turn = crate::motion::clock(ui.ctx(), after) as f32 * 4.0;
             let points: Vec<_> = (0..=12)
                 .map(|step| {
                     let angle = turn + step as f32 / 12.0 * 4.5;
@@ -1751,9 +1810,6 @@ fn worktree_card(
                 })
                 .collect();
             painter.add(egui::Shape::line(points, (1.4, p.status_warning)));
-            // An agent works for minutes: do not draw the whole window at the display's rate.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
         } else if line.status == "Needs attention" {
             icons::paint(&painter, status, Icon::Bell, p.status_warning);
         } else if line.status == "Idle" {
@@ -1786,8 +1842,7 @@ fn worktree_card(
             )
             .on_hover_text(format!("Prompt cache expires in {clock}"));
             room -= shown.width() + 6.0;
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
+            crate::status_bar::animate(ui.ctx(), std::time::Duration::from_secs(1));
         }
         controls::text(
             ui,
@@ -1875,7 +1930,7 @@ impl Desktop {
                 ui.label(RichText::new("Import repositories from folder").size(16.0).strong());
                 let Some(found) = &import.found else {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label(format!("Scanning... {}", import.root.display()));
                     });
                     if ui.button("Stop scan").clicked() {
@@ -2453,7 +2508,7 @@ impl Desktop {
         if self.provision.is_some() {
             controls::strip(ui, 28.0, 8.0, |ui| {
                 ui.add_space(8.0);
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 ui.add(
                     Label::new(RichText::new("Setting up repository…").size(12.0).weak())
                         .selectable(false),
@@ -2594,69 +2649,12 @@ impl Desktop {
         let mut forget = None;
         let mut meta_change = None;
         let mut request = None;
-        // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
-        // one and Command+Backspace deletes it. A click or another field ends it.
-        // The keys belong to a dialog over the list, such as the one that deletes a card.
-        if self.list_cursor.is_some() && ui.memory(|m| m.top_modal_layer().is_none()) {
-            let count = self.card_order.len();
-            let ctx = ui.ctx().clone();
-            let elsewhere =
-                ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.pointer.any_pressed());
-            let on = self.list_position().filter(|_| !elsewhere);
-            // A row that left the list takes the cursor with it: the keys never act on the
-            // workspace that took its place.
-            if on.is_none() {
-                self.list_cursor = None;
-            }
-            if let Some(mut at) = on {
-                let none = egui::Modifiers::NONE;
-                let [up, down, home, end, enter, escape] = ctx.input_mut(|i| {
-                    [
-                        Key::ArrowUp,
-                        Key::ArrowDown,
-                        Key::Home,
-                        Key::End,
-                        Key::Enter,
-                        Key::Escape,
-                    ]
-                    .map(|key| i.consume_key(none, key))
-                });
-                // With Shift they are Delete workspace's usual keys, which can be changed.
-                let delete = ctx.input_mut(|i| {
-                    !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, Key::Backspace)
-                        || i.consume_key(none, Key::Delete)
-                });
-                if up {
-                    at = (at + count - 1) % count;
-                }
-                if down {
-                    at = (at + 1) % count;
-                }
-                if home {
-                    at = 0;
-                }
-                if end {
-                    at = count - 1;
-                }
-                let (project, path) = self.card_order[at].clone();
-                self.list_cursor = Some((project.clone(), path.clone()));
-                if delete {
-                    self.delete_listed(&ctx);
-                }
-                if enter {
-                    self.list_cursor = None;
-                    self.next = Some(if self.project.as_ref() == Some(&project) {
-                        Navigation::Workspace(path)
-                    } else {
-                        Navigation::Open(project, path)
-                    });
-                }
-                if escape {
-                    self.list_cursor = None;
-                }
-            }
-        }
+        self.take_list_keys(ui.ctx());
         self.hold_order(ui);
+        let keys_before = std::mem::take(&mut self.list_keys);
+        let mut keys = ListKeys::default();
+        // Only a screen reader asks what a header hides.
+        let spoken = controls::all_needed(ui.ctx());
         let marks = project_marks(&self.projects);
         let multiple = project_badges::multiple(&self.projects, &self.settings.hidden_projects);
         // Out of `self` while the cards borrow it; put back after them.
@@ -2684,6 +2682,15 @@ impl Desktop {
                     let expanded = !self.collapsed.contains(&key);
                     let id = ui.id().with(("project-group", &group.id));
                     let (rect, response) = controls::keyed_row(ui, id, 28.0, fill, &group.name);
+                    if spoken {
+                        let hidden = (!expanded).then(|| self.grouped(group, &excluded));
+                        let hidden = hidden.into_iter().flatten();
+                        controls::name(&response, &self.header_words(&group.name, hidden, None));
+                        controls::folds(&response, expanded);
+                        let count = plural(group.projects.len(), "project", "projects");
+                        ui.ctx()
+                            .accesskit_node_builder(id, |node| node.set_description(count));
+                    }
                     group_rects.push((group.id.clone(), rect));
                     let middle = rect.center().y;
                     // A group inside another sits under it, indented.
@@ -2801,6 +2808,14 @@ impl Desktop {
                         theme::mix(p.foreground, 0.85, p.worktree_sidebar)
                     },
                 );
+                if spoken {
+                    let scan = failed.as_ref().map(|(end, ..)| format!("scan {end}"));
+                    let hidden = cards.iter().filter(|_| !expanded);
+                    let hidden = hidden.map(|((_, w), _)| (project, *w));
+                    let words = self.header_words(&project.name, hidden, scan.as_deref());
+                    controls::name(&response, &words);
+                    controls::folds(&response, expanded);
+                }
                 // The fold arrow sits at the trailing edge, turned while the project is folded.
                 icons::paint(
                     ui.painter(),
@@ -2886,15 +2901,14 @@ impl Desktop {
                 {
                     controls::strip(ui, 26.0, 0.0, |ui| {
                         ui.add_space(26.0);
-                        ui.add(egui::Spinner::new().size(11.0));
+                        ui.add(crate::motion::Spinner::new().size(11.0));
                         ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
                     });
                 }
             } else if lane != Lane::All {
                 let key = lane.fold_key(self);
                 let expanded = !self.collapsed.contains(&key);
-                let (rect, response) =
-                    self.status_header(ui, p, fill, &lane, cards.len(), expanded);
+                let (rect, response) = self.status_header(ui, p, fill, &lane, &cards, expanded);
                 drag.header(&lane, rect);
                 if response.clicked() {
                     toggle = Some(key);
@@ -2940,6 +2954,7 @@ impl Desktop {
                 if first {
                     order.push((project.clone(), w.path.clone()));
                 }
+                let marked = first && self.list_cursor.as_ref() == order.last();
                 if card.children.count > 0 {
                     with_children.insert(w.path.clone());
                 }
@@ -2959,12 +2974,10 @@ impl Desktop {
                 let pull = chosen_pull.and_then(|(_, pull)| pull);
                 card.pull = chosen_pull
                     .filter(|_| preferences.pulls)
-                    .map(
-                        |(number, pull)| match pull.is_some_and(|pull| pull.is_draft) {
-                            true => format!("Draft #{number}"),
-                            false => format!("#{number}"),
-                        },
-                    );
+                    .map(|(number, pull)| {
+                        let standing = reviews.and_then(|r| sections::standing(r, number, pull));
+                        (number, standing)
+                    });
                 card.live |= card
                     .agents
                     .iter()
@@ -3009,7 +3022,12 @@ impl Desktop {
                     conflicts,
                     conflicting_pull,
                 };
+                let said = marked.then(|| states::words(&card, checks));
                 let (card, hit) = worktree_card(ui, p, &card, &project.path, &w.path, content);
+                if first {
+                    let place = &order[order.len() - 1];
+                    keys.card(ui, &keys_before, place, card.rect, said);
+                }
                 let control_clicked = hit.is_some();
                 let gesture = picked::Gesture::of(ui);
                 // Command or Ctrl and Shift only select.
@@ -3142,7 +3160,7 @@ impl Desktop {
                     ui.ctx()
                         .accesskit_node_builder(card.id, |node| node.set_description("Selected"));
                 }
-                if first && self.list_cursor.as_ref() == order.last() {
+                if marked {
                     ui.painter()
                         .rect_stroke(card.rect, 8, (1.5, p.ring), egui::StrokeKind::Inside);
                 }
@@ -3786,6 +3804,7 @@ impl Desktop {
             }
         }
         self.card_order = order;
+        self.list_keys = keys;
         self.card_parents = with_children;
     }
 
@@ -4278,7 +4297,7 @@ impl Desktop {
                             ui.close();
                         }
                         if self.trashing.is_some() {
-                            ui.spinner();
+                            crate::motion::spinner(ui);
                         }
                     },
                 );
@@ -4532,6 +4551,7 @@ impl Desktop {
         self.search.forget(path);
         self.tree_history.forget(path);
         self.forget_workspace(path);
+        let _ = self.fill_now(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {
@@ -4665,6 +4685,7 @@ mod tests {
             unread: false,
             live: false,
             working: false,
+            waiting: false,
             current: false,
             pull: None,
             agents: vec![],
@@ -4821,6 +4842,7 @@ mod tests {
             unread: false,
             live: false,
             working: false,
+            waiting: false,
             current: false,
             pull: None,
             agents: vec![],

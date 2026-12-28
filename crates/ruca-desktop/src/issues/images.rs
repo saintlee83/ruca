@@ -79,7 +79,7 @@ impl Images {
         let filter = Some(("Images", TYPES));
         let chosen = picker::file(ui.ctx(), salt, button.inner.clicked(), filter);
         if self.sending() {
-            ui.spinner();
+            crate::motion::spinner(ui);
             ui.weak("Uploading image…");
         }
         if !idle {

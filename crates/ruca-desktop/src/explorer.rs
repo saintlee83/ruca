@@ -1,4 +1,5 @@
 pub(crate) mod copy;
+mod expected;
 mod listing;
 pub(crate) mod sparse;
 
@@ -97,6 +98,7 @@ pub struct Explorer {
     reading: Option<(Job<Listed>, Instant)>,
     /// Ruca changed something since the worker began, which its answer may not have yet.
     outdated: bool,
+    expected: expected::Expected,
     pub documents: Vec<Document>,
     pub active: usize,
 }
@@ -305,6 +307,7 @@ impl Explorer {
             due: [PathBuf::new()].into(),
             reading: None,
             outdated: false,
+            expected: Default::default(),
             documents: vec![],
             active: 0,
         })
@@ -349,6 +352,7 @@ impl Explorer {
     /// Lets a read that goes on end, and has it done again. On Windows a folder can be neither
     /// moved nor deleted while something in it is read.
     pub fn end_read(&mut self) {
+        self.end_expected();
         let reading = self.reading.as_ref();
         if let Some(answer) = reading.and_then(|(job, _)| job.settle(Duration::from_secs(2))) {
             self.outdated = true;
@@ -617,6 +621,7 @@ impl Explorer {
         for doc in &mut self.documents {
             Self::follow(&self.root, doc);
         }
+        self.expect_again();
         let open = self.folders.keys().chain(self.opening.keys());
         self.due.extend(open.chain(&self.scope.next).cloned());
         self.due.insert(PathBuf::new());
@@ -651,7 +656,8 @@ impl Explorer {
     /// case, or with Hangul composed that the disk keeps in parts, and one file must not open
     /// twice.
     pub(crate) fn spelled(&self, path: &Path) -> PathBuf {
-        let mut open = self.documents.iter().map(|doc| &doc.path);
+        let open = self.documents.iter().map(|doc| &doc.path);
+        let mut open = open.chain(self.expected_paths());
         // It can be open by the name that it had until something wrote it anew.
         let open = open.find(|open| spelling::one_file(&self.path, open, path));
         open.cloned()
@@ -706,14 +712,16 @@ impl Explorer {
         // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.
         let names = |path: &Path| path.iter().map(copy::reserved_name).collect::<PathBuf>();
-        let owned = |doc: &Document| {
-            doc.path.starts_with(&to)
-                || !doc.path.starts_with(from)
-                    && names(&doc.path).starts_with(names(&to))
-                    && self.root.symlink_metadata(&doc.path).is_err()
+        let owned = |path: &PathBuf| {
+            path.starts_with(&to)
+                || !path.starts_with(from)
+                    && names(path).starts_with(names(&to))
+                    && self.root.symlink_metadata(path).is_err()
         };
-        if self.root.symlink_metadata(&to).is_ok() && !self.respelled(from, &to)?
-            || self.documents.iter().any(owned)
+        let open = self.documents.iter().map(|doc| &doc.path);
+        if self.root.symlink_metadata(&to).is_ok() && !self.respelled(from, &to)? || { open }
+            .chain(self.expected_paths())
+            .any(owned)
         {
             return Err(io::Error::other("That name is taken in this folder."));
         }
@@ -726,6 +734,7 @@ impl Explorer {
                 doc.path = path;
             }
         }
+        self.expected_moved(from, &to);
         // A moved folder closes in the tree and is read again when it opens; the folders it
         // left and arrived in are read again when they are open. Its row moves at once.
         let hidden = self.hide_dotfiles && listing::is_dotfile(to.file_name());
@@ -824,6 +833,7 @@ impl Explorer {
         for path in paths {
             let kept = |d: &Document| d.dirty() || !d.path.starts_with(path);
             self.documents.retain(kept);
+            self.expect_no_more(|file| file.starts_with(path));
             self.take_out(path);
         }
         self.active = self.active.min(self.documents.len().saturating_sub(1));
@@ -875,15 +885,20 @@ impl Explorer {
             self.active = i;
             return Ok(false);
         }
+        if self.expects(&path) {
+            let doc = Document::open_as(&self.root, path.clone(), read_only)?;
+            self.expect_no_more(|file| file == path);
+            self.documents.push(doc);
+            self.active = self.documents.len() - 1;
+            return Ok(false);
+        }
         let slot = replace.and_then(|old| {
             self.documents
                 .iter()
                 .position(|d| d.path == old && !d.dirty())
         });
-        if slot.is_none() && self.documents.len() >= MAX_DOCUMENTS {
-            return Err(io::Error::other(
-                "Close an editor tab before opening another file.",
-            ));
+        if slot.is_none() && self.full() {
+            return Err(io::Error::other(expected::FULL));
         }
         let doc = Document::open_as(&self.root, path, read_only)?;
         if let Some(index) = slot {
@@ -910,6 +925,9 @@ impl Explorer {
 
     /// Closes the document at `path` unless it has unsaved edits. Reports whether it closed.
     pub fn close_saved(&mut self, path: &Path) -> bool {
+        if self.expect_no_more(|file| file == path) {
+            return true;
+        }
         let Some(index) = self
             .documents
             .iter()

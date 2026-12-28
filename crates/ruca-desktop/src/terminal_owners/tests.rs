@@ -75,7 +75,8 @@ fn ids(app: &Desktop, path: &Path) -> Vec<Uuid> {
 #[test]
 fn a_split_started_in_another_workspace_is_not_attached_or_stopped_there() -> io::Result<()> {
     for other_first in [true, false] {
-        for duplicate in [false, true] {
+        // Both strips can be open before either was read.
+        for (duplicate, at_once) in [(false, false), (true, false), (false, true), (true, true)] {
             let temp = tempfile::tempdir()?;
             let root = ruca_workspace::canonical_path(temp.path())?;
             let home = root.join("desktop");
@@ -109,9 +110,11 @@ fn a_split_started_in_another_workspace_is_not_attached_or_stopped_there() -> io
                     },
                 );
             }
+            app.reader = at_once.then(Default::default);
             for path in if other_first { [&b, &a] } else { [&a, &b] } {
                 app.restore_sessions(path)?;
             }
+            app.fill_all_now();
             assert_eq!(ids(&app, &a), [parent.id, child.id]);
             assert_eq!(
                 ids(&app, &b),
@@ -241,6 +244,37 @@ fn a_missing_launch_directory_does_not_claim_a_detached_legacy_pane() -> io::Res
     fs::remove_dir(&b)?;
     app.restore_sessions(&a)?;
     assert_eq!(ids(&app, &a), [original.id]);
+    Ok(())
+}
+
+#[test]
+fn a_pane_saved_in_two_strips_goes_to_the_same_one_whichever_opens_first() -> io::Result<()> {
+    for turned in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = ruca_workspace::canonical_path(temp.path())?;
+        let [a, b, launch] = ["a", "b", "launch"].map(|name| root.join(name));
+        for path in [&a, &b, &launch] {
+            fs::create_dir(path)?;
+        }
+        let mut app = Desktop::new(Store::new(root.join("desktop")))?;
+        app.reader = Some(Default::default());
+        let pane = Running::start(&app, &launch)?;
+        for path in [&a, &b] {
+            app.saved.workspaces.insert(
+                path.to_str().unwrap().into(),
+                SavedTabs {
+                    tabs: vec![SavedTab::Terminal(Split::Leaf(pane.id))],
+                    ..Default::default()
+                },
+            );
+        }
+        // Neither was read before the other opens.
+        for path in if turned { [&b, &a] } else { [&a, &b] } {
+            app.restore_sessions(path)?;
+        }
+        app.fill_all_now();
+        assert_eq!((ids(&app, &a), ids(&app, &b)), (vec![], vec![pane.id]));
+    }
     Ok(())
 }
 

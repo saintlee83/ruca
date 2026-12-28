@@ -179,7 +179,7 @@ impl Comparison {
                             lines.show(ui, &disk.text, &self.draft);
                         }
                         Read::Loading(_) => {
-                            ui.spinner();
+                            crate::motion::spinner(ui);
                             ui.label("Reading file from disk...");
                         }
                         Read::Failed(message) => {
