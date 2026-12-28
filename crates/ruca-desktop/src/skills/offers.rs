@@ -129,14 +129,15 @@ impl Root {
 
     /// The same for a folder that settings name.
     fn named(named: Named, own: &Own, agent: Provider, project: &Project) -> Self {
-        let inside = match named.by_project {
-            true => project.top().cloned().or(named.level),
-            false => own.home.clone(),
+        let inside = match named.level {
+            Some(level) => vec![project.top().cloned().unwrap_or(level)],
+            None => {
+                let folders = [own.home.clone(), own.of(agent), Some(named.folder.clone())];
+                folders.into_iter().flatten().collect()
+            }
         };
-        let own = own.of(agent).filter(|_| !named.by_project);
-        let itself = (!named.by_project).then(|| named.folder.clone());
         Self {
-            inside: inside.into_iter().chain(own).chain(itself).collect(),
+            inside,
             folder: named.folder,
         }
     }

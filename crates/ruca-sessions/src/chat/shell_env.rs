@@ -186,6 +186,13 @@ fn select(variables: &Variables, names: &[String], shared: bool) -> Vec<(String,
         .collect()
 }
 
+/// The value of one variable, if the agents of chats get it from the shell. Waits for nothing.
+pub fn lent(name: &str) -> Option<OsString> {
+    let shell = shell();
+    let mut lent = select(&shell.variables, &shell.names, true).into_iter();
+    lent.find(|(lent, _)| lent == name).map(|(_, value)| value)
+}
+
 /// For an agent that this process starts without a worker.
 pub(super) fn lend(cmd: &mut Command, shared: bool) {
     let shell = shell();

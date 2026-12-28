@@ -3,9 +3,10 @@
 //! Copilot 1.0.129, OpenCode 1.19.6 and Gemini CLI 0.74.1, tried out.
 //! Folders that an agent's own settings add are in `named`.
 use super::codex_plugins::{MAX_DEPTH, main_checkout};
-use ruca_sessions::chat::Provider;
+use ruca_sessions::chat::{Provider, shell_env};
 use ruca_workspace::{canonical_path, simplified_path, skill_copy::Place};
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The agents that read skills, in the order they are named.
@@ -52,16 +53,22 @@ pub(crate) struct Own {
     pub(super) open_code_given: Option<String>,
 }
 
+/// The value that an agent of a chat finds in `name`: one lent from the login shell goes before
+/// that of this process.
+pub(super) fn variable(name: &str) -> Option<OsString> {
+    shell_env::lent(name).or_else(|| std::env::var_os(name))
+}
+
 impl Own {
     /// To be asked on the window's thread, where a test has its own home folder.
     pub fn found() -> Self {
-        let moved = |variable| {
+        let moved = |name| {
             (!cfg!(test))
-                .then(|| std::env::var_os(variable).map(PathBuf::from))
+                .then(|| variable(name).map(PathBuf::from))
                 .flatten()
                 .filter(|folder| !folder.as_os_str().is_empty())
         };
-        let text = |variable| moved(variable)?.into_os_string().into_string().ok();
+        let text = |name| moved(name)?.into_os_string().into_string().ok();
         Self {
             home: crate::terminal::home_folder(None, ""),
             claude: moved("CLAUDE_CONFIG_DIR"),

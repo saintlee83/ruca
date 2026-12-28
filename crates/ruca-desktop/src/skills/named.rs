@@ -1,7 +1,7 @@
 //! The folders of skills that the settings of Copilot and OpenCode name, and the skills that
 //! Gemini's extensions bring, by the rules of the versions named in `places`.
 use super::codex_plugins::MAX_SKILLS;
-use super::places::{Own, Project};
+use super::places::{Own, Project, variable};
 use super::plugin_sources::{commented, json, within};
 use regex::Regex;
 use ruca_sessions::chat::Provider;
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-/// A repository can name thousands, and each is walked through.
+/// A repository can name thousands, and each is walked through. The user's own are not counted.
 const MOST: usize = 32;
 
 /// A folder that settings name.
@@ -41,12 +41,18 @@ pub(super) fn folders(own: &Own, agent: Provider, project: &Project) -> Vec<Name
     let within = within.filter_map(|level| Some((level, canonical_path(level).ok()?)));
     let within: Vec<_> = within.collect();
     let mut found: Vec<Named> = vec![];
-    for (folder, by_project) in named.into_iter().take(MOST) {
+    let mut left = MOST;
+    for (folder, by_project) in named {
+        if by_project && left == 0 {
+            continue;
+        }
+        left -= usize::from(by_project);
         // A repository must not have Ruca read elsewhere on the disk, and not even look there: on
         // Windows that would sign in to a server the path names.
         let plain = without_dots(&folder);
         let mut both = within.iter().flat_map(|(level, real)| [*level, real]);
-        if by_project && !both.any(|level| plain.starts_with(level)) {
+        let below = both.any(|level| plain.starts_with(level));
+        if by_project && !below {
             continue;
         }
         let real = canonical_path(&folder).ok();
@@ -54,7 +60,8 @@ pub(super) fn folders(own: &Own, agent: Provider, project: &Project) -> Vec<Name
             real.as_ref().is_some_and(|real| real.starts_with(&level.1))
         };
         let level = within.iter().find(holds).map(|(level, _)| (*level).clone());
-        if by_project && level.is_none() {
+        // Also when the user names it: what is in the project is up to the project, links too.
+        if below && level.is_none() {
             continue;
         }
         let folder = real.unwrap_or(folder);
@@ -214,7 +221,10 @@ fn open_code_paths(settings: &Value) -> Option<Vec<String>> {
         None => texts(&skills["paths"])?,
     };
     let filled = |path: &str| {
-        let value = |found: &regex::Captures| std::env::var(&found[1]).unwrap_or_default();
+        let value = |found: &regex::Captures| {
+            let value = variable(&found[1]).and_then(|value| value.into_string().ok());
+            value.unwrap_or_default()
+        };
         VARIABLE.replace_all(path, value).into_owned()
     };
     Some(paths.into_iter().map(filled).collect())
@@ -276,7 +286,12 @@ pub(super) fn extensions(own: &Own, workspace: Option<&Path>) -> Vec<(String, Pa
             continue;
         };
         let manifest = json(&root.join("gemini-extension.json"));
-        let Some(name) = manifest["name"].as_str() else {
+        // Gemini loads none with another name.
+        let plain = |name: &&str| {
+            let mut letters = name.chars();
+            !name.is_empty() && letters.all(|c| c.is_ascii_alphanumeric() || c == '-')
+        };
+        let Some(name) = manifest["name"].as_str().filter(plain) else {
             continue;
         };
         let on = rules.get(name).is_none_or(|rules| rules.on(&folder));

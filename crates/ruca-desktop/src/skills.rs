@@ -515,6 +515,10 @@ impl Skills {
             .is_some_and(|(place, _)| place.as_deref() == workspace);
         // One asked for while another runs may miss what just changed, so it replaces that one.
         if now || (stale && !running) {
+            // The login shell is read after the start, and the user can choose more of its variables.
+            if !cfg!(test) {
+                self.own = Own::found();
+            }
             let (own, place) = (self.own.clone(), workspace.map(Path::to_owned));
             let scanned = place.clone();
             let job = Job::start(ctx, move || Ok(listing(&own, scanned.as_deref())));

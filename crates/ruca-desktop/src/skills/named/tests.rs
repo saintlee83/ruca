@@ -308,6 +308,43 @@ fn a_repository_that_names_a_thousand_folders_is_read_up_to_a_limit() -> io::Res
     }
     f.write("repo/opencode.json", json!({"skills": {"paths": paths}}))?;
     assert_eq!(f.named(&f.own(), Provider::OpenCode, "repo").len(), MOST);
+    // They do not keep out what the user names.
+    f.write(
+        "repo/.github/copilot/settings.json",
+        json!({"skillDirectories": paths}),
+    )?;
+    f.write(
+        "home/.copilot/config.json",
+        json!({"trustedFolders": [f.at("repo")]}),
+    )?;
+    fs::create_dir(f.at("home/mine"))?;
+    let mut own = f.own();
+    own.copilot_skills = Some("~/mine".into());
+    let named = f.named(&own, Provider::Copilot, "repo");
+    assert_eq!(named.len(), MOST + 1);
+    assert_eq!(named.last().unwrap(), "home/mine");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_that_are_a_pipe_or_endless_are_not_read() -> io::Result<()> {
+    let f = Folders::new()?;
+    f.skills(&["mine/a"])?;
+    f.write(
+        "home/.config/opencode/opencode.json",
+        json!({"skills": {"paths": [f.at("mine")]}}),
+    )?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(f.at("repo/opencode.json"))
+        .status()?;
+    assert!(made.success());
+    std::os::unix::fs::symlink("/dev/zero", f.at("repo/opencode.jsonc"))?;
+    let (own, repo) = (f.own(), f.at("repo"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || _ = tx.send(names(Provider::OpenCode, &own, &repo)));
+    let found = rx.recv_timeout(std::time::Duration::from_secs(60));
+    assert_eq!(found.expect("the scan waits for something"), ["a"]);
     Ok(())
 }
 
@@ -320,12 +357,24 @@ fn a_link_does_not_lead_a_project_s_settings_out_of_it() -> io::Result<()> {
     f.write("repo/opencode.json", json!({"skills": {"paths": ["link"]}}))?;
     let own = f.own();
     assert!(f.named(&own, Provider::OpenCode, "repo").is_empty());
-    // The user can say so.
+    // A relative one of the user's leads into every project, and it is the project's link.
     f.write("repo/opencode.json", "{}")?;
-    f.write(
-        "home/.opencode/opencode.json",
-        json!({"skills": {"paths": ["link"]}}),
-    )?;
+    let set = |path: &Path| {
+        f.write(
+            "home/.opencode/opencode.json",
+            json!({"skills": {"paths": [path]}}),
+        )
+    };
+    set(Path::new("link"))?;
+    assert!(f.named(&own, Provider::OpenCode, "repo").is_empty());
+    // Nor does a link inside such a folder count, also not one into the home folder.
+    f.skills(&["repo/kept/b", "home/private/c"])?;
+    std::os::unix::fs::symlink(f.at("home/private/c"), f.at("repo/kept/c"))?;
+    set(Path::new("kept"))?;
+    assert_eq!(names(Provider::OpenCode, &own, &f.at("repo")), ["b"]);
+    // A folder elsewhere can be a link: the user names that one.
+    std::os::unix::fs::symlink(f.at("out"), f.at("home/link"))?;
+    set(&f.at("home/link"))?;
     assert_eq!(f.named(&own, Provider::OpenCode, "repo"), ["out"]);
     assert_eq!(names(Provider::OpenCode, &own, &f.at("repo")), ["a"]);
     Ok(())
@@ -365,6 +414,8 @@ fn the_skills_of_gemini_s_extensions_are_listed_under_their_names() -> io::Resul
         &["one", "same", "group/deep", ".hidden"],
     )?;
     f.extension(&format!("{EXTENSIONS}/by-hand"), "by-hand", &["never"])?;
+    // Gemini refuses the name, which could be made to look like another.
+    f.extension(&format!("{EXTENSIONS}/odd"), "odd\u{202e}", &["never"])?;
     fs::create_dir_all(f.at(EXTENSIONS).join("empty"))?;
     // A linked one is used where it lies.
     f.extension("work/beta", "beta", &["same", "two"])?;
@@ -373,7 +424,7 @@ fn the_skills_of_gemini_s_extensions_are_listed_under_their_names() -> io::Resul
         &format!("{EXTENSIONS}/beta/.gemini-extension-install.json"),
         link,
     )?;
-    f.installed(&["alpha", "beta", "empty"])?;
+    f.installed(&["alpha", "beta", "empty", "odd\u{202e}"])?;
     f.skills(&["home/.gemini/skills/one"])?;
     let own = f.own();
     let found = listing(&own, Some(&f.at("repo")));

@@ -1,14 +1,18 @@
 //! The skills of the Claude plugins that are on, which live in the plugins' own folders.
 use serde_json::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(super) const MAX_METADATA: u64 = 4 << 20;
 
 /// The text of a file, unless it is too large for settings.
 fn text(path: &Path) -> Option<String> {
-    let about = path.metadata().ok()?;
-    let small = about.is_file() && about.len() <= MAX_METADATA;
-    std::fs::read_to_string(path).ok().filter(|_| small)
+    // Reading a pipe would wait for its writer.
+    path.metadata().ok().filter(|about| about.is_file())?;
+    let mut text = String::new();
+    let file = std::fs::File::open(path).ok()?;
+    let read = file.take(MAX_METADATA + 1).read_to_string(&mut text).ok()?;
+    (read as u64 <= MAX_METADATA).then_some(text)
 }
 
 pub(super) fn json(path: &Path) -> Value {
