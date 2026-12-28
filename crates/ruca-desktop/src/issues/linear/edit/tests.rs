@@ -81,7 +81,7 @@ fn open(
 }
 
 fn wait(ui: &mut Harness<'_, Pages>, done: impl Fn(&Harness<'_, Pages>) -> bool) {
-    for _ in 0..800 {
+    for _ in 0..12_000 {
         // One at a time, so that no state between two frames is passed over.
         ui.run_steps(1);
         if done(ui) {

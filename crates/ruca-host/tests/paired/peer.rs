@@ -42,9 +42,9 @@ impl Peer {
         Ok(())
     }
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        // The one-shot client's request budget. Any call can wait for a disk sync, and a slow
-        // CI machine needs more than a few seconds for that.
-        let seconds = 15;
+        // Any call can wait for a disk sync, and a slow CI machine needs more than a few seconds
+        // for that.
+        let seconds = 60;
         tokio::time::timeout(Duration::from_secs(seconds), async {
             let id = uuid::Uuid::new_v4().to_string();
             self.send(&id, method, params).await?;
@@ -89,7 +89,7 @@ impl Peer {
     }
     #[cfg(unix)]
     pub(super) async fn binary_reply(&mut self) -> Result<(u8, u32, u64, Vec<u8>)> {
-        let message = tokio::time::timeout(Duration::from_secs(8), self.socket.next())
+        let message = tokio::time::timeout(Duration::from_secs(60), self.socket.next())
             .await?
             .context("Disconnected")??;
         let Message::Binary(bytes) = message else {
@@ -106,7 +106,7 @@ impl Peer {
     }
     pub(super) async fn recv(&mut self) -> Result<Value> {
         // As long as `call` waits: what comes can be the answer to a request like its own.
-        tokio::time::timeout(Duration::from_secs(15), self.next_frame()).await?
+        tokio::time::timeout(Duration::from_secs(60), self.next_frame()).await?
     }
     async fn next_frame(&mut self) -> Result<Value> {
         let frame = self

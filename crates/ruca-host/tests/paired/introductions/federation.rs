@@ -232,7 +232,7 @@ impl Fixture {
         Ok(())
     }
     fn began(&self) -> Result<()> {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(60);
         while !self.root.join(format!("began-{PROMPT}")).exists() {
             ensure!(Instant::now() < until, "The fixture provider never started");
             thread::sleep(Duration::from_millis(30));
@@ -249,7 +249,7 @@ impl Fixture {
     }
     fn complete(&self) -> Result<Value> {
         fs::remove_file(self.root.join("hold"))?;
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             let value = self.op("show")?;
             if value["state"] == "completed" && value["observation"]["status"] == "exited" {

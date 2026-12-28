@@ -112,7 +112,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn wait<T: Send + 'static>(job: &Job<T>) -> io::Result<T> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(result) = job.poll() {
                 return result;

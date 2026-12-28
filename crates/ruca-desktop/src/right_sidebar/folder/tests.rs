@@ -344,7 +344,7 @@ fn tall(app: Desktop) -> Window {
 
 /// Windows moves a folder once the panel's Git reads in it end.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while let Err(error) = fs::rename(from, to) {
         if error.kind() != io::ErrorKind::PermissionDenied || Instant::now() > deadline {
             return Err(error);

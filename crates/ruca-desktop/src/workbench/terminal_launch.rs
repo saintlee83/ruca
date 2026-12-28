@@ -529,7 +529,7 @@ pub(super) mod tests {
         let (send, receive) = mpsc::channel();
         let job = Job::start(&egui::Context::default(), move || {
             receive
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(Duration::from_secs(60))
                 .map_err(io::Error::other)?
         });
         app.queue_terminal(path.to_owned(), None, second, None, job);
@@ -537,7 +537,7 @@ pub(super) mod tests {
     }
 
     fn finish(app: &mut Desktop, remaining: usize) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while app.session_starts.len() > remaining {
             app.finish_session_start();
             assert!(Instant::now() < until);

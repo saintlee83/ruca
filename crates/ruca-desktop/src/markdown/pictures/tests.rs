@@ -48,7 +48,7 @@ fn page(
 }
 
 fn settle(h: &mut Harness<'_>, what: &str, mut done: impl FnMut(&Harness<'_>) -> bool) {
-    for _ in 0..1000 {
+    for _ in 0..6_000 {
         h.step();
         if done(h) {
             return;

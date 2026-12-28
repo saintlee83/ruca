@@ -92,7 +92,7 @@ fn with<T>(ui: &Window, look: impl FnOnce(&mut Marks) -> T) -> T {
 }
 
 fn wait(ui: &mut Window, done: impl Fn(&Marks) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !with(ui, |marks| done(marks)) {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));

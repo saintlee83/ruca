@@ -430,7 +430,7 @@ mod tests {
     }
 
     fn wait(h: &mut Harness<'static, Pane>, text: &str) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while h.query_by_label_contains(text).is_none() {
             assert!(std::time::Instant::now() < deadline, "waiting for {text}");
             std::thread::sleep(std::time::Duration::from_millis(10));

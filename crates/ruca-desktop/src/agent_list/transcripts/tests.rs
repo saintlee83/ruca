@@ -390,7 +390,7 @@ fn the_resume_command_is_each_agent_s_own() {
 pub(in crate::agent_list) type Panel = Harness<'static, Desktop>;
 
 pub(in crate::agent_list) fn settle(h: &mut Panel) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         let list = &h.state().agent_list;

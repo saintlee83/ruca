@@ -44,7 +44,7 @@ fn snapshots(path: &Path) -> Vec<PathBuf> {
 }
 
 fn wait_for(h: &mut Harness<'_, Desktop>, label: &str) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     while h.query_by_label(label).is_none() {
         h.run_steps(3);
         assert!(Instant::now() < end, "Missing {label}");

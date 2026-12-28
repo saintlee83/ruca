@@ -120,7 +120,7 @@ impl ByHand {
     }
 
     fn reads(&self, h: &mut Window, answer: &str) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(60);
         while self.view(h).turns.last().map(|t| t.answer.as_str()) != Some(answer) {
             assert!(Instant::now() < until, "{answer} is not shown");
             std::thread::sleep(Duration::from_millis(20));

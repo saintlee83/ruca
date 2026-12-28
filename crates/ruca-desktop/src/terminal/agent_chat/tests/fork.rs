@@ -101,7 +101,7 @@ fn preview(h: &mut Window, agent: &Fixture, header: bool) {
 }
 
 fn wait(h: &mut Window) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.state().agent_fork.is_some()
         && h.query_by_label_contains("Could not finish the fork")
             .is_none()

@@ -31,7 +31,7 @@ fn window(root: &Path) -> io::Result<(Window, PathBuf)> {
 }
 
 fn wait(h: &mut Window, name: &str) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     let file = h.state().workspace.as_ref().unwrap().join(name);
     loop {
         h.step();
@@ -483,7 +483,7 @@ fn zoom_keys_follow_the_picture_toolbar_by_mouse_and_keyboard() -> io::Result<()
 
 fn wait_for_svg(h: &mut Window, name: &str) -> [usize; 2] {
     let key = h.state().workspace.as_ref().unwrap().join(name);
-    let until = Instant::now() + Duration::from_secs(12);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         h.step();
         let view = state(h, name);

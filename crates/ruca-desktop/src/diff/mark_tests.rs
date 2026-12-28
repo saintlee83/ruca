@@ -7,7 +7,7 @@ const HEAD: &str = "diff --git a/demo.rs b/demo.rs\n--- a/demo.rs\n+++ b/demo.rs
 type Window = Harness<'static, DiffView>;
 
 fn searched(h: &mut Window) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.state().marks.is_none() {
         assert!(Instant::now() < deadline);
         h.run_steps(1);

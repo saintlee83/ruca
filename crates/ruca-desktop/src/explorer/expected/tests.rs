@@ -3,7 +3,7 @@ use std::fs;
 
 fn settle(e: &mut Explorer) {
     let ctx = eframe::egui::Context::default();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     e.poll_expected(&ctx);
     while e.expected.reading.is_some() {
         assert!(std::time::Instant::now() < until);

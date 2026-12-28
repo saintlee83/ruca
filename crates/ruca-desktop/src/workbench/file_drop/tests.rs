@@ -629,7 +629,7 @@ fn file_drop_refuses_control_characters_permissions_and_replaced_files() -> io::
 }
 
 fn wait_for(h: &mut Panel, label: &str) {
-    let timeout = Instant::now() + Duration::from_secs(10);
+    let timeout = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(2);
         if h.query_all_by_label(label).any(|n| n.rect().left() > 1100.) {

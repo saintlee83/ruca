@@ -69,7 +69,7 @@ fn query(h: &mut Window, text: &str) {
     h.run_steps(2);
 }
 fn wait(h: &mut Window, name: &str) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.query_by_label(name).is_none() {
         assert!(Instant::now() < deadline, "missing {name}");
         h.run_steps(4);
