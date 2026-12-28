@@ -232,12 +232,14 @@ impl Chats {
         Ok(id)
     }
 
+    /// With [`Chats::of_draft`], the caller holds a transaction.
     pub(super) fn insert_queued(
         &self,
         chat: Uuid,
         prompt: String,
         images: &[Uuid],
     ) -> io::Result<Queued> {
+        self.note_draft(&self.db)?;
         self.insert_queued_as(Uuid::new_v4(), chat, prompt, images)
     }
 
