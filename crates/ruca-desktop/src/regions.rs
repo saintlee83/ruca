@@ -225,8 +225,11 @@ impl Desktop {
         self.list_cursor = self.card_order.get(at).cloned();
         // Brings the card into view again, too, if it was marked and scrolled away.
         self.list_keys = Default::default();
-        crate::workbench::ui_focus_release(ctx);
-        self.list_cursor.is_some()
+        let marked = self.list_cursor.is_some();
+        if marked {
+            focus::release(ctx);
+        }
+        marked
     }
 }
 
