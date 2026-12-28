@@ -7,6 +7,7 @@ use super::{conversation::Conversation, detail::Pages, line_comment};
 use crate::{
     controls,
     diff::{self, Around, Card, Stack},
+    find::drawn::InCard,
     icons::Icon,
     issues::workspaces::Links,
     theme,
@@ -73,9 +74,9 @@ struct Extras<'a> {
 }
 
 impl Around for Extras<'_> {
-    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool) {
+    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool, find: Option<&mut InCard>) {
         let links = self.links.as_deref_mut();
-        let card = (key, placed);
+        let card = (key, placed, find);
         (self.talk).card(ui, self.path, self.header, links, card, self.open);
     }
 
@@ -352,7 +353,11 @@ fn unlisted(file: &File) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{job::calm::settle, state::Settings};
+    use crate::{
+        find::{Ask, HIGHLIGHT, Place, ask, offer},
+        job::calm::settle,
+        state::Settings,
+    };
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -409,7 +414,10 @@ mod tests {
                     header.item["changed_files"] = pane.total.into();
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let talk = (&mut pane.talk, None);
-                        (pane.files).show(ui, &path, &header, None, &mut pane.viewed, talk);
+                        let (files, viewed) = (&mut pane.files, &mut pane.viewed);
+                        offer(ctx, Place::Front, || {
+                            files.show(ui, &path, &header, None, viewed, talk);
+                        });
                     });
                     diff::finish_frame(ctx, &mut pane.settings);
                 },
@@ -686,6 +694,87 @@ mod tests {
         h.input_mut().events.push(button(false));
         h.run_steps(4);
         h.get_by_label("Body 7");
+    }
+
+    #[test]
+    fn find_goes_through_the_comments_between_the_lines_and_opens_folded_ones() {
+        let long = "Much is said here.\n\n".repeat(60);
+        let mut h = window_at(
+            Path::new("offline"),
+            ["b", "a"].map(|id| id.repeat(40)),
+            vec![json!({"filename":"a.rs","status":"modified",
+                "patch":"@@ -1,3 +1,3 @@\n same\n-old\n+needle\n last\n"})],
+            vec![
+                thread(1, json!({"body":format!("{long}The **nee**dle `needle`")})),
+                thread(2, json!({"in_reply_to_id":1,"body":"A reply"})),
+                thread(
+                    3,
+                    json!({"commit_id":"e".repeat(40),"body":"An old needle"}),
+                ),
+                thread(
+                    4,
+                    json!({"line":3,"body":"<details><summary>See</summary>\n\nIn needle\n\n</details>"}),
+                ),
+            ],
+        );
+        assert!(h.query_by_label("An old needle").is_none());
+        ask(&h.ctx, Place::Front, Ask::Open);
+        h.run_steps(2);
+        let typed = egui::Event::Text("needle".into());
+        h.input_mut().events.push(typed);
+        settle(&mut h);
+        h.run_steps(3);
+        h.get_by_label("5 found");
+        // The match gone to is outlined, and it is in view.
+        let outlined = |h: &Harness<'static, Pane>| {
+            let mut shapes: Vec<_> = (h.output().shapes.iter())
+                .map(|clipped| (clipped.clip_rect, &clipped.shape))
+                .collect();
+            let mut found = vec![];
+            while let Some((clip, shape)) = shapes.pop() {
+                match shape {
+                    egui::Shape::Vec(inner) => shapes.extend(inner.iter().map(|s| (clip, s))),
+                    egui::Shape::Rect(rect)
+                        if rect.stroke.color == HIGHLIGHT && clip.contains_rect(rect.rect) =>
+                    {
+                        found.push(rect.rect);
+                    }
+                    _ => {}
+                }
+            }
+            found
+        };
+        let step = |h: &mut Harness<'static, Pane>, count: &str, marks: usize| {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(8);
+            h.get_by_label(count);
+            let found = outlined(h);
+            assert_eq!(found.len(), marks, "{count}");
+            found[0]
+        };
+        let within = |h: &Harness<'static, Pane>, label: &str, at: egui::Rect| {
+            let text = h.get_by_label(label).rect();
+            assert!(text.expand(2.0).contains_rect(at), "{label} {text} {at}");
+        };
+        // One about an earlier revision stands below the name, and opens.
+        let at = step(&mut h, "1 of 5", 1);
+        within(&h, "An old needle", at);
+        // At the end of a comment that is higher than the window, and across two styles.
+        step(&mut h, "2 of 5", 2);
+        let at = step(&mut h, "3 of 5", 1);
+        within(&h, "needle", at);
+        // Then the line itself, and what is folded in the comment below the next one.
+        step(&mut h, "4 of 5", 1);
+        let at = step(&mut h, "5 of 5", 1);
+        within(&h, "In needle", at);
+        // A comment that comes is searched, too.
+        let more = thread(5, json!({"line":3,"body":"One more needle"}));
+        h.state_mut().talk.add(more);
+        h.run_steps(2);
+        settle(&mut h);
+        h.run_steps(3);
+        let at = step(&mut h, "6 of 6", 1);
+        within(&h, "One more needle", at);
     }
 
     #[test]

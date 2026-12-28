@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::{collections::BTreeMap, sync::LazyLock};
 use unicode_normalization::UnicodeNormalization;
 
-pub(crate) use page::text;
+pub(crate) use page::{searched, text};
 #[cfg(test)]
 pub(crate) use pictures::tests::use_web;
 

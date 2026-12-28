@@ -315,14 +315,17 @@ impl Edits {
     }
 
     /// Puts what was saved here in the place of the text it replaced, also in rows that were
-    /// read before that. Another text is a newer one.
-    pub fn apply(&self, source: Collection, rows: &mut [Value]) {
+    /// read before that. Another text is a newer one. Reports whether a text is another now.
+    pub fn apply(&self, source: Collection, rows: &mut [Value]) -> bool {
+        let mut changed = false;
         for saved in self.saved.iter().filter(|saved| saved.key.0 == source) {
             let row = rows.iter_mut().find(|row| row["id"] == saved.key.1);
             if let Some(row) = row.filter(|row| body(row) == saved.before) {
+                changed |= saved.after != saved.before;
                 row["body"] = saved.after.clone();
             }
         }
+        changed
     }
 
     /// Opens the editor of a comment, which the `view` then gives the keyboard to.

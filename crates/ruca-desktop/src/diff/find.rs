@@ -1,10 +1,10 @@
 //! Find in a diff, on both of its sides: in the tab of one file, or in all files of a page. The
 //! bar, its options and its keys are the editor's. A worker thread searches, some files at a
 //! time and those next to the view first, so the window stays fluid with thousands of them.
-use super::{DiffView, Line, classify, preferences, projection::Projection};
+use super::{Card, DiffView, Line, classify, pick, preferences, projection::Projection};
 use crate::{
     controls,
-    find::{self, Ask, Find, Step},
+    find::{self, Ask, Find, Step, drawn::InCard},
     job::Job,
     theme,
 };
@@ -50,6 +50,8 @@ struct Row {
     kind: Line,
     /// Of a line that only its indentation changed: how wide that is now, and was before.
     indented: Option<[u32; 2]>,
+    /// The line of the patch that such a one was before.
+    old: Option<u32>,
 }
 
 impl Source {
@@ -79,6 +81,7 @@ impl Source {
                     marker,
                     kind: old.map_or(kinds[at], |_| Line::Context),
                     indented: old.map(|old| [indent(line), indent(lines[old].1)]),
+                    old: old.map(|old| old as u32),
                 }
             })
             .collect();
@@ -91,10 +94,55 @@ impl Source {
         }
     }
 
-    /// Finds at most `room` matches.
-    fn search(&self, pattern: &regex::Regex, turn: u64, room: usize) -> Found {
+    /// The cards in the order they are shown: each with the row it stands below, counted from
+    /// one, and the line of the patch that is. Those with neither stand above all lines.
+    fn placed<'a>(&self, cards: &'a [Card]) -> Vec<(u32, u32, &'a Card)> {
+        if cards.is_empty() {
+            return vec![];
+        }
+        let places = pick::places(&self.text, &classify(&self.text));
+        let mut placed: Vec<_> = (cards.iter())
+            .map(|card| {
+                let line = card.under.and_then(|at| places.get(&at)).copied();
+                let line = line.unwrap_or(0) as u32;
+                let row = |row: &Row| row.line == line || row.old == Some(line);
+                let row = self.rows.iter().position(row).map_or(0, |at| at as u32 + 1);
+                (row, line, card)
+            })
+            .collect();
+        // Those below the line as it was come after those below the same line as it is.
+        placed.sort_by_key(|(row, line, _)| {
+            let shown = row.checked_sub(1).map(|at| self.rows[at as usize].line);
+            (*row, shown.is_some_and(|shown| shown != *line))
+        });
+        placed
+    }
+
+    /// Finds at most `room` matches, in the lines and in what is said between them.
+    fn search(&self, pattern: &regex::Regex, turn: u64, room: usize, cards: &[Card]) -> Found {
         let mut hits = vec![];
         let mut lines = HashMap::new();
+        let mut cards = (1..).zip(self.placed(cards)).peekable();
+        let mut said = |hits: &mut Vec<Hit>, below: u32| {
+            while let Some((order, (row, line, card))) = cards.next_if(|(_, card)| card.0 <= below)
+            {
+                let found = card.said.iter().flat_map(|text| pattern.find_iter(text));
+                let found = found.filter(|m| !m.is_empty()).take(room - hits.len());
+                hits.extend((0..).zip(found).map(|(at, _)| Hit {
+                    row,
+                    line,
+                    old: None,
+                    new: None,
+                    len: 0,
+                    said: Some(Said {
+                        order,
+                        key: card.key,
+                        at,
+                    }),
+                }));
+            }
+        };
+        said(&mut hits, 0);
         for (at, row) in self.rows.iter().enumerate() {
             let body = &self.text[row.body.clone()];
             let (first, mut byte, mut column) = (hits.len(), 0, row.marker);
@@ -111,17 +159,19 @@ impl Source {
                 };
                 let len = m.as_str().chars().count() as u32;
                 hits.push(Hit {
-                    row: at as u32,
+                    row: at as u32 + 1,
                     line: row.line,
                     old,
                     new: (row.kind != Line::Removed).then_some(column),
                     len,
+                    said: None,
                 });
                 (byte, column) = (m.end(), column + len);
             }
             if hits.len() > first {
                 lines.insert(row.line as usize, first..hits.len());
             }
+            said(&mut hits, at as u32 + 1);
             if hits.len() == room {
                 break;
             }
@@ -136,24 +186,44 @@ impl Source {
     }
 }
 
-/// A match, in one line of the patch.
+/// A match in a card below a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Said {
+    /// The card's place among those of the file, from one on.
+    order: u32,
+    key: u64,
+    /// The match's place in it.
+    at: u32,
+}
+
+/// A match, in one line of the patch or in what is said below it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Hit {
-    /// Its line's place among those of the file.
+    /// Its line's place among those of the file, from one on. Zero is above them all.
     row: u32,
     pub line: u32,
     /// The character it starts at on each side that has it, counted with the marker.
     old: Option<u32>,
     new: Option<u32>,
     len: u32,
+    said: Option<Said>,
 }
 
-/// A place in a file: that of a line among its own ones, and a character.
-type Point = (u32, u32);
+/// A place in a file: that of a line among its own ones, then of a card below it or zero for the
+/// line itself, and that of a character or of a match in the card.
+type Point = (u32, u32, u32);
 
 impl Hit {
     fn key(&self) -> Point {
-        (self.row, self.new.or(self.old).unwrap_or(0))
+        match self.said {
+            Some(said) => (self.row, said.order, said.at),
+            None => (self.row, 0, self.new.or(self.old).unwrap_or(0)),
+        }
+    }
+
+    /// The card it is in.
+    pub fn card(&self) -> Option<u64> {
+        self.said.map(|said| said.key)
     }
 
     /// The characters of it on the old side, on the new side, or where one column has both.
@@ -258,6 +328,8 @@ pub(super) struct Search {
     steps: isize,
     /// The match gone to is to be brought into view sideways.
     pub sideways: bool,
+    /// The match gone to is in a card, which is not drawn yet with it.
+    pub going: bool,
     /// Nothing had the keyboard in the last frame.
     free: bool,
     /// The files of the comparison that the page does not list, and whether there are others
@@ -323,7 +395,32 @@ impl Search {
 
     /// Drops the steps that wait for a file.
     pub fn stop(&mut self) {
-        self.steps = 0;
+        (self.steps, self.going) = (0, false);
+    }
+
+    /// Other things are said between the lines of a file than those that were searched.
+    pub fn cards_changed(&mut self, i: usize) {
+        if let Some(part) = self.parts.get_mut(i) {
+            part.found = None;
+        }
+        for file in self.job.iter_mut().flat_map(|(files, _)| files) {
+            *file = file.filter(|file| *file != i);
+        }
+    }
+
+    /// What a card of a file is to mark in its texts.
+    pub fn in_card(&self, i: usize, key: u64) -> Option<InCard> {
+        let pattern = self.pattern.clone().filter(|_| self.open)?;
+        let at = self.at.filter(|(at, _)| *at == i);
+        let said = at.and_then(|(_, hit)| hit.said);
+        let current = said.filter(|said| said.key == key);
+        let asked = Id::new(self.find.asked());
+        Some(InCard::new(
+            pattern,
+            asked,
+            current.map(|said| said.at as usize),
+            self.going,
+        ))
     }
 
     fn turn(&self) -> u64 {
@@ -576,6 +673,7 @@ impl Search {
         ctx: &Context,
         order: impl Iterator<Item = usize>,
         text: &impl Fn(usize) -> Text<'a>,
+        cards: &impl Fn(usize) -> Vec<Card>,
     ) {
         let total = self.count(self.parts.len());
         let (Some(pattern), None) = (&self.pattern, &self.job) else {
@@ -596,7 +694,7 @@ impl Search {
                 Input::Text(text, _) => text.len(),
                 Input::Source(source) => source.text.len(),
             };
-            batch.push((Some(i), input));
+            batch.push((Some(i), (input, cards(i))));
         }
         if batch.is_empty() {
             return;
@@ -607,7 +705,7 @@ impl Search {
         let job = Job::start(ctx, move || {
             let mut room = MOST - total;
             let mut done = vec![];
-            for input in batch {
+            for (input, cards) in batch {
                 if turn.load(Ordering::Relaxed) != now || room == 0 {
                     break;
                 }
@@ -619,7 +717,7 @@ impl Search {
                         Arc::new(Source::new(text, source.truncated, whitespace))
                     }
                 };
-                let found = source.search(&pattern, now, room);
+                let found = source.search(&pattern, now, room, &cards);
                 room -= found.hits.len();
                 done.push((source, found));
             }
@@ -703,17 +801,14 @@ impl Search {
     /// at the top of the view, where the first of them begins. Reports the match gone to.
     pub fn step<'a>(
         &mut self,
-        top: impl FnOnce() -> (usize, u32),
+        top: impl FnOnce() -> (usize, Point),
         text: &impl Fn(usize) -> Text<'a>,
     ) -> Option<(usize, Spot)> {
         if self.steps == 0 || self.parts.is_empty() {
             return None;
         }
         let at = self.at.map(|(i, hit)| (i, hit.key())).or(self.from);
-        let mut from = at.unwrap_or_else(|| {
-            let (section, row) = top();
-            (section, (row, 0))
-        });
+        let mut from = at.unwrap_or_else(top);
         let mut gone = None;
         while self.steps != 0 {
             match self.next(from, self.steps > 0, text) {
@@ -729,6 +824,7 @@ impl Search {
         self.from = Some(from);
         self.sideways |= gone.is_some();
         let (i, hit) = gone?;
+        self.going = hit.said.is_some();
         let text = self.found(i)?.id;
         Some((i, Spot { hit, text }))
     }
@@ -757,7 +853,7 @@ impl Search {
         // Without its file the search goes on from the next one that is left.
         let next = |i: usize| (i..count).find_map(|i| to(&i));
         self.from = (self.at.map(|(i, hit)| (i, hit.key())).or(self.from))
-            .and_then(|(i, key)| Some((next(i)?, if to(&i).is_some() { key } else { (0, 0) })));
+            .and_then(|(i, key)| Some((next(i)?, if to(&i).is_some() { key } else { (0, 0, 0) })));
         self.at = self.at.and_then(|(i, hit)| Some((to(&i)?, hit)));
     }
 
@@ -861,12 +957,19 @@ impl Matches {
 }
 
 impl DiffView {
-    /// Where a line of the patch stands among those of the file.
-    pub(super) fn row_of(&self, line: usize) -> u32 {
+    /// Where a line of the patch stands among those of the file, for what is found from there on.
+    pub(super) fn row_of(&self, line: usize) -> Point {
         let rows = || self.projection.lines(&self.lines);
         let at = rows().position(|(raw, old)| raw == line || old == Some(line));
-        // Another line stands below those before it.
-        at.unwrap_or_else(|| rows().filter(|(raw, _)| *raw < line).count()) as u32
+        match at {
+            Some(at) => (at as u32 + 1, 0, 0),
+            None if line == 0 => (0, 0, 0),
+            // Another line stands below those before it, and what is said there.
+            None => {
+                let before = rows().filter(|(raw, _)| *raw < line).count();
+                (before as u32, u32::MAX, 0)
+            }
+        }
     }
 
     /// How far down a match was laid out.
@@ -896,7 +999,7 @@ impl DiffView {
         let text = |_: usize| Text::Shown(patch, id, cut);
         let mut search = std::mem::take(&mut self.search);
         if search.show(ui, active, 1, &text) {
-            search.work(ui.ctx(), 0..1, &text);
+            search.work(ui.ctx(), 0..1, &text, &|_| vec![]);
             let top = || {
                 let (_, offset) = self.place.unwrap_or_default();
                 let line = self.line_at(offset - 8.0).map_or(0, |(line, _)| line);

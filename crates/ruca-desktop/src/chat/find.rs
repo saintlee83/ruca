@@ -5,6 +5,7 @@ use super::{
     HISTORY_PAGE, Job, Store, Turn, Uuid, as_shown, controls, decided, steers::pieces, steps::Step,
     theme,
 };
+use crate::find::drawn;
 use crate::focus;
 use crate::icons::Icon;
 use crate::markdown::search_text as reply_text;
@@ -588,25 +589,6 @@ impl Find {
             .get(&key)
             .is_none_or(|l| l.width != width || l.size != size)
         {
-            let layer =
-                egui::LayerId::new(egui::Order::Background, ui.id().with(("find-measure", key)));
-            let mut measure = Ui::new(
-                ui.ctx().clone(),
-                layer.id,
-                egui::UiBuilder::new()
-                    .layer_id(layer)
-                    .layout(*ui.layout())
-                    .style(ui.style().clone())
-                    .max_rect(bounds)
-                    .disabled(),
-            );
-            measure.set_clip_rect(egui::Rect::EVERYTHING);
-            // A screen reader would meet the text twice in this pass.
-            let ctx = ui.ctx();
-            ctx.accesskit_node_builder(layer.id, |node| node.set_hidden());
-            let drawn = ctx.with_accessibility_parent(layer.id, || draw(&mut measure));
-            let origin = drawn.rect.min;
-            let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
             let rendered;
             let source = match body {
                 Body::Prompt(text) => text,
@@ -615,10 +597,8 @@ impl Find {
                     &rendered
                 }
             };
-            let mut fragments = Vec::new();
-            marks(&list, source, pattern, |n, rect| {
-                fragments.push((n, rect.translate(-origin.to_vec2())));
-            });
+            let id = ui.id().with(("find-measure", key));
+            let fragments = drawn::measure(ui, id, bounds, source, pattern, &mut draw);
             self.layouts.insert(
                 key,
                 Layout {
@@ -673,69 +653,6 @@ impl Find {
             }
         }
         response
-    }
-}
-
-/// Turn non-overlapping byte matches into one rectangle per wrapped line.
-/// Walk glyphs once, even for a one-letter query in a large code block.
-fn marks(
-    list: &egui::layers::PaintList,
-    source: &str,
-    pattern: &Regex,
-    mut emit: impl FnMut(usize, egui::Rect),
-) {
-    let mut found = pattern.find_iter(source).enumerate().peekable();
-    let mut cursor = 0;
-    for shape in list.all_entries() {
-        let egui::Shape::Text(text) = &shape.shape else {
-            continue;
-        };
-        let run = text.galley.text();
-        // Consume labels in order, skipping the paragraph separators in
-        // the projection and decorative controls in the paint list. Never
-        // seek forward to a different occurrence with the same words.
-        if run.is_empty() || run == "\n" || text.galley.job.halign == egui::Align::RIGHT {
-            continue;
-        }
-        let mut remaining = &source[cursor..];
-        if !remaining.starts_with(run) {
-            remaining = remaining.trim_start_matches('\n');
-        }
-        if !remaining.starts_with(run) {
-            continue;
-        }
-        let mut byte = source.len() - remaining.len();
-        cursor = byte + run.len();
-        while found.peek().is_some_and(|(_, hit)| hit.end() <= byte) {
-            found.next();
-        }
-        for row in &text.galley.rows {
-            if found.peek().is_none_or(|(_, hit)| hit.start() >= cursor) {
-                break;
-            }
-            let mut mark = egui::Rect::NOTHING;
-            let origin = text.pos.to_vec2() + row.pos.to_vec2();
-            for glyph in &row.glyphs {
-                let Some(&(n, hit)) = found.peek() else { break };
-                if byte >= hit.start() {
-                    mark = mark.union(glyph.logical_rect());
-                }
-                byte += glyph.chr.len_utf8();
-                if byte >= hit.end() {
-                    emit(n, mark.translate(origin));
-                    mark = egui::Rect::NOTHING;
-                    found.next();
-                }
-            }
-            // A single hit can continue on the next line or in the next
-            // styled label. Advance its index only at its final glyph.
-            if mark.is_positive()
-                && let Some(&(n, _)) = found.peek()
-            {
-                emit(n, mark.translate(origin));
-            }
-            byte += usize::from(row.ends_with_newline);
-        }
     }
 }
 

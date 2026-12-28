@@ -7,7 +7,7 @@ use super::{
     pointer_held, preferences, ranges, step_pressed,
     tree::Tree,
 };
-use crate::{chat::hidden, controls, job::Job, theme, toast};
+use crate::{chat::hidden, controls, find::drawn::InCard, job::Job, theme, toast};
 use eframe::egui::{
     self, Align, Context, Id, Layout, Rect, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
     scroll_area::{ScrollArea, State},
@@ -47,13 +47,14 @@ const CARD: f32 = 860.0;
 
 /// What the page around adds to the files.
 pub(crate) trait Around {
-    /// Draws one of the cards given to [`Stack::set_cards`], and whether it is at its own line.
-    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool);
+    /// Draws one of the cards given to [`Stack::set_cards`], with whether it is at its own line
+    /// and what is searched in it.
+    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool, find: Option<&mut InCard>);
     fn above_tree(&mut self, ui: &mut Ui);
 }
 
 impl Around for () {
-    fn card(&mut self, _: &mut Ui, _: u64, _: bool) {}
+    fn card(&mut self, _: &mut Ui, _: u64, _: bool, _: Option<&mut InCard>) {}
     fn above_tree(&mut self, _: &mut Ui) {}
 }
 
@@ -593,6 +594,10 @@ impl Stack {
                     under: None,
                     ..card
                 }));
+            }
+            let asked = |card: &Card| (card.key, card.under, card.said.clone());
+            if !(section.cards.iter().map(asked)).eq(now.iter().map(asked)) {
+                self.search.cards_changed(i);
             }
             let known: HashMap<_, _> = section.cards.iter().map(|c| (c.key, c.drawn)).collect();
             for card in &mut now {
@@ -1413,7 +1418,7 @@ impl Stack {
         let section = &mut self.sections[i];
         let Some(view) = &section.view else { return };
         let focused = ui.memory(|memory| memory.focused());
-        let mut moved = false;
+        let (mut moved, mut found) = (false, None);
         let mut next = 0usize;
         for room in &view.rooms {
             let Some(band) = room.band else { continue };
@@ -1436,7 +1441,11 @@ impl Stack {
             builder.disabled = !seen && !typing;
             let mut child = ui.new_child(builder);
             child.set_clip_rect(ui.clip_rect().intersect(band));
-            around.card(&mut child, key, room.placed);
+            let mut find = self.search.in_card(i, key);
+            around.card(&mut child, key, room.placed, find.as_mut());
+            if let Some(find) = find.filter(InCard::opens) {
+                found = Some(find.at.unwrap_or(child.min_rect()));
+            }
             let shown = child.min_rect().intersect(content);
             let inside = |id: &Id| {
                 let found = ui.ctx().read_response(*id);
@@ -1455,6 +1464,15 @@ impl Stack {
         }
         if moved {
             ui.ctx().request_repaint();
+        } else if let Some(at) = found.filter(|_| self.goal.is_none()) {
+            // Only now the card has its height, with all that had to open in it.
+            self.search.going = false;
+            if !content.y_range().contains(at.top()) || !content.y_range().contains(at.bottom()) {
+                let below = f64::from(at.center().y - content.center().y);
+                let place = Place::Distance(self.offset - self.tops[i] + below);
+                self.goal = Some(Goal { section: i, place });
+                ui.ctx().request_repaint();
+            }
         }
     }
 }
@@ -1557,7 +1575,11 @@ impl DiffView {
     /// How far down a line of the patch was laid out.
     pub(super) fn place(&self, line: usize) -> Option<f32> {
         let raw = &self.shown.as_ref()?.raw;
-        let mut line = raw.iter().position(|raw| *raw == line)?;
+        self.top_of(raw.iter().position(|raw| *raw == line)?)
+    }
+
+    /// How far down one of the shown rows was laid out.
+    pub(super) fn top_of(&self, mut line: usize) -> Option<f32> {
         let galley = if self.split {
             let (sides, old, _) = self.sides.as_ref()?;
             line = *sides.rows.get(line)?;

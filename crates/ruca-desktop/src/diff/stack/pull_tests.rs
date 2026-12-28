@@ -20,7 +20,7 @@ fn pull(rows: &[Value]) -> Stack {
 struct Notes(HashMap<u64, f32>);
 
 impl Around for Notes {
-    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool) {
+    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool, _: Option<&mut InCard>) {
         ui.label(format!("card {key} {placed}"));
         ui.allocate_space(vec2(10.0, self.0[&key]));
     }

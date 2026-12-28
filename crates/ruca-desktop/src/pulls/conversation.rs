@@ -5,6 +5,7 @@ use crate::{
     chat::hidden,
     controls,
     diff::{Card, Lines, Position},
+    find::drawn::InCard,
     icons::{self, Icon},
     issues::{
         comments::{self, Key},
@@ -147,6 +148,12 @@ fn timeline<'a>(
     }
     entries.sort_by_key(|entry| comments::written(entry.item));
     entries
+}
+
+/// What a comment says, or nothing if that is blank.
+fn said_in(item: &Value) -> &str {
+    let body = item["body"].as_str();
+    body.filter(|s| !s.trim().is_empty()).unwrap_or_default()
 }
 
 fn text(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &Value) {
@@ -333,7 +340,9 @@ impl Conversation {
         edits.poll(ctx);
         edits.apply(Collection::Comments, &mut self.comments.rows);
         edits.apply(Collection::Reviews, &mut self.reviews.rows);
-        edits.apply(Collection::Threads, &mut self.threads.rows);
+        // Find searches what the files are given of the threads.
+        let changed = edits.apply(Collection::Threads, &mut self.threads.rows);
+        self.threads.version += u64::from(changed);
         let mut nodes = [&self.comments, &self.reviews, &self.threads]
             .into_iter()
             .flat_map(|page| &page.rows)
@@ -424,6 +433,7 @@ impl Conversation {
             url: &url,
             on: &people::item(header),
             all,
+            find: None,
         };
         let spot = if page { Spot::Page } else { Spot::Panel };
         let mut resolved = vec![];
@@ -550,7 +560,9 @@ impl Conversation {
                 continue;
             };
             let at = lines(item).filter(|_| !outdated(item, rev));
-            let card = Card::new(key, at.map(|lines| lines.end));
+            let bodies = std::iter::once(&item).chain(&entry.replies);
+            let said = bodies.map(|c| crate::markdown::search_text(said_in(c), false));
+            let card = Card::new(key, at.map(|lines| lines.end)).saying(said);
             cards.entry(file.to_owned()).or_default().push(card);
             let thread = std::iter::once(item).chain(entry.replies);
             self.rows.insert(key, thread.filter_map(place).collect());
@@ -566,7 +578,7 @@ impl Conversation {
         path: &Path,
         header: &Header,
         links: Option<&mut Links>,
-        (key, placed): (u64, bool),
+        (key, placed, find): (u64, bool, Option<&mut InCard>),
         open: &mut HashSet<u64>,
     ) {
         let rows = self.rows.get(&key).into_iter().flatten();
@@ -601,9 +613,13 @@ impl Conversation {
             url: &url,
             on: &people::item(header),
             all: true,
+            find,
         };
         let earlier = outdated(item, rev);
         if resolved || earlier {
+            if tools.find.as_ref().is_some_and(|find| find.opens()) {
+                open.insert(key);
+            }
             // What is being written there stays in sight.
             let shown = open.contains(&key) || tools.writing(&entry);
             let mut told = vec![];
@@ -666,6 +682,8 @@ struct Tools<'a> {
     on: &'a Item,
     /// Entries far out of view are drawn, too: Tab or a screen reader may go there.
     all: bool,
+    /// What is searched in the files.
+    find: Option<&'a mut InCard>,
 }
 
 impl Tools<'_> {
@@ -690,13 +708,25 @@ impl Tools<'_> {
     /// The text of one comment, or its editor.
     fn text(&mut self, ui: &mut Ui, source: Collection, item: &Value) {
         let key = (source, item["id"].as_u64().unwrap_or_default());
+        let body = said_in(item);
+        let mut found = (self.find.as_deref_mut()).map(|find| (find.next(body), find));
         if (self.edits).show(ui, self.markdown, self.path, self.on, (key, item)) {
             return;
         }
         let node = item["node_id"].as_str().unwrap_or_default();
         let note = self.marks.note(item);
+        if (found.as_ref()).is_some_and(|(here, find)| find.opens_for(*here))
+            && note.is_some_and(|note| note.hidden.is_some())
+        {
+            self.picks.opened.insert(node.to_owned());
+        }
         if comments::unfolded(ui, note, node, &mut self.picks.opened) {
-            text(ui, self.markdown, &item["body"]);
+            match found.as_mut().filter(|_| !body.is_empty()) {
+                Some((here, find)) => find.show(ui, body, *here, |ui, unfold| {
+                    crate::markdown::searched(ui, self.markdown, body, unfold)
+                }),
+                None => text(ui, self.markdown, &item["body"]),
+            }
         }
     }
 

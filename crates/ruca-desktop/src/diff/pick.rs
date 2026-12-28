@@ -91,6 +91,24 @@ fn numbers(text: &str, kinds: &[Line]) -> Vec<[Option<u32>; 2]> {
         .collect()
 }
 
+/// The line of the patch at each number of either side.
+fn by_position(numbers: &[[Option<u32>; 2]]) -> HashMap<Position, usize> {
+    let numbered = |at, side: usize, line: Option<u32>| {
+        let left = side == 0;
+        Some((Position { line: line?, left }, at))
+    };
+    let lines = numbers.iter().enumerate();
+    lines
+        .flat_map(|(at, pair)| [numbered(at, 0, pair[0]), numbered(at, 1, pair[1])])
+        .flatten()
+        .collect()
+}
+
+/// The same for a patch that has no view yet.
+pub(super) fn places(text: &str, kinds: &[Line]) -> HashMap<Position, usize> {
+    by_position(&numbers(text, kinds))
+}
+
 impl DiffView {
     /// Offers a comment on the lines of this patch of `path`. The choice is left in `picked`.
     pub(super) fn commentable(&mut self, path: &str) {
@@ -107,17 +125,8 @@ impl Picker {
         self.drag.is_some()
     }
 
-    /// The line of the patch at each number of either side.
     pub fn places(&self) -> HashMap<Position, usize> {
-        let numbered = |at, side: usize, line: Option<u32>| {
-            let left = side == 0;
-            Some((Position { line: line?, left }, at))
-        };
-        let lines = self.numbers.iter().enumerate();
-        lines
-            .flat_map(|(at, pair)| [numbered(at, 0, pair[0]), numbered(at, 1, pair[1])])
-            .flatten()
-            .collect()
+        by_position(&self.numbers)
     }
 
     fn position(&self, at: usize) -> Option<Position> {
