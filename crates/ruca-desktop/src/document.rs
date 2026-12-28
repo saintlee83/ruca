@@ -111,6 +111,8 @@ pub struct Document {
     seen: Option<Seen>,
     /// A save that the window no longer waits for.
     writing: Option<writing::Writing>,
+    /// The file that such a save replaced, till that was told.
+    replaced: Option<Arc<FileIdentity>>,
 }
 
 #[derive(Clone, Copy)]
@@ -262,6 +264,7 @@ impl Document {
             read_only,
             seen: whole.then_some(seen),
             writing: None,
+            replaced: None,
         })
     }
 

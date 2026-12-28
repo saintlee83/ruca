@@ -1150,3 +1150,31 @@ fn a_late_branch_search_is_not_shown_for_the_text_typed_since() -> io::Result<()
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_workspace_waits_once_for_a_disk_with_many_open_ones() -> io::Result<()> {
+    use crate::reach::tests::{Away, profile, quickly};
+    quickly(|| {
+        let temp = tempfile::tempdir()?;
+        let mut app = fixture(temp.path())?;
+        let shares = tempfile::tempdir()?;
+        let names = ["a", "b", "c"];
+        profile(shares.path(), &names, "a")?;
+        let mut away = vec![];
+        for name in names {
+            away.push(Away::new(&shares.path().join(name))?);
+            app.benches
+                .insert(shares.path().join(name), Default::default());
+        }
+        let request = asked(&app, "beside");
+        let ctx = egui::Context::default();
+        app.start_creation(&ctx, request);
+        let silent = names.map(|name| ruca_workspace::reach::silent(&shares.path().join(name)));
+        assert_eq!(silent.into_iter().filter(|silent| *silent).count(), 1);
+        assert!(app.creation.as_ref().unwrap().gone.is_empty());
+        away.into_iter().try_for_each(Away::end)?;
+        finish(&mut app, &ctx);
+        Ok(())
+    })
+}

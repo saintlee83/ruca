@@ -406,11 +406,15 @@ impl Explorer {
         }));
     }
 
-    /// Takes in the saves that were not waited for. Whether one still goes on.
-    pub(crate) fn poll_saves(&mut self) -> bool {
+    /// Takes in the saves that were not waited for, and tells `saved` of each. Whether one still
+    /// goes on.
+    pub(crate) fn poll_saves(&mut self, mut saved: impl FnMut(&Document, &FileIdentity)) -> bool {
         let mut writing = false;
         for doc in &mut self.documents {
             writing |= !doc.landed();
+            if let Some(previous) = doc.take_replaced() {
+                saved(doc, &previous);
+            }
         }
         writing
     }
@@ -1015,6 +1019,7 @@ impl Explorer {
         if self.expects(&path) {
             let read = self.read(&path, read_only);
             if late(&read) {
+                self.expect_slowly(&path);
                 return Ok(false);
             }
             let doc = read?;
@@ -1155,10 +1160,9 @@ impl Explorer {
         }) {
             let previous = doc.identity.clone();
             let (root, path) = (&self.root, &self.path);
-            match doc
-                .check_save(root, path)
-                .and_then(|()| doc.save_prepared(root, path, final_newline, crlf, None))
-            {
+            // It compares the file itself. Done before it, a file that hangs would leave a thread
+            // behind each time.
+            match doc.save_prepared(root, path, final_newline, crlf, None) {
                 Ok(()) => saved(doc, &previous),
                 // The others would each wait as long, unless only this one hangs.
                 Err(e) if e.kind() == io::ErrorKind::TimedOut && reach::silent(path) => {

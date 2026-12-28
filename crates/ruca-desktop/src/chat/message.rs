@@ -203,7 +203,7 @@ impl Message {
             return;
         };
         if let Target::File(raw) = &target
-            && let Some(files) = files.filter(|w| ruca_workspace::reach::answers(w.path).is_ok())
+            && let Some(files) = files.filter(|w| ruca_workspace::reach::answered(w.path).is_ok())
             && let Some(file) = links::resolve_from(raw, files, &self.0.cwd)
             && preview_item(ui, &file.path)
         {

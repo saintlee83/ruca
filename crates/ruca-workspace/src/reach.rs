@@ -24,6 +24,8 @@ const PROBES: usize = 4;
 const MINUTE: Duration = Duration::from_secs(60);
 /// How long [`real`] and [`within`] do not ask again.
 const FRESH: Duration = Duration::from_secs(5);
+/// How long [`real`] waits for a newer answer than the one it has: a disk that is well needs less.
+const GLANCE: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 100 });
 
 #[derive(Default)]
 struct Folder {
@@ -126,17 +128,39 @@ pub fn silent(path: &Path) -> bool {
     held(&ASKED).get(path).is_some_and(|folder| folder.silent)
 }
 
-/// Where the folder at `path` really is. A thread that is quick is told what is known, which is
-/// asked anew beside it, and so still knows it while the disk does not answer.
+/// The same for what is asked in one frame after the other: one that answered shortly before is
+/// not asked again.
+pub fn answered(path: &Path) -> io::Result<()> {
+    let lately = held(&ASKED).get(path).is_some_and(|folder| {
+        let last = folder.real.as_ref();
+        !folder.silent && last.is_some_and(|(_, at)| at.elapsed() < FRESH)
+    });
+    if lately { Ok(()) } else { answers(path) }
+}
+
+/// Where the folder at `path` really is. A thread that is quick is told what is known if the disk
+/// does not say it at once, and so still knows it while that does not answer.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
-    if QUICK.get().is_some()
-        && let Some(folder) = held(&ASKED).get_mut(path)
-        && let Some((real, at)) = folder.real.clone()
-    {
-        if at.elapsed() >= FRESH && folder.asking.is_none_or(|at| lost(at, folder.probes)) {
-            probe(path, folder)?;
+    if QUICK.get().is_some() {
+        let mut asked = held(&ASKED);
+        if let Some(folder) = asked.get_mut(path)
+            && let Some(at) = folder.real.as_ref().map(|(_, at)| *at)
+        {
+            if at.elapsed() >= FRESH && folder.asking.is_none_or(|at| lost(at, folder.probes)) {
+                probe(path, folder)?;
+                let before = folder.answers;
+                let waits = |asked: &mut BTreeMap<PathBuf, Folder>| {
+                    (asked.get(path)).is_some_and(|folder| folder.answers == before)
+                };
+                let waited = TOLD.wait_timeout_while(asked, GLANCE, waits);
+                asked = waited.unwrap_or_else(PoisonError::into_inner).0;
+            }
+            // None if it answered that there is no such folder now.
+            let now = asked.get(path).and_then(|folder| folder.real.as_ref());
+            if let Some((now, _)) = now {
+                return Ok(now.clone());
+            }
         }
-        return Ok(real);
     }
     answers(path)?;
     path.canonicalize()
@@ -153,13 +177,7 @@ pub fn within<T: Send + 'static>(
     let Some(limit) = QUICK.get() else {
         return Ok(work());
     };
-    let answered = held(&ASKED).get(path).is_some_and(|folder| {
-        let last = folder.real.as_ref();
-        !folder.silent && last.is_some_and(|(_, at)| at.elapsed() < FRESH)
-    });
-    if !answered {
-        answers(path)?;
-    }
+    answered(path)?;
     let (tx, rx) = mpsc::channel();
     thread::Builder::new().spawn(move || {
         let _ = tx.send(work());

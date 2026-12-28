@@ -392,3 +392,37 @@ fn work_that_takes_too_long_goes_on_beside_the_window() -> io::Result<()> {
     assert_eq!(real(&link).unwrap_err().kind(), ErrorKind::NotFound);
     Ok(())
 }
+
+#[test]
+fn a_folder_that_moved_long_after_the_last_answer_is_not_taken_for_the_old_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let folders = ["one", "two"].map(|name| root.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder)?;
+    }
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&folders[0], &link)?;
+    quickly(WINDOW, || {
+        assert_eq!(real(&link).unwrap(), folders[0].canonicalize().unwrap());
+        // What a frame asks takes no thread each time.
+        let answers = || held(&ASKED).get(&link).unwrap().answers;
+        let before = answers();
+        for _ in 0..100 {
+            answered(&link).unwrap();
+        }
+        assert!(answers() - before < 50);
+        let old = || {
+            let mut asked = held(&ASKED);
+            let real = asked.get_mut(&link).unwrap().real.as_mut();
+            real.unwrap().1 = Instant::now().checked_sub(FRESH).unwrap();
+        };
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&folders[1], &link).unwrap();
+        old();
+        assert_eq!(real(&link).unwrap(), folders[1].canonicalize().unwrap());
+        fs::remove_file(&link).unwrap();
+        old();
+        assert_eq!(real(&link).unwrap_err().kind(), ErrorKind::NotFound);
+    });
+    Ok(())
+}

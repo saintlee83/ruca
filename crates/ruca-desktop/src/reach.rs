@@ -17,8 +17,10 @@ const WAITING: &str = "waiting-for-disk";
 const SILENT: &str = "silent-disk";
 /// How often the disk of the workspace in front is asked beside the frames.
 const ASK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// How long that may take. Nobody waits for it, and a slow disk is no silent one.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// One that is only slow answers by then, and nothing is said of it.
-const SAY_AFTER: Duration = Duration::from_millis(500);
+const SAY_AFTER: Duration = Duration::from_secs(2);
 
 /// The project if it is known, and the folder.
 type Place = (Option<Project>, PathBuf);
@@ -119,6 +121,8 @@ impl Desktop {
     /// Finds out whether the disk of the open workspace still answers, says so when it does not,
     /// and has everything read again once it does.
     pub(crate) fn follow_silence(&mut self, ctx: &egui::Context) {
+        // On Windows what is read cannot be deleted.
+        let deleting = cfg!(windows) && self.deleting_worktree();
         let open = &mut self.reach.open;
         let root = self.workspace.as_ref().filter(|_| self.explorer.is_some());
         if open.root.as_ref() != root {
@@ -153,11 +157,14 @@ impl Desktop {
                     explorer.let_go();
                 }
                 self.gone_files = Default::default();
+                // A look from before can hang for good.
+                self.watched = None;
                 self.read_again(ctx);
                 self.invalidate_explorer_search();
                 return;
             }
-            if !self.follows_disk || !ctx.input(|i| i.focused) || open.asking.is_some() {
+            if !self.follows_disk || deleting || !ctx.input(|i| i.focused) || open.asking.is_some()
+            {
                 return;
             }
             let wait = open
@@ -168,7 +175,7 @@ impl Desktop {
                 open.next = None;
                 let root = root.clone();
                 open.asking = Some(Job::start(ctx, move || {
-                    reach::be_quick(LIMIT);
+                    reach::be_quick(PATIENCE);
                     reach::answers(&root)
                 }));
             } else {

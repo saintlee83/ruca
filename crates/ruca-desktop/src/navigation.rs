@@ -75,11 +75,12 @@ pub(crate) fn opens_rendered(settings: &crate::state::Settings, path: &std::path
         && crate::diff::preview_of(path) == Some(crate::diff::Preview::Markdown)
 }
 
+/// The end of what is said of a file whose save the window did not wait for.
+pub(crate) const NOT_YET: &str = "The file is not saved yet. Your edits stay in this window.";
+
 fn not_saved(error: &io::Error) -> String {
     match error.kind() {
-        io::ErrorKind::TimedOut => {
-            format!("{error} The file is not saved. Your edits stay in this window.")
-        }
+        io::ErrorKind::TimedOut => format!("{error} {NOT_YET}"),
         _ => error.to_string(),
     }
 }
@@ -98,6 +99,8 @@ impl Desktop {
             self.error = Some(not_saved(&error));
             return false;
         }
+        // The note is asked by its file for its name.
+        self.poll_saves();
         if self.request_markdown_name() {
             return false;
         }

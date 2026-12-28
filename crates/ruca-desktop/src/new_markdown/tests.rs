@@ -448,3 +448,42 @@ fn the_marked_template_is_said() -> io::Result<()> {
     assert_eq!(said(&mut h), ["No matching templates."]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_note_that_autosave_wrote_late_is_still_asked_for_its_name() -> io::Result<()> {
+    use crate::{document::held::Held, reach::tests::quickly};
+    let root = tempfile::tempdir()?;
+    quickly(|| {
+        let mut h = window(root.path())?;
+        let workspace = h.state().workspace.clone().unwrap();
+        // Other tests have notes, too, and what is held goes by the name.
+        fs::write(workspace.join("untitled.md"), "")?;
+        for n in 2..57 {
+            fs::write(workspace.join(format!("untitled-{n}.md")), "")?;
+        }
+        let path = Path::new("untitled-57.md");
+        create(&mut h);
+        send(&mut h, "typed");
+        h.state_mut().settings.autosave = true;
+        let writing = Held::new("untitled-57.md");
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let until = |h: &mut Harness<'_, Desktop>, done: &dyn Fn(&mut Document) -> bool| {
+            while !done(&mut h.state_mut().explorer.as_mut().unwrap().documents[0]) {
+                assert!(std::time::Instant::now() < limit);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                h.run_steps(1);
+            }
+        };
+        until(&mut h, &|note| !note.landed());
+        // Autosave's next try would take it in as its own.
+        h.run_steps(2);
+        drop(writing);
+        until(&mut h, &|note| !note.dirty());
+        assert_eq!(fs::read_to_string(workspace.join(path))?, "typed");
+        let ctx = h.ctx.clone();
+        assert!(!h.state_mut().save_file(&ctx));
+        assert!(h.state().markdown_dialog.is_some());
+        Ok(())
+    })
+}

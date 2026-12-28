@@ -205,7 +205,7 @@ impl Media {
     ) -> Option<&Load<Ready>> {
         let files = scope.files?;
         self.checked = None;
-        if Revision::outdated(files, path, Some(revision)).unwrap_or(true) {
+        if Revision::outdated(ctx, files, path, Some(revision)).unwrap_or(true) {
             self.local.remove(path);
             return None;
         }

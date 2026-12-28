@@ -5,8 +5,17 @@ use cap_std::{
     fs::{Dir, Metadata},
     time::SystemTime,
 };
+use eframe::egui;
 use ruca_workspace::reach;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// How long a file in a preview is not asked for again. A change on disk is told later than this.
+const REST: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 250 });
+/// The same for one that was waited for in vain.
+const LONG_REST: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Revision {
@@ -27,12 +36,21 @@ impl Revision {
     /// Whether a file of the workspace is in another state than `was` by now, for the window's
     /// thread. One whose disk does not answer is taken to be as it was.
     pub(crate) fn outdated(
+        ctx: &egui::Context,
         files: LinkWorkspace<'_>,
         path: &Path,
         was: Option<&Self>,
     ) -> std::io::Result<bool> {
+        // A preview asks in each frame, and each time takes a thread.
+        let id = egui::Id::new(("outdated", path));
+        let next = ctx.data(|d| d.get_temp::<Instant>(id));
+        if next.is_some_and(|next| Instant::now() < next) {
+            return Ok(false);
+        }
         let (root, path) = (files.root.try_clone()?, path.to_owned());
         let now = reach::within(files.path, move || Self::read(&root, &path));
+        let rest = if now.is_ok() { REST } else { LONG_REST };
+        ctx.data_mut(|d| d.insert_temp(id, Instant::now() + rest));
         Ok(now.is_ok_and(|now| now.as_ref() != was))
     }
 

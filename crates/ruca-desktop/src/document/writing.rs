@@ -47,6 +47,8 @@ pub(super) struct Writing {
 impl Base {
     /// Another file in its place, other text in it, or none. An error where its disk is gone.
     fn changed(&self, root: &Dir) -> io::Result<bool> {
+        #[cfg(all(test, unix))]
+        super::held::wait(&self.path.join("compared"));
         let same = regular_file(root, &self.path, false).and_then(|file| {
             Ok(self.matches(&file)? && FileIdentity::from_file(file.into_std())? == *self.identity)
         });
@@ -191,6 +193,7 @@ impl Document {
             && self.changed(root, workspace).unwrap_or(false)
         {
             self.stale = true;
+            return Err(io::Error::other(DISK_CONFLICT));
         }
         result
     }
@@ -267,9 +270,15 @@ impl Document {
                 self.text = written.text.clone();
                 self.format = written.format;
             }
+            self.replaced.get_or_insert_with(|| self.identity.clone());
             self.keep(written);
         }
         true
+    }
+
+    /// The file that a save replaced which was not waited for. Told once.
+    pub(crate) fn take_replaced(&mut self) -> Option<Arc<FileIdentity>> {
+        self.replaced.take()
     }
 }
 

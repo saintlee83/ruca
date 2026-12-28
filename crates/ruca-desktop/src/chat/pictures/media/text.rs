@@ -163,7 +163,7 @@ impl Preview {
         if let Source::Local { path, .. } = &self.source
             && let Load::Ready(text) = &self.data
             && scope.and_then(|s| s.files).is_none_or(|files| {
-                Revision::outdated(files, path, text.revision.as_ref()).unwrap_or(true)
+                Revision::outdated(host.ctx(), files, path, text.revision.as_ref()).unwrap_or(true)
             })
         {
             self.data = Load::Failed("The file changed. Open the attachment again.".into());

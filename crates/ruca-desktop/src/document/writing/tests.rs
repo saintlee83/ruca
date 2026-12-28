@@ -108,3 +108,26 @@ fn a_file_on_a_disk_that_is_gone_is_neither_changed_nor_deleted() -> io::Result<
     assert!(doc.stale && doc.dirty());
     Ok(())
 }
+
+#[test]
+fn a_file_that_hangs_while_it_is_compared_takes_one_thread_however_often_it_is_saved()
+-> io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    fs::write(folder.path().join("hangs"), "one")?;
+    let mut e = crate::explorer::Explorer::open(folder.path())?;
+    e.preview("hangs".into())?;
+    e.documents[0].text = "two".into();
+    let held = (Held::new("hangs"), Held::new("hangs/compared"));
+    quickly(|| {
+        for _ in 0..2 {
+            let refused = e.save_all(false, None, None, |_, _| {}).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::TimedOut);
+            // The next one waits for this one.
+            assert!(!e.documents[0].landed());
+        }
+    });
+    drop(held);
+    until("it lands", || e.documents[0].landed());
+    assert!(!e.documents[0].dirty());
+    Ok(())
+}

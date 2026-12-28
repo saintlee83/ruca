@@ -3729,15 +3729,44 @@ impl Desktop {
     /// Keeps the open documents to what is on disk. Called again once all is drawn, for what a
     /// frame asked for: nothing else may bring another one.
     fn poll_documents(&mut self, ctx: &egui::Context) {
+        if self.poll_saves() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         // Windows does not delete a folder while a file in it is read.
         if !(cfg!(windows) && self.deleting_worktree())
             && let Some(explorer) = &mut self.explorer
         {
             explorer.poll_documents(ctx);
-            if explorer.poll_saves() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Takes in the saves that were not waited for, as those that were. Whether one still goes on.
+    fn poll_saves(&mut self) -> bool {
+        let Some(explorer) = &mut self.explorer else {
+            return false;
+        };
+        let workspace = self.workspace.as_ref();
+        let mut tabs = workspace.and_then(|w| self.benches.get_mut(w));
+        let (mut landed, mut edited) = (false, false);
+        let writing = explorer.poll_saves(|doc, previous| {
+            let tabs = tabs.as_mut();
+            if let Some(note) = tabs.and_then(|tabs| tabs.untitled.get_mut(&doc.path)) {
+                note.autosaved(doc, previous);
+            }
+            landed = true;
+            edited |= doc.dirty();
+        });
+        if edited {
+            // It was typed in meanwhile, maybe back to what the file had before.
+            self.edited_at.get_or_insert_with(std::time::Instant::now);
+        }
+        if landed {
+            self.review.invalidate();
+            if !writing && !edited {
+                self.error.take_if(|e| e.ends_with(navigation::NOT_YET));
             }
         }
+        writing
     }
 
     /// With the setting on, saves every edited file once the editor has been still for the

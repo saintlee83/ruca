@@ -85,3 +85,19 @@ fn a_file_that_waits_counts_as_open() -> io::Result<()> {
     assert!(e.close_saved("gone 0".as_ref()));
     e.preview("new".into())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_waited_for_in_vain_is_not_waited_for_again() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    fs::write(temp.path().join("slow-again"), "late")?;
+    let mut e = Explorer::open(temp.path())?;
+    e.expect("slow-again".into());
+    let held = crate::document::held::Held::new("slow-again");
+    crate::reach::tests::quickly(|| e.preview("slow-again".into()))?;
+    assert!(e.expected.files[0].slow);
+    drop(held);
+    settle(&mut e);
+    assert_eq!(open(&e), [("slow-again", "late")]);
+    Ok(())
+}

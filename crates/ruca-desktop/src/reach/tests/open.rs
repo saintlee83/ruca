@@ -60,7 +60,7 @@ fn the_window_goes_on_while_the_disk_of_its_workspace_is_silent() -> io::Result<
         let ctx = h.ctx.clone();
         assert!(!seconds("it saves", || h.state_mut().save_file(&ctx)));
         let error = h.state_mut().error.take().unwrap();
-        let said = "does not answer. The file is not saved. Your edits stay in this window.";
+        let said = "does not answer. The file is not saved yet. Your edits stay in this window.";
         assert!(error.ends_with(said), "{error}");
         let notes = &editor(&h).documents[0];
         assert!(notes.text == "typed" && notes.dirty() && !notes.stale);
@@ -235,7 +235,12 @@ fn nothing_in_the_tree_begins_or_changes_on_a_silent_disk() -> io::Result<()> {
             path: &path,
             root: &e.root,
         };
-        assert!(Revision::outdated(files, notes, None)?);
+        assert!(Revision::outdated(
+            &egui::Context::default(),
+            files,
+            notes,
+            None
+        )?);
         let rows = || copy::DragRows::capture(&e, &path, &[notes.to_owned()]);
         let dragged = rows()?;
         let away = Away::new(&path)?;
@@ -270,7 +275,12 @@ fn nothing_in_the_tree_begins_or_changes_on_a_silent_disk() -> io::Result<()> {
             path: &path,
             root: &e.root,
         };
-        assert!(!Revision::outdated(files, notes, None)?);
+        assert!(!Revision::outdated(
+            &egui::Context::default(),
+            files,
+            notes,
+            None
+        )?);
         away.end()
     })?;
     assert_eq!(names(&path)?, before);
@@ -301,5 +311,84 @@ fn what_a_frame_knew_of_a_file_stays_while_its_disk_is_silent() -> io::Result<()
         // One nobody asked about is not said to be there.
         assert!(!there("other"));
         away.end()
+    })
+}
+
+#[test]
+fn a_disk_that_takes_some_seconds_is_not_said_to_be_silent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    quickly(|| {
+        let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+        let mut h = window(store)?;
+        until(&mut h, "both are listed", |h| {
+            open(h, "alpha") && listed(h, "alpha") && listed(h, "beta")
+        });
+        let path = h.state().workspace.clone().unwrap();
+        let away = Away::new(&path)?;
+        h.state_mut().follows_disk = true;
+        // Asked after a second, it would have been given up a second before the end of this.
+        let began = Instant::now();
+        while began.elapsed() < ASK_EVERY + LIMIT + Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+            assert!(!h.state().silent() && h.query_by_label(NOTICE).is_none());
+        }
+        away.end()
+    })
+}
+
+#[test]
+fn a_save_that_lands_late_leaves_nothing_behind() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    quickly(|| {
+        let (mut h, path) = editing(root.path())?;
+        fs::write(path.join("typed-back"), "one")?;
+        h.state_mut().next = Some(Navigation::File("typed-back".into()));
+        until(&mut h, "it opens", |h| editor(h).documents.len() == 2);
+        let ctx = h.ctx.clone();
+        let text = |h: &mut Window, text: &str| {
+            h.state_mut().explorer.as_mut().unwrap().documents[1].text = text.into();
+        };
+        // What is said of it goes once it is not true any more.
+        h.state_mut().explorer.as_mut().unwrap().documents[0].discard();
+        text(&mut h, "two");
+        let writing = Held::new("typed-back");
+        assert!(!h.state_mut().save_file(&ctx));
+        assert!(h.state().error.as_ref().unwrap().contains("not saved yet"));
+        drop(writing);
+        until(&mut h, "it lands", |h| h.state().error.is_none());
+        assert_eq!(on_disk(&path, "typed-back")?, "two");
+
+        // Typed back to what the file had, there is nothing to save until the other text lands.
+        text(&mut h, "three");
+        let writing = Held::new("typed-back");
+        assert!(!h.state_mut().save_file(&ctx));
+        text(&mut h, "two");
+        h.state_mut().settings.autosave = true;
+        h.state_mut().edited_at = None;
+        h.run_steps(2);
+        assert!(!h.state().has_edits());
+        let before = editor(&h).documents[1].identity.clone();
+        drop(writing);
+        until(&mut h, "the last text is saved", |h| {
+            let typed = &editor(h).documents[1];
+            typed.identity != before && typed.text == "two" && !typed.dirty()
+        });
+        assert_eq!(on_disk(&path, "typed-back")?, "two");
+        Ok(())
+    })
+}
+
+#[test]
+fn what_hangs_from_before_is_not_waited_for_once_the_disk_is_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    quickly(|| {
+        let (mut h, path) = editing(root.path())?;
+        let away = Away::new(&path)?;
+        told(&mut h);
+        h.state_mut().watch = None;
+        away.end()?;
+        until(&mut h, "it is watched anew", |h| h.state().watch.is_some());
+        Ok(())
     })
 }
