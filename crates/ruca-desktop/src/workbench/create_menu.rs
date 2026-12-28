@@ -213,8 +213,11 @@ impl Desktop {
                 if selected {
                     said = Some((format!("{title}, {detail}"), i, count));
                 }
-                // By its name too: files that arrive during a click must not take it.
-                let id = (detail, title.clone());
+                // Files that arrive during a click must not take it, and tabs can share a title.
+                let id = match &action {
+                    Action::Switch(key) => (detail, key.clone()),
+                    _ => (detail, title.clone()),
+                };
                 let button = egui::Button::new(title).shortcut_text(detail);
                 let row = ui.push_id(id, |ui| ui.add(button.selected(selected))).inner;
                 if row.clicked() || (enter && selected) {
