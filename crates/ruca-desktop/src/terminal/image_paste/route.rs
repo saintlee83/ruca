@@ -1,5 +1,5 @@
 //! One explicit non-text keyboard command has one live target for one frame.
-use super::{Reader, files};
+use super::{MAX_HTML, Reader, files};
 use eframe::egui::{self, Context, Event, Id, Ui};
 use std::{io, path::PathBuf, sync::Arc};
 
@@ -23,6 +23,10 @@ struct Frame {
     pending: Option<(Target, Claim)>,
     /// The picture that was copied together with the text of a paste.
     beside: Option<(Target, Claim)>,
+    /// The page that was copied together with the text of a paste.
+    html: Option<(Target, String)>,
+    /// The same for a menu, whose text comes a frame later.
+    html_next: Option<(Target, String)>,
     /// Files that were on the clipboard as the key was pressed.
     files: Option<(Target, Vec<PathBuf>)>,
     /// The message box that gets a paste while nothing has the keyboard.
@@ -31,6 +35,8 @@ struct Frame {
     fixture: Option<Reader>,
     #[cfg(test)]
     with_text: Option<Reader>,
+    #[cfg(test)]
+    page: Option<String>,
     #[cfg(test)]
     copied: Vec<PathBuf>,
 }
@@ -58,6 +64,12 @@ pub(crate) fn inject(ctx: &Context, read: Reader) {
 #[cfg(test)]
 pub(crate) fn inject_beside(ctx: &Context, read: Reader) {
     state(ctx, |s| s.with_text = Some(read));
+}
+
+/// Puts the HTML of a page beside the text of the next paste.
+#[cfg(test)]
+pub(crate) fn inject_html(ctx: &Context, html: &str) {
+    state(ctx, |s| s.page = Some(html.into()));
 }
 
 /// Puts `files` on the clipboard of a test, where they stay.
@@ -162,6 +174,40 @@ fn beside(_ctx: &Context) -> io::Result<Option<Claim>> {
     }
 }
 
+/// The page or the document that a text was copied from, as HTML.
+fn page(_ctx: &Context) -> Option<String> {
+    #[cfg(test)]
+    if let Some(page) = state(_ctx, |s| s.page.take()) {
+        return Some(page);
+    }
+    if cfg!(test) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let html = super::macos::html();
+    #[cfg(target_os = "linux")]
+    let html = super::linux::html(_ctx);
+    #[cfg(windows)]
+    let html = super::windows::html();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let html: Option<Vec<u8>> = None;
+    html.filter(|html| html.len() <= MAX_HTML)
+        .map(|html| decoded(&html))
+}
+
+/// Some browsers offer their pages in UTF-16.
+fn decoded(html: &[u8]) -> String {
+    let Some(wide) = html.strip_prefix(b"\xff\xfe") else {
+        return String::from_utf8_lossy(html).into_owned();
+    };
+    let wide = wide
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]));
+    char::decode_utf16(wide)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
 pub(crate) fn install_image_paste(ctx: &Context) {
     egui_winit::clipboard::on_non_text_paste(ctx, |ctx, text| {
         crate::right_sidebar::file_copy::takes_paste(ctx, text)
@@ -169,6 +215,7 @@ pub(crate) fn install_image_paste(ctx: &Context) {
             || capture_files(ctx, text)
             || {
                 capture_beside(ctx, text);
+                capture_page(ctx, text);
                 false
             }
     });
@@ -196,6 +243,30 @@ pub(crate) fn beside_request(ctx: &Context, input: Id, draft: Id) -> Option<Clai
     state(ctx, |s| {
         let ours = |(owner, _): &mut (Target, Claim)| *owner == Target { input, draft };
         s.beside.take_if(ours).map(|(_, claim)| claim)
+    })
+}
+
+fn capture_page(ctx: &Context, text: &str) {
+    let input = focused(ctx).filter(|_| !text.is_empty());
+    let target = message(ctx).filter(|target| Some(target.input) == input);
+    if let Some(target) = target
+        && let Some(html) = page(ctx)
+    {
+        state(ctx, |s| s.html = Some((target, html)));
+    }
+}
+
+/// What takes a paste, if it is a message, a comment or a note.
+fn message(ctx: &Context) -> Option<Target> {
+    let target = state(ctx, |s| s.target.map(|(target, _)| target));
+    target.filter(|target| target.draft.is_some())
+}
+
+/// The page that the text of a paste into `input` was copied from.
+pub(crate) fn html_request(ctx: &Context, input: Id) -> Option<String> {
+    state(ctx, |s| {
+        let ours = |(owner, _): &mut (Target, String)| owner.input == input;
+        s.html.take_if(ours).map(|(_, html)| html)
     })
 }
 
@@ -307,6 +378,7 @@ pub(crate) fn finish_paste_frame(ctx: &Context) {
         s.target = s.next.take().filter(|(t, _)| Some(t.input) == focused);
         s.pending = None;
         s.beside = None;
+        s.html = s.html_next.take();
         s.files = None;
     });
 }
@@ -376,16 +448,13 @@ pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
 
 /// Whether `input` is a message, a comment or a note that takes a pasted image.
 pub(crate) fn takes_images(ctx: &Context, input: Id) -> bool {
-    state(ctx, |s| {
-        s.target
-            .is_some_and(|(t, _)| t.input == input && t.draft.is_some())
-    })
+    message(ctx).is_some_and(|target| target.input == input)
 }
 
 /// eframe's RequestPaste handles text alone. Give an armed editor an image
 /// marker only if the explicit menu command actually holds an image.
 pub(crate) fn menu_image(ctx: &Context) -> bool {
-    if !state(ctx, |s| s.target.is_some_and(|(t, _)| t.draft.is_some())) {
+    if message(ctx).is_none() {
         return false;
     }
     let accepted = capture(ctx, || {
@@ -398,6 +467,16 @@ pub(crate) fn menu_image(ctx: &Context) -> bool {
         ctx.input_mut(|i| i.events.push(egui::Event::Paste(String::new())));
     }
     accepted
+}
+
+/// Pastes the text for a menu. eframe brings the words alone, a frame later.
+pub(crate) fn menu_text(ctx: &Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    if let Some(target) = message(ctx)
+        && let Some(html) = page(ctx)
+    {
+        state(ctx, |s| s.html_next = Some((target, html)));
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -438,6 +517,14 @@ mod tests {
                     )))
                 })))
             })
+    }
+
+    #[test]
+    fn a_page_in_utf_16_is_read_too() {
+        let wide = "\u{feff}<a href>문서</a>".encode_utf16();
+        let wide: Vec<u8> = wide.flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decoded(&wide), "<a href>문서</a>");
+        assert_eq!(decoded("문서".as_bytes()), "문서");
     }
 
     #[test]

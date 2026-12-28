@@ -1,6 +1,7 @@
 //! Chat drafts stay plain text. Markdown affects only their layout and the
 //! editing keys that run before a message is sent.
 
+mod code;
 mod composition;
 mod lines;
 mod style;
@@ -116,13 +117,40 @@ fn byte_at(text: &str, index: usize) -> usize {
 /// The byte the cursor stands at. None while text is selected, which what is being `composed` is
 /// too, up to the frame that ends it.
 pub(super) fn caret(ui: &Ui, id: Id, text: &str, composed: bool) -> Option<usize> {
-    let range =
-        egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range());
-    match range {
+    match selected(ui, id) {
         Some(range) if !range.is_empty() && !composed => None,
         Some(range) => Some(byte_at(text, range.as_sorted_char_range().end)),
         None => Some(text.len()),
     }
+}
+
+pub(super) fn selected(ui: &Ui, id: Id) -> Option<CCursorRange> {
+    egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range())
+}
+
+/// The bytes that are selected, or where the cursor stands. Without one it is the end.
+pub(super) fn bytes(text: &str, selection: Option<CCursorRange>) -> Range<usize> {
+    let end = text.len();
+    selection.map_or(end..end, |selection| {
+        let range = selection.as_sorted_char_range();
+        byte_at(text, range.start)..byte_at(text, range.end)
+    })
+}
+
+/// Whether the byte `at`, where the cursor stands or a selection begins, is in code.
+pub(super) fn in_code(ui: &Ui, text: &str, at: usize) -> bool {
+    style::read(ui, text).in_code(text, at)
+}
+
+/// One undo goes back to `text`, and to what is selected in it.
+pub(super) fn undo_point(ui: &Ui, id: Id, text: &str) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let before = state.cursor.char_range();
+    let before = before.unwrap_or_else(|| CCursorRange::one(CCursor::new(text.chars().count())));
+    let mut undo = state.undoer();
+    undo.add_undo(&(before, text.to_owned()));
+    state.set_undoer(undo);
+    state.store(ui.ctx(), id);
 }
 
 /// Takes the characters of `range` out of `text`.
@@ -133,23 +161,17 @@ pub(super) fn cut(text: &mut String, range: Range<usize>) {
 
 /// Deletes the selection as typing over it does: undo brings it back.
 pub(super) fn remove(ui: &Ui, id: Id, text: &mut String, selection: CCursorRange) {
-    let range = selection.as_sorted_char_range();
-    let bytes = byte_at(text, range.start)..byte_at(text, range.end);
-    replace(ui, id, text, bytes, "");
+    let range = bytes(text, Some(selection));
+    replace(ui, id, text, range, "");
 }
 
 /// Puts `new` in place of the bytes `at`, with the cursor behind it. One undo takes it back.
 pub(super) fn replace(ui: &Ui, id: Id, text: &mut String, at: Range<usize>, new: &str) {
+    undo_point(ui, id, text);
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-    let cursor = |at| CCursorRange::one(CCursor::new(at));
-    let before = state.cursor.char_range();
-    let before = before.unwrap_or_else(|| cursor(text.chars().count()));
-    let mut undo = state.undoer();
-    undo.add_undo(&(before, text.clone()));
-    state.set_undoer(undo);
     let end = at.start + new.len();
     text.replace_range(at, new);
-    let after = cursor(text[..end].chars().count());
+    let after = CCursorRange::one(CCursor::new(text[..end].chars().count()));
     state.cursor.set_char_range(Some(after));
     state.store(ui.ctx(), id);
     ui.data_mut(|d| d.insert_temp(id.with("markdown-reveal"), true));
@@ -178,29 +200,32 @@ fn change(
     shift: bool,
     plain_break: bool,
 ) -> bool {
-    let range = selection.as_sorted_char_range();
-    let bytes = byte_at(text, range.start)..byte_at(text, range.end);
+    let bytes = bytes(text, Some(selection));
     let Some(edit) = key
         .and_then(|key| lines::key(text, bytes.clone(), key, shift))
         .or_else(|| plain_break.then(|| lines::Edit::single(bytes.clone(), "\n".into())))
     else {
         return false;
     };
+    make(ui, id, text, Some(selection), edit);
+    ui.data_mut(|d| d.insert_temp(id.with("markdown-reveal"), true));
+    true
+}
+
+/// Makes the edit, with the selection where it was in the text. One undo takes it back.
+fn make(ui: &Ui, id: Id, text: &mut String, selection: Option<CCursorRange>, edit: lines::Edit) {
+    undo_point(ui, id, text);
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-    let mut undo = state.undoer();
-    undo.add_undo(&(selection, text.clone()));
-    state.set_undoer(undo);
-    let after = edit.apply(text, bytes);
+    let range = bytes(text, selection);
+    let after = edit.apply(text, range);
     let cursor = |at| CCursor::new(text[..at].chars().count());
     let mut next = CCursorRange::two(cursor(after.start), cursor(after.end));
-    if selection.primary.index < selection.secondary.index {
+    if selection.is_some_and(|s| s.primary.index < s.secondary.index) {
         std::mem::swap(&mut next.primary, &mut next.secondary);
     }
     state.cursor.set_char_range(Some(next));
     state.store(ui.ctx(), id);
-    ui.data_mut(|d| d.insert_temp(id.with("markdown-reveal"), true));
     ui.ctx().request_repaint();
-    true
 }
 
 /// How the user sent the message: with Enter, or with Cmd/Ctrl+Enter.
@@ -276,8 +301,7 @@ pub(super) fn show(
                     .map(|key| (key, false))
             }
         })
-        && let Some(selection) =
-            egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())
+        && let Some(selection) = selected(ui, id)
         && change(ui, id, text, selection, Some(key), shift, false)
     {
         ui.input_mut(|i| {
@@ -294,14 +318,30 @@ pub(super) fn show(
             keep_focus(ui, id);
         }
     }
+    // The key opens the list of languages of the code that the cursor is in.
+    let (modifiers, key) = code::KEY;
+    let pressed = |i: &egui::InputState| i.modifiers.matches_exact(modifiers) && i.key_pressed(key);
+    let asks = focused && !ime && !picker && markdown && ui.input(pressed);
+    let list_of = asks
+        .then(|| bytes(text, selected(ui, id)).start)
+        .and_then(|at| {
+            let source = style::read(ui, text);
+            let mut blocks = source.blocks.iter();
+            blocks.position(|b| (b.range.start..=b.range.end).contains(&at))
+        });
+    if list_of.is_some() {
+        ui.input_mut(|i| i.consume_key(modifiers, key));
+    }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let height = field.height(ui.fonts(|f| f.row_height(&font)));
     let held = (ime || Phase::get(ui, id) == Phase::Waiting).then(|| Styling::hold(ui, id));
+    let mut colors = code::Highlights::load(ui, id);
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
-        let job = Styling::layout(held.as_ref(), ui, text.as_str(), width, markdown);
+        let text = text.as_str();
+        let job = Styling::layout(held.as_ref(), ui, text, width, markdown, &mut colors);
         ui.fonts(|f| f.layout_job(job))
     };
-    let cursor = egui::ScrollArea::vertical()
+    let (cursor, chosen) = egui::ScrollArea::vertical()
         .id_salt(id.with("markdown-scroll"))
         .auto_shrink([false, true])
         .min_scrolled_height(height)
@@ -364,9 +404,21 @@ pub(super) fn show(
                 let at = output.galley.pos_from_cursor(cursor.primary);
                 ui.scroll_to_rect(at.translate(output.galley_pos.to_vec2()), None);
             }
-            output.cursor_range
+            let chosen = (editable && markdown)
+                .then(|| {
+                    let source = style::read(ui, text);
+                    code::languages(ui, id, text, &output, &source.blocks, list_of)
+                })
+                .flatten();
+            (output.cursor_range, chosen)
         })
         .inner;
+    colors.store(ui, id);
+    if let Some((range, language)) = chosen {
+        let edit = lines::Edit::single(range, language.to_owned());
+        make(ui, id, text, selected(ui, id), edit);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     if let (Some(shift), Some(selection)) = (enter, cursor) {
         if change(
             ui,
@@ -394,6 +446,7 @@ pub(super) fn hint(ctx: &egui::Context, enter: &str, command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod code;
     mod ime;
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};

@@ -122,6 +122,8 @@ fn quotes(line: &str, limit: usize) -> (&str, usize) {
 #[derive(Clone, Copy)]
 pub(super) struct Fence<'a> {
     pub open: usize,
+    /// The rest of its line, which names the language.
+    pub info: &'a str,
     marker: &'a str,
     quote: &'a str,
     depth: usize,
@@ -179,6 +181,7 @@ impl<'a> Fence<'a> {
         }
         Some(Self {
             open: index,
+            info: &info[length..],
             marker: &info[..length],
             quote,
             depth,
@@ -188,7 +191,8 @@ impl<'a> Fence<'a> {
         })
     }
 
-    fn body(self, line: &str) -> Option<&str> {
+    /// The code of a line in the block.
+    pub fn body(self, line: &str) -> Option<&str> {
         let (prefix, depth) = quotes(line, self.depth);
         if depth != self.depth || columns(leading(line)) < self.outer {
             return None;

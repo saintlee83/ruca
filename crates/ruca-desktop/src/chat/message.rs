@@ -381,7 +381,7 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                         ui.style(),
                         &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
                         text,
-                        language,
+                        crate::markdown::language(language),
                     );
                     if wrapped {
                         job.wrap.break_anywhere = true;

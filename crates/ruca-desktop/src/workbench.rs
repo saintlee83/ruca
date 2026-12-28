@@ -40,7 +40,7 @@ pub(crate) mod terminal_app;
 mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
-mod text_layout;
+pub(crate) mod text_layout;
 pub(crate) mod typing;
 mod word_wrap;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
