@@ -1,5 +1,5 @@
 use super::*;
-use crate::conflicts::tests::{page, repository, wait};
+use crate::conflicts::tests::{repository, settled, wait, window};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{fs, io, path::Path};
 
@@ -23,10 +23,7 @@ fn no_marker_single_marker_and_invalidated_choices_wrap_like_the_editor() {
     assert_eq!(next(Some(2), 3, false), Some(0));
     assert_eq!(next(Some(0), 3, true), Some(2));
     let text = "<<<<<<< HEAD\nmine\n======= also mine\n=======\ntheirs\n>>>>>>> end\n";
-    assert_eq!(
-        split(text, WIDTH).found[0].current,
-        "mine\n======= also mine\n"
-    );
+    assert_eq!(split(text, WIDTH).found[0].side(false), 1..3);
     assert!(
         split("<<<<<<< left\nours\n>>>>>>> right\n", WIDTH)
             .found
@@ -80,7 +77,7 @@ fn source_reveals_only_the_marker_even_after_unicode_and_repeated_single_hits() 
 }
 
 #[test]
-fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_per_file()
+fn review_reveals_distant_conflicts_in_both_directions_and_keeps_a_separate_place_per_file()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let original = example(12);
@@ -92,7 +89,7 @@ fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_pe
             ("second", b"123", Some(second.as_bytes())),
         ],
     );
-    let mut h = page(root.path(), &repo);
+    let mut h = window(root.path(), &repo);
     wait(&mut h, "1 / 12");
     for (button, number) in [
         ("Previous conflict", 12),
@@ -104,8 +101,8 @@ fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_pe
         h.get_by_label(&format!("{number} / 12"));
         let rect = h.get_by_label(&format!("Conflict {number} of 12")).rect();
         assert!(
-            rect.top() > 40. && rect.bottom() < 420.,
-            "card {number}: {rect:?}"
+            rect.top() > 150. && rect.bottom() < 780.,
+            "conflict {number}: {rect:?}"
         );
     }
     h.get_by_label("second  ·  Both modified").click();
@@ -118,7 +115,7 @@ fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_pe
     wait(&mut h, "2 / 12");
     assert_eq!(fs::read_to_string(repo.join("first"))?, original);
     fs::write(repo.join("first"), "<<<<<<< incomplete\n")?;
-    h.state_mut().state += 1;
+    h.state_mut().review.invalidate();
     wait(&mut h, "cannot be sure where");
     assert!(h.query_by_label("Next conflict").is_none());
     assert!(h.query_by_label("Mark resolved").is_none());
@@ -177,10 +174,8 @@ fn a_wide_block_keeps_shorter_marker_lines_as_content_on_both_sides() {
     );
     let blocks = split(&text, WIDTH).found;
     assert_eq!(blocks.len(), 1);
-    assert_eq!(blocks[0].current, left);
-    assert_eq!(blocks[0].incoming, right);
-    assert_eq!(
-        crate::conflicts::settle(&text, &blocks[0], crate::conflicts::Take::Both),
-        format!("{left}{right}")
-    );
+    let taken = |take| settled(&text, &blocks[0], take);
+    use crate::conflicts::Take::{Both, Current, Incoming};
+    assert_eq!([Current, Incoming].map(taken), [left, right]);
+    assert_eq!(taken(Both), format!("{left}{right}"));
 }

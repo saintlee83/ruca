@@ -1,5 +1,5 @@
 //! Monaco's Go to Line/Column of Orca's editor: a colon and a place, typed into Go to file.
-use super::{Desktop, Page, Tab, find};
+use super::{Desktop, Page, find};
 use crate::controls::PaletteRow;
 use eframe::egui::{Context, Id};
 
@@ -70,15 +70,13 @@ pub(super) fn in_find(ctx: &Context, id: Id) -> bool {
 impl Desktop {
     /// Whether the keys are the editor's: a shell and other fields have their own use of them.
     pub(super) fn line_shortcut_available(&self, ctx: &Context) -> bool {
-        let (Page::Workbench, Some(root), Some(Tab::File(file))) =
-            (&self.page, &self.workspace, self.front_tab())
-        else {
+        let (Page::Workbench, Some((_, id))) = (&self.page, self.front_editor()) else {
             return false;
         };
         if self.header_rename.is_some() || eframe::egui::Popup::is_any_open(ctx) {
             return false;
         }
-        let own = fields(self.benches[root].editor_id(root, file));
+        let own = fields(id);
         ctx.memory(|m| m.focused()).is_none_or(|field| {
             ctx.data(|d| d.get_temp::<[Id; 5]>(own))
                 .is_some_and(|own| own.contains(&field))
@@ -88,12 +86,10 @@ impl Desktop {
     /// Whether the text of the editor in front has the keyboard, or its Find bar. A rendered
     /// note is no code.
     pub(super) fn code_has_keyboard(&self, ctx: &Context) -> bool {
-        let (Page::Workbench, Some(root), Some(Tab::File(file))) =
-            (&self.page, &self.workspace, self.front_tab())
-        else {
+        let (Page::Workbench, Some((_, id))) = (&self.page, self.front_editor()) else {
             return false;
         };
-        let own = fields(self.benches[root].editor_id(root, file));
+        let own = fields(id);
         let own = ctx.data(|d| d.get_temp::<[Id; 5]>(own));
         let focused = ctx.memory(|m| m.focused());
         own.zip(focused)
@@ -104,11 +100,11 @@ impl Desktop {
 
     /// Has the editor in front show the place a query names.
     pub(crate) fn go_to_line(&self, ctx: &Context, query: &str) {
-        if let (Some(root), Some(Tab::File(file))) = (&self.workspace, self.front_tab())
+        if let Some((_, id)) = self.front_editor()
             && let Some((line, column)) = place(query)
             && let Some(at) = crate::terminal::SourcePosition::from_one_based(line, column)
         {
-            self.go_to(ctx, root, file, at);
+            ctx.data_mut(|d| d.insert_temp(id.with("terminal-position"), at));
             ctx.request_repaint();
         }
     }

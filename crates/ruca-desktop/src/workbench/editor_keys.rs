@@ -206,24 +206,28 @@ fn context(file: &Path, text: &str, selected: Range<usize>) -> Option<String> {
 impl Desktop {
     /// The document of the file in front, and its editor.
     fn front_file(&self) -> Option<(Id, &Document)> {
-        let (Some(root), Some(Tab::File(file))) = (&self.workspace, self.front_tab()) else {
-            return None;
-        };
+        let (file, id) = self.front_editor()?;
         let documents = &self.explorer.as_ref()?.documents;
-        let doc = documents.iter().find(|doc| doc.path == *file)?;
-        Some((self.benches[root].editor_id(root, file), doc))
+        let doc = documents.iter().find(|doc| doc.path == file)?;
+        Some((id, doc))
+    }
+
+    /// Whether the front file is in a tab of its own. The conflict review only has its source.
+    fn in_own_tab(&self) -> bool {
+        matches!(self.front_tab(), Some(Tab::File(_)))
     }
 
     /// Whether the front file is compared with the committed one.
     fn front_changes(&self, file: &Path) -> bool {
         let tabs = self.workspace.as_ref().and_then(|w| self.benches.get(w));
-        tabs.is_some_and(|tabs| tabs.changes.contains_key(file))
+        self.in_own_tab() && tabs.is_some_and(|tabs| tabs.changes.contains_key(file))
     }
 
     /// The file in front, unless a preview is shown in the place of its source.
     fn front_source(&self) -> Option<&Document> {
         let (_, doc) = self.front_file()?;
         let rendered = is_markdown(&doc.path)
+            && self.in_own_tab()
             && self.previews.contains(&doc.path)
             && !self.front_changes(&doc.path);
         (!rendered).then_some(doc)
@@ -286,7 +290,8 @@ impl Desktop {
 
     /// Whether a search is for the rendered text of the file in front.
     fn searches_preview(&self, ctx: &Context, id: Id, file: &Path) -> bool {
-        !self.front_changes(file)
+        self.in_own_tab()
+            && !self.front_changes(file)
             && (self.previews.contains(file)
                 || self.side_previews.contains(file) && preview_find::owns(ctx, id))
     }

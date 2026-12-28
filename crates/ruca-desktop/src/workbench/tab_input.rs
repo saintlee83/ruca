@@ -141,8 +141,7 @@ impl Desktop {
         ) else {
             return false;
         };
-        let find = matches!(tab, Tab::File(file)
-            if go_to_line::in_find(ctx, self.benches[workspace].editor_id(workspace, file)));
+        let find = (self.front_editor()).is_some_and(|(_, id)| go_to_line::in_find(ctx, id));
         if !(find || self.owns_tab_input(owner)) || egui::TextEdit::load_state(ctx, owner).is_none()
         {
             return false;

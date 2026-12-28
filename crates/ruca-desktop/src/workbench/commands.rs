@@ -160,7 +160,7 @@ impl Desktop {
             Command::SplitRight | Command::SplitDown => pane.is_some(),
             Command::NextPane | Command::PreviousPane | Command::ExpandPane => several,
             Command::ToggleChangesView => self.changes_file().is_some(),
-            Command::GoToLine => matches!(tab, Some(Tab::File(_))),
+            Command::GoToLine => tab.is_some() && self.front_editor().is_some(),
             Command::Find => match tab {
                 Some(
                     Tab::Terminal(_)
@@ -174,6 +174,7 @@ impl Desktop {
                     | Tab::Graph,
                 ) => true,
                 Some(Tab::Changes) => self.review.finds(),
+                Some(Tab::Conflicts) => self.front_editor().is_some(),
                 _ => false,
             },
             Command::ClearTerminal

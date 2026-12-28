@@ -31,7 +31,7 @@ mod sections;
 mod stack;
 pub(crate) use stack::{Around, Stack};
 mod tree;
-mod unchanged;
+pub(crate) mod unchanged;
 use crate::editor_text;
 use crate::job::Job;
 use crate::theme::{self, Palette};
@@ -845,7 +845,9 @@ impl DiffView {
                         {
                             let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
                             shapes.push(Shape::rect_filled(band, 0, p.hover(p.background)));
-                            action = unchanged::draw(ui, band, fold).or(action.take());
+                            action = unchanged::draw(ui, band, fold)
+                                .map(header::Action::Lines)
+                                .or(action.take());
                         }
                         if first_row && self.pictures.height(kept.get(index)).is_some() {
                             let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
@@ -1293,7 +1295,9 @@ impl DiffView {
                 if let Some(band) = sides.rows.get(fold.at).and_then(|row| band_for(*row))
                     && band.intersects(clip)
                 {
-                    action = unchanged::draw(ui, band, fold).or(action.take());
+                    action = unchanged::draw(ui, band, fold)
+                        .map(header::Action::Lines)
+                        .or(action.take());
                 }
             }
             if let Some(surface) = modified.filter(|_| self.notes) {

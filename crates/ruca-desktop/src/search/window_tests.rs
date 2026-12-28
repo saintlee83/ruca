@@ -1,6 +1,6 @@
 //! Searches driven through the window, from the shortcut to the match in the editor.
 use super::*;
-use crate::{controls::spoken::tests::heard, tests::window};
+use crate::{controls::spoken::tests::heard, tabs::Tab, tests::window};
 use egui::{Event, PointerButton};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::fs;

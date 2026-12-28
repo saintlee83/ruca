@@ -6,6 +6,7 @@ pub(crate) use agent_fork::AgentFork;
 mod brackets;
 pub(crate) mod changes_mode;
 mod commands;
+pub(crate) mod conflict_blocks;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
@@ -662,10 +663,12 @@ impl Desktop {
     /// Keeps the tab list true to what is open: every document has a tab, tabs whose content is
     /// gone leave, and the editor follows the file tab in front.
     fn settle_tabs(&mut self) {
+        self.settle_review();
         let Some(workspace) = &self.workspace else {
             return;
         };
         let git = self.is_git();
+        let review = self.conflict_reviews.get(workspace);
         let tabs = self.benches.entry(workspace.clone()).or_default();
         if let Some(explorer) = &mut self.explorer {
             for index in [Some(tabs.front), tabs.beside()].into_iter().flatten() {
@@ -692,6 +695,7 @@ impl Desktop {
                 .list
                 .iter()
                 .any(|t| matches!(t, Tab::File(p) if p == &document.path))
+                && !review.is_some_and(|review| review.holds(&document.path))
             {
                 tabs.list.push(Tab::File(document.path.clone()));
             }
@@ -712,12 +716,13 @@ impl Desktop {
         let beside = tabs.beside().and_then(|side| tabs.list.get(side));
         let shown = [tabs.front(), beside].into_iter().flatten();
         let file = shown.filter_map(|tab| match tab {
-            Tab::File(path) => Some(path),
+            Tab::File(path) => Some(path.as_path()),
+            Tab::Conflicts => review?.file(),
             _ => None,
         });
         if let Some(path) = { file }.next()
             && let Some(explorer) = &mut self.explorer
-            && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
+            && let Some(active) = explorer.documents.iter().position(|d| d.path == path)
         {
             explorer.active = active;
         }
@@ -739,6 +744,7 @@ impl Desktop {
 
     /// Closes a tab the way its kind requires: sessions stop, files pass the unsaved prompt.
     pub(crate) fn close_tab(&mut self, workspace: &Path, index: usize) {
+        let unsaved = self.unsaved_in_review(workspace);
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
@@ -771,6 +777,12 @@ impl Desktop {
                 tabs.close(index);
             }
             Some(Tab::Terminal(_)) => self.remove_terminal_tab(workspace, index, true),
+            Some(Tab::Conflicts) if unsaved.is_some() => {
+                self.next = unsaved.map(|path| Navigation::CloseFile {
+                    workspace: workspace.to_owned(),
+                    path,
+                });
+            }
             Some(_) => {
                 let closed = tabs.close(index);
                 if matches!(closed, Tab::Graph) {
@@ -1439,6 +1451,7 @@ impl Desktop {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
+        let reviewed = self.unsaved_in_review(&workspace).is_some();
         let Some(tabs) = self.benches.get_mut(&workspace) else {
             return;
         };
@@ -1593,7 +1606,8 @@ impl Desktop {
                     // The other group's selected tab, while the keyboard is in this one.
                     unfocused: fronts.is_some() && tabs.in_group(tabs.front) != second,
                     close: Some(close_hint),
-                    dirty: document.is_some_and(|d| d.dirty()),
+                    dirty: document.is_some_and(|d| d.dirty())
+                        || reviewed && matches!(tab, Tab::Conflicts),
                     editing: editor.as_ref().is_some_and(|edit| edit.key == tab.key()),
                 },
                 editable_file,
@@ -2421,19 +2435,7 @@ impl Desktop {
                 };
                 self.browser_panel(ui, &path, id, focused, &running);
             }
-            Some(Tab::Conflicts) => {
-                let review = self
-                    .conflict_reviews
-                    .entry(path.clone())
-                    .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
-                match review.show(ui, &self.store, self.review.file_generation) {
-                    Some(crate::conflicts::Ask::Open(file)) => {
-                        self.next = Some(Navigation::File(file))
-                    }
-                    Some(crate::conflicts::Ask::Changed) => self.review.invalidate(),
-                    None => {}
-                }
-            }
+            Some(Tab::Conflicts) => self.conflicts_tab(ui, &path, focused),
             Some(Tab::Graph) => {
                 use crate::history::{CommitDiff, Graph, Open};
                 let graph = self
@@ -2536,7 +2538,7 @@ impl Desktop {
             }
             Some(Tab::File(file)) => {
                 let file = file.clone();
-                self.file_editor(ui, &path, &file, focused);
+                self.file_editor(ui, &path, &file, focused, None);
             }
             Some(Tab::Image(file)) => {
                 let file = file.clone();
@@ -2668,18 +2670,25 @@ impl Desktop {
             .as_deref()
             .and_then(|tabs| tabs.untitled.get(&doc.path))
             .is_some_and(|note| note.owns(doc));
-        let markdown = is_markdown(&doc.path);
+        // The review shows the conflicts of the text itself.
+        let plain = view.conflicts.is_none();
+        let markdown = is_markdown(&doc.path) && plain;
         let allowed = git
+            && plain
             && self
                 .workspace
                 .as_deref()
                 .is_some_and(|root| changes_mode::available(root, doc, untitled));
-        if !allowed && let Some(tabs) = tabs.as_deref_mut() {
+        if !allowed
+            && plain
+            && let Some(tabs) = tabs.as_deref_mut()
+        {
             tabs.changes.remove(&doc.path);
         }
-        let mut changes = tabs
-            .as_deref()
-            .is_some_and(|t| t.changes.contains_key(&doc.path));
+        let mut changes = allowed
+            && tabs
+                .as_deref()
+                .is_some_and(|t| t.changes.contains_key(&doc.path));
         let mut requested = None;
         let mut preview = markdown && !changes && self.previews.contains(&doc.path);
         if focused {
@@ -2722,7 +2731,7 @@ impl Desktop {
             .unwrap_or_default();
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let mut show_html = false;
-        let html = crate::browser::html(&doc.path);
+        let html = crate::browser::html(&doc.path) && plain;
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty() || untitled, "Save").clicked();
@@ -3196,10 +3205,20 @@ impl Desktop {
         let known = known.filter(|_| !edited);
         // Explorer can open this file before either Git surface is mounted.
         let conflicts = known.is_none_or(|l| l.conflicts);
-        let conflicts = if conflicts { doc.text.as_str() } else { "" };
+        let conflicts = if conflicts && plain {
+            doc.text.as_str()
+        } else {
+            ""
+        };
         if let Some(marker) = crate::conflicts::editor_navigation(ui, id, conflicts) {
             reveal = Some(marker);
             focus = true;
+        }
+        if let Some(blocks) = &mut view.conflicts {
+            reveal = blocks.jumped(&doc.text).or(reveal);
+            if focused {
+                conflict_blocks::Blocks::take_undo(ui, id.with("source"));
+            }
         }
         // A line asked for, once its file is the one shown.
         if focused
@@ -3230,17 +3249,21 @@ impl Desktop {
             reveal = Some(problem);
             focus = true;
         }
-        let mut display = self.workspace.as_deref().and_then(|root| {
-            let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
-            mode.sought |= reveal.is_some();
-            mode.prepare(
-                ui,
-                root,
-                doc,
-                self.review.file_generation,
-                &mut self.settings.split_diff,
-            )
-        });
+        let mut display = self
+            .workspace
+            .as_deref()
+            .filter(|_| plain)
+            .and_then(|root| {
+                let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
+                mode.sought |= reveal.is_some();
+                mode.prepare(
+                    ui,
+                    root,
+                    doc,
+                    self.review.file_generation,
+                    &mut self.settings.split_diff,
+                )
+            });
         if reveal.is_some()
             && let Some(display) = &mut display
         {
@@ -3302,9 +3325,12 @@ impl Desktop {
         let show_whitespace = self.settings.show_whitespace;
         let folding = display.is_none();
         let folds_id = id.with("folds");
-        let mut folds = ui
-            .data_mut(|d| d.remove_temp::<folding::Folds>(folds_id))
-            .unwrap_or_default();
+        let mut folds = match &mut view.conflicts {
+            Some(blocks) => std::mem::take(&mut blocks.folds),
+            None => ui
+                .data_mut(|d| d.remove_temp::<folding::Folds>(folds_id))
+                .unwrap_or_default(),
+        };
         if let Some(range) = &reveal
             && let (Some(before), Some(shown)) =
                 (doc.text.get(..range.start), doc.text.get(range.clone()))
@@ -3344,6 +3370,9 @@ impl Desktop {
                     if let Some(view) = display.as_mut() {
                         view.layout(ui, galley, split, wrap_width)
                     } else {
+                        if let Some(blocks) = &mut view.conflicts {
+                            blocks.sync(ui, &galley, &mut folds);
+                        }
                         folds.layout(ui, galley)
                     }
                 };
@@ -3429,6 +3458,11 @@ impl Desktop {
                     parent.painter().set(comparison, egui::Shape::Vec(backdrop));
                 } else if let Some(find) = find {
                     find.removed = find::Removed::default();
+                }
+                if let Some(blocks) = &mut view.conflicts {
+                    let can = focused && !doc.read_only;
+                    let under = blocks.draw(parent, &output, laid, &mut folds, wrap.edge, can);
+                    parent.painter().set(comparison, egui::Shape::Vec(under));
                 }
                 if folding {
                     folds.step_over(ui, &mut output, caret);
@@ -3708,7 +3742,12 @@ impl Desktop {
         wrap.finish(ui);
         kept.problems.show(ui, id, pane, &doc.text);
         kept.store(ui.ctx(), id);
-        ui.data_mut(|d| d.insert_temp(folds_id, folds));
+        if let Some(blocks) = &mut view.conflicts {
+            blocks.folds = folds;
+            edited |= blocks.settle(ui.ctx(), id.with("source"), &mut doc.text);
+        } else {
+            ui.data_mut(|d| d.insert_temp(folds_id, folds));
+        }
         if edited {
             self.edited_at = Some(std::time::Instant::now());
         }
@@ -4307,7 +4346,7 @@ impl Desktop {
         if command == Command::Find && self.find_in_browser(ctx) {
             return;
         }
-        if command == Command::GoToLine && !matches!(self.front_tab(), Some(Tab::File(_))) {
+        if command == Command::GoToLine && self.front_editor().is_none() {
             return;
         }
         if matches!(command, Command::QuickOpen | Command::GoToLine) {
@@ -4420,7 +4459,7 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
             }
             (Command::Find, None) => match tabs.front() {
-                Some(Tab::File(_)) => self.open_find(ctx, false),
+                Some(Tab::File(_) | Tab::Conflicts) => self.open_find(ctx, false),
                 Some(Tab::Draft(id)) if self.page == Page::Workbench => {
                     tabs.chat_draft(*id, &self.installed_agents).open_find();
                 }

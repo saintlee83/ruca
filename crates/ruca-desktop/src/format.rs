@@ -130,6 +130,12 @@ pub(crate) struct Formatting {
     job: Job<Option<String>>,
 }
 
+impl Formatting {
+    pub fn of(&self, workspace: &Path, path: &Path) -> bool {
+        self.path == path && self.workspace == workspace
+    }
+}
+
 impl Desktop {
     /// Runs the project's formatter, when it has one, over an open file that was just saved.
     /// Only a save by hand does this: text that changes under the cursor while typing is
@@ -145,8 +151,7 @@ impl Desktop {
             return;
         };
         // A newer save of the file takes the place of the one still being formatted.
-        self.formatting
-            .retain(|other| other.path != path || other.workspace != *workspace);
+        self.formatting.retain(|other| !other.of(workspace, path));
         let (store, project) = (self.store.clone(), project.path.clone());
         let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.clone());
         self.formatting.push(Formatting {

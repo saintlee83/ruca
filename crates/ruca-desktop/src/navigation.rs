@@ -133,11 +133,17 @@ impl Desktop {
         workspace: &std::path::Path,
         path: &std::path::Path,
     ) {
-        if let Some(tabs) = self.benches.get(workspace)
-            && matches!(tabs.front(),Some(Tab::File(p)) if p == path)
-            && !self.previews.contains(path)
-        {
-            let id = tabs.editor_id(workspace, path);
+        let Some(tabs) = self.benches.get(workspace) else {
+            return;
+        };
+        let id = match tabs.front() {
+            Some(Tab::File(p)) if p == path && !self.previews.contains(path) => {
+                Some(tabs.editor_id(workspace, path))
+            }
+            Some(Tab::Conflicts) => Some(crate::conflicts::editor_id(workspace, path)),
+            _ => None,
+        };
+        if let Some(id) = id {
             ctx.data_mut(|data| data.insert_temp(id.with("resume-source"), true));
             ctx.request_repaint();
         }
@@ -541,19 +547,22 @@ impl Desktop {
             Navigation::Reload => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.reload().err().map(|e| e.to_string());
+                    self.review.invalidate();
                 }
-                if let (Some(workspace), Some(Tab::File(file))) =
-                    (&self.workspace, self.front_tab())
-                {
+                if let (Some(workspace), Some((file, _))) = (&self.workspace, self.front_editor()) {
                     self.focus_opened_file(ctx, workspace, file);
                 }
             }
             Navigation::CloseFile { workspace, path } => {
+                // What only the conflict review has closes with that, once none of it is unsaved.
+                let review = self.conflict_reviews.get(&workspace);
+                let review = review.is_some_and(|review| review.holds(&path));
                 if let Some(tabs) = self.benches.get(&workspace)
-                    && let Some(index) = tabs
-                        .list
-                        .iter()
-                        .position(|t| matches!(t, Tab::File(p) if *p == path))
+                    && let Some(index) = tabs.list.iter().position(|t| match t {
+                        Tab::File(p) => *p == path,
+                        Tab::Conflicts => review,
+                        _ => false,
+                    })
                     && self
                         .explorer
                         .as_ref()
