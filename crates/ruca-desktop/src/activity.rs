@@ -8,6 +8,7 @@ mod view;
 use crate::Desktop;
 use crate::controls;
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::tabs::Tab;
 use crate::theme;
@@ -529,8 +530,13 @@ impl Desktop {
             self.open_automation(id);
             return true;
         }
-        // One whose disk does not answer is not gone.
-        if ruca_workspace::reach::answers(&workspace).is_ok() && !workspace.is_dir() {
+        // One whose disk does not answer is not gone, and is waited for once it opens.
+        let place = workspace.clone();
+        let gone = Job::start(&egui::Context::default(), move || {
+            ruca_workspace::reach::answers(&place)?;
+            Ok(!place.is_dir())
+        });
+        if matches!(gone.settle(crate::reach::glance()), Some(Ok(true))) {
             return false;
         }
         if self.workspace.as_ref() == Some(&workspace) {

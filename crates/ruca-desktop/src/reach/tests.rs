@@ -393,3 +393,24 @@ fn a_project_that_was_removed_does_not_open_when_its_disk_answers() -> io::Resul
     assert!(open(&h, "alpha") && h.state().reach.way.is_none());
     Ok(())
 }
+
+#[test]
+fn a_notification_of_a_silent_disk_does_not_hold_the_window_up() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let mut h = window(store)?;
+    until(&mut h, "all are listed", |h| {
+        open(h, "alpha") && listed(h, "beta")
+    });
+    let beta = root.path().canonicalize()?.join("beta");
+    let away = Away::new(&beta)?;
+    let target = (beta, crate::activity::ThreadKey::Terminal(Uuid::nil()));
+    let began = Instant::now();
+    assert!(h.state_mut().open_notified(target));
+    assert!(began.elapsed() < LIMIT);
+    h.run_steps(4);
+    h.get_by_label("Waiting for the disk of beta");
+    away.end()?;
+    until(&mut h, "beta opens", |h| open(h, "beta"));
+    Ok(())
+}
