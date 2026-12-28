@@ -6,7 +6,7 @@ use crate::{
     git,
     index::{
         activity,
-        remote::{Failure, config, lines, safe_name},
+        remote::{AGREED, Failure, config, lines, safe_name},
     },
     invalid,
 };
@@ -16,6 +16,10 @@ use std::{io, path::Path};
 
 /// The setting of a remote that names the pull request it was made for, as `owner/name#7`.
 const PULL: &str = "rucaPull";
+
+/// Before the name of the branch that a plain `git push` sends to such a remote, until the user
+/// agreed to the place in Ruca. There is no such ref, so Git refuses and shows this name.
+const ASKS: &str = "refs/ruca/agree-in-ruca-first/";
 
 const KEPT: &str = "Nothing was pushed, and your commits stay in this workspace. To publish them as a branch of origin instead, run git push origin HEAD in a terminal.";
 
@@ -51,7 +55,7 @@ fn server(_: &Path) -> io::Result<(String, Option<String>)> {
     Ok((server, Some("test".into())))
 }
 
-/// The address as GitHub gives it, in the one of two ways that the user's Git reaches it by.
+/// The address as GitHub gives it.
 fn address(name: &str, web: bool) -> String {
     let start = if web {
         "https://github.com/"
@@ -168,7 +172,7 @@ impl Fork {
     pub fn connect(&self, profile: &Path, path: &Path, local: &str) -> io::Result<()> {
         let _mutation = activity::begin_in(profile, path)?;
         git::check_branch(path, local)?;
-        let web = web(path)?;
+        let start = start(path);
         let (branch, owner) = (&self.branch, self.name.split('/').next());
         let plain = |c: char| match c.is_ascii_alphanumeric() {
             true => c.to_ascii_lowercase(),
@@ -184,10 +188,9 @@ impl Fork {
             debug_assert!(safe_name(&remote));
             let tracking = format!("refs/remotes/{remote}/{branch}");
             let mut wanted = [
-                ("url", address(&self.name, web)),
+                ("url", format!("{start}{}.git", self.name)),
                 ("fetch", format!("+refs/heads/{branch}:{tracking}")),
-                // For a plain `git push`, which otherwise refuses a branch of another name.
-                ("push", format!("refs/heads/{local}:refs/heads/{branch}")),
+                ("push", format!("{ASKS}{local}:refs/heads/{branch}")),
                 ("tagopt", "--no-tags".into()),
                 // Else `git fetch --all` fails once the fork is gone.
                 ("skipfetchall", "true".into()),
@@ -195,7 +198,13 @@ impl Fork {
             ]
             .map(|(key, value)| (key.to_ascii_lowercase(), value));
             wanted.sort();
-            let there = settings(path, &remote)?;
+            let mut there = settings(path, &remote)?;
+            // Nobody agreed for the new branch, whatever goes for the one that had its name.
+            for (_, value) in there.iter_mut().filter(|(key, _)| key == "push") {
+                if *value == format!("refs/heads/{local}:refs/heads/{branch}") {
+                    *value = format!("{ASKS}{local}:refs/heads/{branch}");
+                }
+            }
             // One that an earlier workspace left can be taken again.
             if there.is_empty() || there == wanted {
                 return self.write(path, local, &remote, &tracking, &wanted, there.is_empty());
@@ -232,8 +241,13 @@ impl Fork {
         let run = |args: &[&str]| git::checked(git::git(path).args(args).output()?).map(drop);
         let set = |key: &str, value: &str| run(&["config", "--local", key, value]);
         let written = (|| {
-            for (key, value) in settings.iter().filter(|_| new) {
+            for (key, value) in settings.iter().filter(|(key, _)| new || key == "push") {
                 set(&format!("remote.{remote}.{key}"), value)?;
+            }
+            // Not every tool that deletes a branch takes its settings away.
+            let agreed = format!("branch.{local}.{AGREED}");
+            if config(path, &agreed)?.is_some() {
+                run(&["config", "--local", "--unset-all", &agreed])?;
             }
             // GitHub just said that the branch is there, so nothing has to be fetched for it.
             run(&["update-ref", tracking, &self.head])?;
@@ -255,15 +269,33 @@ impl Fork {
     }
 }
 
-/// Whether the user's Git pushes to GitHub over HTTPS and not SSH.
-fn web(path: &Path) -> io::Result<bool> {
-    for remote in ["origin", "upstream"] {
-        let address = lines(path, &["remote", "get-url", "--push", "--", remote]);
-        if let Some(address) = address.ok().filter(|a| repository_name(a).is_some()) {
-            return Ok(address.contains("://") && !address.to_ascii_lowercase().contains("ssh://"));
+/// What an address on GitHub starts with, up to the owner, in the way the user's Git pushes there.
+fn start(path: &Path) -> String {
+    let address = |remote| lines(path, &["remote", "get-url", "--push", "--", remote]).ok();
+    let mut starts = ["origin", "upstream"].into_iter().filter_map(address);
+    let start = starts.find_map(|address| start_of(&address));
+    start.unwrap_or_else(|| "https://github.com/".into())
+}
+
+/// The same of one `address`. SSH keeps its host: that can be a name in the user's SSH
+/// configuration, which chooses the account. A user or password for HTTPS is left out.
+fn start_of(address: &str) -> Option<String> {
+    repository_name(address)?;
+    let (scheme, rest, end) = match address.split_once("://") {
+        Some((scheme, _)) if !scheme.to_ascii_lowercase().contains("ssh") => {
+            return Some("https://github.com/".into());
         }
-    }
-    Ok(true)
+        Some((_, rest)) => ("ssh://", rest, '/'),
+        None => ("", address, ':'),
+    };
+    let server = rest.split(end).next()?;
+    let secret = server
+        .split_once('@')
+        .is_some_and(|(user, _)| user.contains(':'));
+    Some(match secret {
+        true => "git@github.com:".into(),
+        false => format!("{scheme}{server}{end}"),
+    })
 }
 
 /// All that Git has for the remote, sorted.
@@ -291,6 +323,16 @@ fn settings(path: &Path, remote: &str) -> io::Result<Vec<(String, String)>> {
 /// The pull request that `remote` was made for.
 pub(crate) fn pull_of(path: &Path, remote: &str) -> io::Result<Option<String>> {
     config(path, &format!("remote.{remote}.{PULL}"))
+}
+
+/// Lets a plain `git push` go to `target` on `remote`, if that was made for a pull request, now
+/// that the user agreed to it for `branch`.
+pub(crate) fn agreed(path: &Path, branch: &str, remote: &str, target: &str) {
+    let key = format!("remote.{remote}.push");
+    if matches!(config(path, &key), Ok(Some(push)) if push.starts_with(ASKS)) {
+        let push = format!("refs/heads/{branch}:refs/heads/{target}");
+        let _ = lines(path, &["config", "--local", "--replace-all", &key, &push]);
+    }
 }
 
 /// What is no longer as it was when `remote` was made for `pull`, asked of GitHub. `target` is
@@ -330,10 +372,9 @@ fn changed(
         return Ok(Some(gone(pull)));
     };
     if !name.eq_ignore_ascii_case(&fork) {
-        let web = addresses.to_ascii_lowercase().starts_with("https://");
+        let start = start_of(&addresses).unwrap_or_default();
         return Ok(Some(format!(
-            "Pull request {pull} comes from {name} now, and not from {fork}. If that is the same fork under a new name, run git remote set-url {remote} {} in a terminal and try again.",
-            address(&name, web)
+            "Pull request {pull} comes from {name} now, and not from {fork}. If that is the same fork under a new name, run git remote set-url {remote} {start}{name}.git in a terminal and try again."
         )));
     }
     let Some(target) = target else {

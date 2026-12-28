@@ -162,8 +162,24 @@ fn the_workspace_pushes_to_the_contributors_branch_and_pulls_from_it() {
     assert_eq!(team, "refs/heads/main");
     assert_eq!(project.status(), "## pr-7-fix...pr-7-ada/patch-1");
 
-    // Git in a terminal does the same, and the project's folder has no part in it.
+    // Git in a terminal does the same once the user agreed, and the project's folder has no part
+    // in it.
     let second = project.commit("by hand");
+    git(
+        path,
+        &["push", "-q", "--dry-run", "pr-7-ada", "HEAD:patch-1"],
+    );
+    for how in ["simple", "upstream", "current", "matching"] {
+        let how = format!("push.default={how}");
+        for remote in [&[][..], &["pr-7-ada"]] {
+            let push = [&["-c", &how, "push"][..], remote].concat();
+            let out = crate::git::git(path).args(push).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("agree-in-ruca-first/pr-7-fix"), "{said}");
+            assert_eq!(project.there(), first);
+        }
+    }
+    to.agree(path);
     git(path, &["push", "-q"]);
     assert_eq!(project.there(), second);
     git(&project.repo, &["push", "-q", "pr-7-ada"]);
@@ -188,6 +204,48 @@ fn the_workspace_pushes_to_the_contributors_branch_and_pulls_from_it() {
     );
     transfer(path, Operation::Update(Bring::Configured), None, None).unwrap();
     assert_eq!(git(path, &["rev-parse", "HEAD"]), theirs);
+}
+
+#[test]
+fn an_answer_does_not_go_for_a_later_branch_of_the_same_name() {
+    let project = Project::connected();
+    let path = &*project.path;
+    let place = || push_destination(path).unwrap();
+    let push = || git(path, &["config", "remote.pr-7-ada.push"]);
+    place().agree(path);
+    assert_eq!(push(), "refs/heads/pr-7-fix:refs/heads/patch-1");
+    // The branch was deleted by a tool that leaves its settings, and is made again.
+    let fork = project.of(project.item()).unwrap().unwrap();
+    let profile = project.root.path().join("profile");
+    fork.connect(&profile, path, "pr-7-fix").unwrap();
+    assert_eq!(place().remote, "pr-7-ada");
+    assert!(place().asks(path));
+    assert!(push().starts_with(ASKS));
+
+    // Nor does it go for another pull request from the same branch.
+    place().agree(path);
+    assert!(!place().asks(path));
+    git(path, &["config", "remote.pr-7-ada.rucaPull", "team/app#9"]);
+    assert!(place().asks(path));
+}
+
+#[test]
+fn a_pull_takes_the_very_branch_that_was_named() {
+    let project = Project::new();
+    let path = &*project.path;
+    let ada = project.bare("ada/app.git");
+    git(&ada, &["branch", "+patch", "patch-1"]);
+    // Git takes a plus in front of a name for a forced fetch of the branch without it.
+    git(&ada, &["branch", "patch", "patch-1^"]);
+    git(&ada, &["branch", "-D", "patch-1"]);
+    let mut item = project.item();
+    item["head"]["ref"] = "+patch".into();
+    let fork = project.of(item).unwrap().unwrap();
+    let profile = project.root.path().join("profile");
+    fork.connect(&profile, path, "pr-7-fix").unwrap();
+    git(path, &["reset", "-q", "--hard", "HEAD^"]);
+    transfer(path, Operation::Pull { ff_only: true }, None, None).unwrap();
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), project.head);
 }
 
 #[test]
@@ -285,6 +343,24 @@ fn a_users_https_address_is_answered_by_one_without_a_password() {
     );
     let ours = ["config", "--get-regexp", "^(remote\\.pr-7|branch\\.pr-7)"];
     assert!(!git(path, &ours).contains("secret"));
+
+    for (address, start) in [
+        ("git@github.com:team/app.git", Some("git@github.com:")),
+        // SSH keeps the host, by which the user's configuration chooses the key.
+        (
+            "ssh://git@ssh.github.com:443/team/app.git",
+            Some("ssh://git@ssh.github.com:443/"),
+        ),
+        (
+            "ssh://me:secret@github.com/team/app",
+            Some("git@github.com:"),
+        ),
+        ("git://github.com/team/app", Some("https://github.com/")),
+        ("https://evil.example/team/app.git", None),
+        ("ext::sh -c github.com:team/app", None),
+    ] {
+        assert_eq!(start_of(address).as_deref(), start, "{address}");
+    }
 }
 
 #[test]
@@ -451,4 +527,132 @@ fn a_refusal_and_a_missing_fork_say_what_to_do() {
     );
     // A fork that is gone does not break this for the others.
     git(path, &["fetch", "-q", "--all"]);
+}
+
+/// All refs on the server but the pull request's, with where they are.
+fn others(project: &Project) -> String {
+    let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    let repos = ["team/app.git", "ada/app.git", "eve/app.git"];
+    let refs = repos.map(|name| format!("{name}\n{}\n", git(&project.bare(name), &refs)));
+    refs.concat().replace(&project.there(), "")
+}
+
+#[test]
+fn no_setting_leads_a_push_to_anything_but_the_branch() {
+    let project = Project::connected();
+    let path = &*project.path;
+    let eve = project.bare("eve/app.git");
+    std::fs::create_dir_all(&eve).unwrap();
+    git(&eve, &["init", "-q", "--bare", "-b", "main"]);
+    git(path, &["tag", "-a", "v1", "-m", "v1", "main"]);
+    let before = others(&project);
+    let to_eve = "git@github.com:eve/app.git";
+    let ada = "git@github.com:ada/app.git";
+    // Whether GitHub is asked, and whether the push goes on.
+    for (key, value, asked, pushed) in [
+        ("push.default", "matching", true, true),
+        ("push.followTags", "true", true, true),
+        ("remote.pr-7-ada.push", "+refs/*:refs/*", true, true),
+        ("remote.pr-7-ada.mirror", "true", true, false),
+        ("remote.pr-7-ada.pushurl", to_eve, true, false),
+        ("remote.pr-7-ada.pushurl", "ext::sh -c x", false, false),
+        ("remote.pr-7-ada.pushurl", "/tmp/ada/app.git", false, false),
+        ("remote.pr-7-ada.vcs", "ext", false, false),
+        (
+            "url.git@github.com:eve/.insteadOf",
+            "git@github.com:ada/",
+            true,
+            false,
+        ),
+        (
+            "url.git@github.com:eve/.pushInsteadOf",
+            "git@github.com:ada/",
+            true,
+            false,
+        ),
+        (
+            "url.file:///x/.pushInsteadOf",
+            "git@github.com:ada/",
+            false,
+            false,
+        ),
+    ] {
+        let (there, mine) = (project.there(), project.commit(key));
+        let old = git(path, &["config", "--get", "--default", "", key]);
+        git(path, &["config", key, value]);
+        let push = || transfer(path, PUSH, None, None);
+        let done = match asked {
+            true => with(vec![project.item()], push).0,
+            false => push(),
+        };
+        assert_eq!(done.is_ok(), pushed, "{key} {:?}", done.err());
+        let now = if pushed { mine } else { there };
+        assert_eq!(project.there(), now, "{key}");
+        assert_eq!(others(&project), before, "{key}");
+        match &*old {
+            "" => git(path, &["config", "--unset", key]),
+            old => git(path, &["config", key, old]),
+        };
+    }
+    // Two places at once.
+    for address in [ada, to_eve] {
+        git(
+            path,
+            &["config", "--add", "remote.pr-7-ada.pushurl", address],
+        );
+    }
+    assert!(transfer(path, PUSH, None, None).is_err());
+    assert_eq!(others(&project), before);
+}
+
+#[test]
+fn two_workspaces_and_a_rewritten_branch_lose_no_commit_of_anybody() {
+    let project = Project::connected();
+    let path = &*project.path;
+    let second = path.with_file_name("second");
+    let add = ["worktree", "add", "-q", "-b", "pr-7-again"];
+    let to = [second.to_str().unwrap(), &project.head];
+    git(&project.repo, &[&add[..], &to].concat());
+    let fork = project.of(project.item()).unwrap().unwrap();
+    let profile = project.root.path().join("profile");
+    fork.connect(&profile, &second, "pr-7-again").unwrap();
+    // The answer in one workspace is not one for the other.
+    push_destination(path).unwrap().agree(path);
+    let to = push_destination(&second).unwrap();
+    assert_eq!(to.remote, "pr-7-ada-2");
+    assert!(to.asks(&second));
+
+    let first = project.commit("first");
+    let push = |at: &Path| {
+        let push = || transfer(at, PUSH, None, None).map(drop);
+        with(vec![project.item()], push).0
+    };
+    push(path).unwrap();
+    git(&second, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    push(&second).unwrap_err();
+    assert_eq!(project.there(), first);
+
+    // Ada rewrites her branch.
+    let ada = project.bare("ada/app.git");
+    let tree = format!("{first}^{{tree}}");
+    let who = [
+        "-c",
+        "user.name=Ada",
+        "-c",
+        "user.email=ada@example.invalid",
+    ];
+    let args = ["commit-tree", &tree, "-p", "main", "-m", "again"];
+    git(
+        &ada,
+        &["fetch", "-q", project.repo.to_str().unwrap(), "main:main"],
+    );
+    let theirs = git(&ada, &[&who[..], &args].concat());
+    git(&ada, &["update-ref", "refs/heads/patch-1", &theirs]);
+    push(path).unwrap_err();
+    transfer(path, Operation::Fetch, None, None).unwrap();
+    assert!(project.status().ends_with("[ahead 2, behind 1]"));
+    let plan = || force::plan(path, &Online::default()).map(drop);
+    let refused = with(vec![project.item()], plan).0.unwrap_err();
+    assert!(refused.to_string().contains("someone else"), "{refused}");
+    assert_eq!(project.there(), theirs);
 }

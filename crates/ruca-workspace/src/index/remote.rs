@@ -558,6 +558,9 @@ pub(crate) fn push_target(path: &Path) -> io::Result<(String, String, String)> {
     Ok((current, remote, dest))
 }
 
+/// The setting of a branch with the place that the user agreed to.
+pub(crate) const AGREED: &str = "rucaPushTo";
+
 /// Where a push of the checked-out branch goes, for [`transfer`] to be told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
@@ -572,13 +575,13 @@ pub struct Destination {
     pub elsewhere: bool,
     /// The user's answer goes for later pushes too.
     pub once: bool,
-    /// Stands for the address, which can hold a password, and the branch there.
+    /// Stands for the address, which can hold a password, the branch there and the pull request.
     place: String,
 }
 
 impl Destination {
     fn agreed(&self) -> String {
-        format!("branch.{}.rucaPushTo", self.branch)
+        format!("branch.{}.{AGREED}", self.branch)
     }
 
     /// Whether the user has to agree to the place before the push.
@@ -595,6 +598,9 @@ impl Destination {
                 path,
                 &["config", "--local", "--replace-all", &key, &self.place],
             );
+            if self.pull.is_some() {
+                pull_fork::agreed(path, &self.branch, &self.remote, &self.target);
+            }
         }
     }
 }
@@ -623,11 +629,11 @@ pub fn push_destination(path: &Path) -> io::Result<Destination> {
         elsewhere: target != branch || others || pull.is_some(),
         once: pull.is_some() || !shared,
         repository: crate::github::repository_name(&address),
-        pull,
         place: format!(
             "{:x}",
-            Sha256::digest(format!("{address}\0{target}").as_bytes())
+            Sha256::digest(format!("{address}\0{target}\0{pull:?}").as_bytes())
         ),
+        pull,
         branch,
         remote,
         target,
@@ -746,7 +752,9 @@ pub fn transfer_online(
             {
                 args.push("--no-rebase");
             }
-            args.extend(["--", remote, dest]);
+            // By its whole name: a branch can start with a plus, and a tag can be called the same.
+            let source = format!("refs/heads/{dest}");
+            args.extend(["--", remote, &source]);
             run(path, &args).map_err(|error| pull_fork::not_fetched(path, remote, error))?;
         }
         Operation::Update(how) => {
