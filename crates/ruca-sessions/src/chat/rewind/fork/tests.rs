@@ -3,6 +3,7 @@ use crate::chat::{
     codex::Selection, completion::CompletionReader, files, options::Options, outputs::Output,
     rewind::tests::Fixture, steps::Step, titles::Change,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{fs, path::Path, process::Command};
 
 impl Fixture {
@@ -222,6 +223,58 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
     f.back_for_good(again, turn)?;
     assert!(!Path::new(&first.path).exists() && !Path::new(&steered.path).exists());
     assert_eq!(f.count("SELECT count(*) FROM chat_fork_files"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_picture_of_a_tool_that_makes_room_stays_with_the_fork() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let mut png = io::Cursor::new(vec![]);
+    let picture = image::RgbImage::new(4, 4);
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let shot = attachments::store(&chats.db, chat, "Tool image.png", png.get_ref())?;
+    let one = f.turn(chat, "one", &[])?;
+    let steps = serde_json::json!([{"action":"Called","target":"shot","returned":[shot]}]);
+    f.sql(
+        "UPDATE turns SET steps=? WHERE number=?",
+        params![steps.to_string(), one.0],
+    );
+    let fork = chats.fork(chat, one.0)?;
+    let later = now() + 60_000;
+    for chat in [chat, fork] {
+        let two = f.turn(chat, "two", &[])?.0;
+        f.sql("UPDATE turns SET created=? WHERE number=?", [later, two]);
+    }
+
+    // A file of the user's takes what is left of the room, so that one picture has to go.
+    let other = chats.create(f.root.path(), Provider::Claude)?;
+    let size = 1024 * 1024 * 1024 - attachments::stored(&chats.db)?;
+    f.sql(
+        "INSERT INTO chat_attachments(id,chat,name,size,received,ready,updated)
+         VALUES('mine',?,'Tool image.png',?2,?2,1,0)",
+        params![other.to_string(), size],
+    );
+    attachments::DISK.set(Some(u64::MAX));
+    let gave = vec![STANDARD.encode(png.get_ref())];
+    let mut steps = [Step {
+        gave,
+        ..Default::default()
+    }];
+    chats.store_steps(f.turn(other, "three", &[])?.1, &mut steps)?;
+    assert_eq!(
+        (steps[0].returned.len(), steps[0].withheld.as_ref()),
+        (1, None)
+    );
+
+    let step = chats.history(chat, Some(one.0 + 1), 1)?[0].steps.remove(0);
+    let note = Some("Older image deleted to make room.");
+    assert_eq!((step.returned.len(), step.withheld.as_deref()), (0, note));
+    assert!(chats.verified_attachment(chat, shot, 1 << 20).is_err());
+    let own = chats.history(fork, None, 9)?[0].steps[0].returned[0];
+    let (_, bytes) = chats.verified_attachment(fork, own, 1 << 20)?;
+    assert_eq!(bytes, *png.get_ref());
+    assert_eq!(f.count("SELECT count(*) FROM chat_attachments"), 3);
     Ok(())
 }
 

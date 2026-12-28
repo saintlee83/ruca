@@ -158,7 +158,12 @@ pub(super) fn query(
             if info.unread() {
                 continue;
             }
-            let session = sessions.open(info.id).map_err(|_| UNAVAILABLE)?;
+            let session = match sessions.open(info.id) {
+                Ok(session) => session,
+                // Deleted with its workspace since it was listed.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(UNAVAILABLE),
+            };
             let binding = session
                 .launch_directory_matches(share.directory())
                 .map_err(|_| UNAVAILABLE)?;

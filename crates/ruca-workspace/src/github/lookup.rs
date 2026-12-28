@@ -119,7 +119,7 @@ pub(super) fn lookup(base: &str, token: Option<&str>, action: Lookup<'_>) -> io:
                 || owner.len() > 100
                 || !owner
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || branch.is_empty()
                 || branch.len() > 1024
                 || branch.chars().any(|c| c.is_control() || c.is_whitespace())

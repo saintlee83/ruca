@@ -1,16 +1,20 @@
 //! What a deletion takes along besides the worktree: the project's archive script, which runs in
-//! it first, and its merged branch, which goes once the worktree is gone. Each only when the
-//! dialog that shows it was confirmed with its box ticked.
+//! it first, and its branch, which goes once the worktree is gone. Each only when the dialog that
+//! shows it was confirmed with its box ticked.
 use super::*;
 use crate::{state::Settings, toast};
 use ruca_sessions::chat::archive_script::{self, Failed};
-use ruca_workspace::lineage::{branch::MergedBranch, force::ForcePlan};
+use ruca_workspace::lineage::{branch::Pull, force::ForcePlan};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering::Relaxed},
 };
 
+mod offer;
+pub(crate) use offer::Offer;
+
 const KEPT: &str = "worktree-branch-kept";
+const GONE: &str = "worktree-branch-deleted";
 
 /// The archive script of a project as a dialog shows it.
 pub(crate) struct Script {
@@ -220,10 +224,14 @@ pub(crate) struct Along {
     /// These, if Delete all is offered, each before the one it is nested under. It takes no
     /// others.
     pub(super) below: Vec<Removal>,
+    /// The saved output of its terminals first, then of those below it.
+    pub(super) records: records::Found,
     script: Option<Script>,
     /// Why there may be one that is not shown.
     unread: Option<String>,
-    branch: Option<MergedBranch>,
+    branch: Option<Offer>,
+    /// What GitHub is asked about it. The dialog does not wait for that.
+    asking: Option<Job<Pull>>,
     /// Starts unticked each time.
     also: bool,
     /// What became of the last try.
@@ -233,6 +241,7 @@ pub(crate) struct Along {
 impl Along {
     /// Off the UI thread.
     pub fn look(
+        ctx: &egui::Context,
         store: &crate::Store,
         project: &Project,
         plan: &Removal,
@@ -247,18 +256,18 @@ impl Along {
             script.run = false;
         }
         let at = &plan.workspace;
+        let (branch, head) = (at.branch.as_deref(), at.head.as_deref());
+        let branch = Offer::find(store, project, &at.path, branch, head);
+        let asks = branch.as_ref().and_then(Offer::asks).cloned();
+        let project = project.clone();
         Self {
             nested: 0,
             below: vec![],
+            records: vec![],
             script,
             unread,
-            branch: merged(
-                store,
-                project,
-                &at.path,
-                at.branch.as_deref(),
-                at.head.as_deref(),
-            ),
+            branch,
+            asking: asks.map(|branch| Job::start(ctx, move || Ok(branch.ask(&project)))),
             also: false,
             back,
         }
@@ -267,13 +276,23 @@ impl Along {
     /// The branch is no longer the one shown when the worktree was read again since.
     pub fn keep_branch_of(&mut self, plan: &ForcePlan) {
         self.branch
-            .take_if(|b| b.head != plan.head || Some(&b.name) != plan.branch.as_ref());
+            .take_if(|b| b.head() != plan.head || Some(b.name()) != plan.branch.as_deref());
     }
 
     /// The branch that goes too.
-    pub fn also(&self) -> Option<&MergedBranch> {
-        let offered = self.branch.as_ref().filter(|b| b.first.is_none());
+    pub fn also(&self) -> Option<&Offer> {
+        let offered = self.branch.as_ref().filter(|b| b.first().is_none());
         offered.filter(|_| self.also)
+    }
+
+    /// What of the work stays when the checkout goes.
+    pub fn stay(&self) -> &'static str {
+        match self.also() {
+            None => " Its branch and commits stay in the repository.",
+            Some(Offer::Merged(_)) => " Its commits stay in the repository.",
+            // The box says it.
+            Some(Offer::Unmerged(_)) => "",
+        }
     }
 
     /// Why the dialog is there again.
@@ -304,17 +323,30 @@ impl Along {
         let folders = self.below.iter().map(|w| w.workspace.path.display());
         let folders: Vec<_> = folders.map(|path| path.to_string()).collect();
         monospaced(ui, "below", &folders.join("\n"));
+        let records = self.records.iter().skip(1).map(|(_, records)| records);
+        if let Some(line) = records::named("their", records) {
+            quiet(ui, line);
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        let records = self.records.iter().take(1).map(|(_, records)| records);
+        if let Some(line) = records::named("its", records) {
+            quiet(ui, line);
+        }
         if let Some(why) = &self.unread {
             quiet(ui, why);
         }
         if let Some(script) = &mut self.script {
             script.show(ui, "Archive script");
         }
-        if let Some(branch) = &self.branch {
-            also_delete(ui, branch, &mut self.also);
+        if let Some(branch) = &mut self.branch {
+            if let Some(answer) = self.asking.as_ref().and_then(Job::poll) {
+                self.asking = None;
+                branch.answer(answer.unwrap_or(Pull::Unknown));
+                ui.ctx().request_repaint();
+            }
+            branch.show(ui, &mut self.also);
         }
     }
 
@@ -334,58 +366,10 @@ impl Along {
     }
 }
 
-/// The branch of the worktree at `path` when nothing is lost with it. Off the UI thread.
-pub(super) fn merged(
-    store: &crate::Store,
-    project: &Project,
-    path: &Path,
-    branch: Option<&str>,
-    head: Option<&str>,
-) -> Option<MergedBranch> {
-    // What Git cannot tell is not offered.
-    let found = store.merged_branch(project, branch?, head?, Some(path));
-    found.ok().flatten()
-}
-
-/// The box for the branch, or why Git would keep it.
-pub(super) fn also_delete(ui: &mut Ui, branch: &MergedBranch, also: &mut bool) {
-    let MergedBranch { name, base, .. } = branch;
-    if let Some(first) = &branch.first {
-        let but = "but Git does not delete it yet";
-        quiet(
-            ui,
-            format!("{base} has all commits of the branch {name}, {but}: {first}."),
-        );
-        return;
-    }
-    ui.checkbox(also, format!("Also delete the branch {name}"));
-    quiet(ui, has_all(branch));
-}
-
-fn has_all(branch: &MergedBranch) -> String {
-    let MergedBranch { name, head, .. } = branch;
-    let last = &head[..head.len().min(7)];
-    let mut text = format!(
-        "{} has all its commits. The last one is {last}.",
-        branch.base
-    );
-    if branch.logged > 0 {
-        let commits = plural(
-            branch.logged as usize,
-            "commit that was amended, rebased or reset away is",
-            "commits that were amended, rebased or reset away are",
-        );
-        text += &format!(
-            " {commits} only in its log, which goes with it. git log -g {name} shows that."
-        );
-    }
-    text
-}
-
 /// What was confirmed.
 pub(crate) struct Agreed {
     pub script: Option<String>,
-    pub branch: Option<MergedBranch>,
+    pub branch: Option<Offer>,
     pub also: bool,
 }
 
@@ -393,8 +377,8 @@ pub(crate) struct Agreed {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Branch {
     /// It stays, and nothing would be lost with it.
-    Kept(MergedBranch),
-    Deleted(String),
+    Kept(Offer),
+    Deleted(Offer),
     /// Why it stays although it was to go.
     Refused(String),
 }
@@ -402,30 +386,19 @@ pub(crate) enum Branch {
 impl Agreed {
     /// For a worktree that is gone.
     pub fn branch(self, store: &crate::Store, project: &Project) -> Option<Branch> {
-        let branch = self.branch.filter(|b| b.first.is_none())?;
-        Some(if self.also {
-            delete_branch(store, project, &branch)
-        } else {
-            Branch::Kept(branch)
-        })
-    }
-}
-
-pub(super) fn delete_branch(
-    store: &crate::Store,
-    project: &Project,
-    branch: &MergedBranch,
-) -> Branch {
-    match store.delete_merged_branch(project, branch) {
-        Ok(()) => Branch::Deleted(branch.name.clone()),
-        Err(e) => Branch::Refused(format!("The branch {} stays: {e}.", branch.name)),
+        let branch = self.branch.filter(|b| b.first().is_none())?;
+        if self.also {
+            return Some(branch.delete(store, project));
+        }
+        // The dialog said why any other stays.
+        branch.landed().then_some(Branch::Kept(branch))
     }
 }
 
 /// A branch that a deletion kept, and that may still go.
 pub(crate) struct KeptBranch {
     project: Project,
-    branch: MergedBranch,
+    branch: Offer,
     /// The worktree it was of, in the list of a review.
     listed: Option<PathBuf>,
     step: Step,
@@ -439,7 +412,7 @@ enum Step {
 }
 
 impl KeptBranch {
-    pub fn ask(project: Project, branch: MergedBranch, listed: PathBuf) -> Self {
+    pub fn ask(project: Project, branch: Offer, listed: PathBuf) -> Self {
         Self {
             project,
             branch,
@@ -456,20 +429,28 @@ impl KeptBranch {
 impl Desktop {
     /// Says what became of a branch, and offers one that stayed as Orca does.
     pub(super) fn tell_branch(&mut self, ctx: &egui::Context, project: &Project, branch: Branch) {
+        let card = toast::Card {
+            dismissible: true,
+            ..Default::default()
+        };
         match branch {
-            Branch::Deleted(name) => toast::info(ctx, format!("Branch {name} deleted")),
+            Branch::Deleted(branch) => {
+                let title = format!("Branch {} deleted", branch.name());
+                let how = format!("To get it back, run in the repository: {}", branch.back());
+                if branch.landed() {
+                    toast::card(ctx, GONE, title, how, None, card, 10.0);
+                } else {
+                    // Nothing else tells the commit, so it stays until it is closed.
+                    toast::warning(ctx, format!("{title}. {how}"));
+                }
+            }
             Branch::Refused(why) => toast::warning(ctx, why),
             Branch::Kept(branch) => {
-                let MergedBranch { name, base, .. } = &branch;
-                let card = toast::Card {
-                    dismissible: true,
-                    ..Default::default()
-                };
                 toast::card(
                     ctx,
                     KEPT,
                     "Worktree deleted, branch kept",
-                    format!("{base} has all commits of the branch {name}."),
+                    format!("The branch {} stays. {}", branch.name(), branch.why()),
                     Some(("Delete branch…".into(), KEPT)),
                     card,
                     10.0,
@@ -494,14 +475,14 @@ impl Desktop {
             Step::Offered => (),
             // The toast can come up under the pointer, so its click alone deletes nothing.
             Step::Asking => {
-                let title = format!("Delete the branch {}?", kept.branch.name);
-                let body = has_all(&kept.branch);
+                let title = format!("Delete the branch {}?", kept.branch.name());
+                let body = kept.branch.why();
                 match controls::confirm_always(ctx, KEPT, &title, &body, "Delete branch") {
                     Some(controls::Answer::Confirm { .. }) => {
                         let store = self.store.clone();
                         let (project, branch) = (kept.project.clone(), kept.branch.clone());
                         kept.step = Step::Deleting(Job::start(ctx, move || {
-                            Ok(delete_branch(&store, &project, &branch))
+                            Ok(branch.delete(&store, &project))
                         }));
                     }
                     Some(controls::Answer::Cancel) => self.kept_branch = None,

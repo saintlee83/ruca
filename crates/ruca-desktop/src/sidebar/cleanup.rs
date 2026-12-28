@@ -1,7 +1,7 @@
 //! Orca's Review workspaces: every worktree that could go, with why and what holds it back,
 //! then one confirmation that names what is lost, then the deletions one after another. They
 //! go on when the dialog is closed.
-use super::along::{self, Branch};
+use super::along::Branch;
 use super::force_delete::{self, Held};
 use super::*;
 use crate::status_bar::megabytes;
@@ -262,6 +262,12 @@ impl Cleanup {
 
     pub(super) fn finish(&self) -> Option<PathBuf> {
         self.run.as_ref()?.finish()
+    }
+
+    /// The saved output of terminals that was confirmed to go with each workspace that goes.
+    pub(super) fn records(&self) -> records::Found {
+        let run = self.run.as_ref();
+        run.map_or_else(Vec::new, |run| run.records.clone())
     }
 
     /// The titles chosen in the list and how many it has, once all was read.
@@ -906,16 +912,16 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                 confirm.items.iter().filter(move |item| of(&item.state))
             };
             let losing = part(|s| matches!(s, Some(Ok(plan)) if !plan.lost.is_empty()));
-            let built = part(
-                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_some()),
+            let output = part(
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.loses_output()),
             );
             let safe = part(
-                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_none()),
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && !plan.loses_output()),
             );
             let refused = part(|s| matches!(s, Some(Err(_))));
             for (title, items) in [
                 ("Removed for good", losing.collect::<Vec<_>>()),
-                ("Only build output", built.collect()),
+                ("Only build or terminal output", output.collect()),
                 ("Nothing local", safe.collect()),
                 ("Can't be deleted", refused.collect()),
             ] {
@@ -933,12 +939,16 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                             if let Some(line) = &plan.made {
                                 quiet(ui, line);
                             }
+                            let own = std::iter::once(&plan.records);
+                            if let Some(line) = records::named("its", own) {
+                                quiet(ui, line);
+                            }
                             let mut also = plan.also.get();
                             for line in &plan.stays[usize::from(also)..] {
                                 quiet(ui, line);
                             }
                             if let Some(branch) = &plan.branch {
-                                along::also_delete(ui, branch, &mut also);
+                                branch.show(ui, &mut also);
                                 plan.also.set(also);
                             }
                         }
@@ -966,6 +976,13 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
         }
     });
     asked
+}
+
+fn to_run(ui: &mut Ui, command: &str) {
+    ui.add(Label::new(RichText::new(command).monospace().size(12.0)).wrap());
+    if ui.small_button("Copy command").clicked() {
+        crate::toast::copy(ui.ctx(), command, "command");
+    }
 }
 
 fn finished(run: &Run) -> String {
@@ -1051,27 +1068,21 @@ fn run_step(ui: &mut Ui, run: &Run, height: f32) -> Option<Asked> {
                     }
                     State::Deleted(Some(command)) => {
                         quiet(ui, "To keep its commits, run this in the repository:");
-                        ui.add(Label::new(RichText::new(command).monospace().size(12.0)).wrap());
-                        if ui.small_button("Copy command").clicked() {
-                            crate::toast::copy(ui.ctx(), command, "command");
-                        }
+                        to_run(ui, command);
                     }
                     State::Deleted(None) => match run.branches.get(&item.path) {
                         Some(Branch::Kept(branch)) => {
-                            let name = &branch.name;
-                            quiet(
-                                ui,
-                                format!(
-                                    "The branch {name} stays. {} has all its commits.",
-                                    branch.base
-                                ),
-                            );
+                            let name = branch.name();
+                            quiet(ui, format!("The branch {name} stays. {}", branch.why()));
                             if ui.small_button(format!("Delete branch {name}…")).clicked() {
                                 asked = Some(Asked::Branch(item.path.clone()));
                             }
                         }
-                        Some(Branch::Deleted(name)) => {
+                        Some(Branch::Deleted(branch)) => {
+                            let name = branch.name();
                             quiet(ui, format!("The branch {name} is deleted too."));
+                            quiet(ui, "To get it back, run this in the repository:");
+                            to_run(ui, &branch.back());
                         }
                         Some(Branch::Refused(why)) => quiet(ui, why),
                         None => (),
