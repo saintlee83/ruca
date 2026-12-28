@@ -18,8 +18,9 @@ pub(super) use route::arm;
 pub(crate) use route::{Claim, Pasted, TELLS_FILES, copied, keep_files, pasted_files};
 pub(crate) use route::{arm_chat, beside_request, chat_request, menu_image, pasted, takes_images};
 #[cfg(test)]
-pub(crate) use route::{copy_files, inject, inject_beside};
+pub(crate) use route::{copy_files, inject, inject_beside, inject_html};
 pub(crate) use route::{finish_paste_frame, install_image_paste};
+pub(crate) use route::{html_request, keep_html, menu_text};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -29,6 +30,8 @@ use tempfile::TempPath;
 pub(crate) type Reader = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
 
 pub(crate) const MAX_BYTES: usize = 64 << 20;
+/// The HTML beside a longer text is not read.
+const MAX_HTML: usize = 1 << 20;
 const MAX_FILES: usize = 128;
 const MAX_STORAGE: u64 = 256 << 20;
 

@@ -46,6 +46,7 @@ pub mod mentions;
 pub mod model_list;
 mod opencode;
 mod opencode_server;
+pub mod opencode_store;
 mod opened_pulls;
 pub mod options;
 pub mod outputs;
@@ -147,6 +148,10 @@ pub enum Provider {
     Unsupported,
 }
 impl Provider {
+    /// Whether a chat with it can be forked, and so have side chats.
+    pub fn forks(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex)
+    }
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -1274,7 +1279,7 @@ impl Chats {
             return self.claude_question_turn(&info, sid, previous.as_deref(), texts, cmd);
         }
         let asks = self.asks_enabled(sid)?;
-        let (prompt, files) = images::input(
+        let (mut prompt, files) = images::input(
             &self.db,
             info.id,
             provider,
@@ -1282,9 +1287,10 @@ impl Chats {
             (prompt, command),
             &self.store.root.join(sid.to_string()),
         )?;
-        let previous = match previous {
-            None if provider == Provider::Codex => self.codex_fork(&info, &cmd)?,
-            previous => previous,
+        let previous = match (previous, provider) {
+            (None, Provider::Codex) => self.codex_fork(&info, &cmd)?,
+            (None, Provider::OpenCode | Provider::Copilot) => self.session_fork(&info, &agent)?,
+            (previous, _) => previous,
         };
         let mut copilot = None;
         let mut open_code_1 = false;
@@ -1410,13 +1416,26 @@ impl Chats {
                         _ => "default",
                     }
                 };
+                let retold = match &previous {
+                    None => self.retold(info.id)?,
+                    Some(_) => None,
+                };
+                if retold.is_some() && gemini_acp::is_command(&prompt) {
+                    return Err(invalid(
+                        "Gemini takes a message that begins with `/` or `$` for a command, and the next message of this chat also has to tell it what was said before. Send another message first, then this one.",
+                    ));
+                }
                 let turn = (&info, sid);
                 let chosen = (approval, options.model.as_deref());
                 let resumed = previous.as_deref();
                 if let Some(opened) =
                     self.gemini_open(turn, resumed, &prompt, chosen, (&agent, &cmd))?
                 {
-                    return self.gemini_turn(turn, opened, prompt);
+                    return self.gemini_turn(turn, opened, prompt, retold);
+                }
+                if let (Some(retold), images::Message::Stdin(text)) = (retold, &mut prompt) {
+                    // Here it would read the files again that are named with `@` there.
+                    text.insert_str(0, &retold.replace('@', "\\@"));
                 }
                 cmd.args([
                     "--output-format",
@@ -1464,6 +1483,10 @@ impl Chats {
         let claude = (provider == Provider::Claude)
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
+        // Until the model of OpenCode answers the message.
+        let mut unread = (provider == Provider::OpenCode)
+            .then(|| rewind::session_home(provider, &cmd, &info.cwd))
+            .flatten();
         let put = outputs::folder(provider, &cmd, &info.cwd);
         let (pipes, stderr) = pipes.unzip();
         let (mut input, events) = pipes.unwrap_or_else(|| {
@@ -1477,7 +1500,7 @@ impl Chats {
             let turn = self.copilot_turn(
                 &info,
                 sid,
-                previous.as_deref(),
+                (&agent, previous.as_deref()),
                 (&options, version, tools.acp()?),
                 prompt,
                 (input, events),
@@ -1571,6 +1594,7 @@ impl Chats {
         };
         let mut completed = false;
         let mut thread_id = previous.clone();
+        let mut begun: Option<String> = None;
         let mut answer = String::new();
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
@@ -1734,12 +1758,23 @@ impl Chats {
                         });
                         (e["session_id"].as_str(), result)
                     }
-                    (Provider::Gemini, "init") => (e["session_id"].as_str(), None),
-                    (Provider::Gemini, "message") if e["role"] == "assistant" => {
-                        (None, e["content"].as_str())
+                    (Provider::Gemini, "init") => {
+                        begun = e["session_id"].as_str().map(str::to_owned);
+                        // A session ends the wait of a chat that went back, whose history has to be
+                        // told again if the model does not reply.
+                        let waits = previous.is_none() && self.pending_fork(info.id)?.is_some();
+                        (begun.as_deref().filter(|_| !waits), None)
                     }
+                    (Provider::Gemini, "message") if e["role"] == "assistant" => {
+                        (begun.as_deref(), e["content"].as_str())
+                    }
+                    (Provider::Gemini, "tool_use") => (begun.as_deref(), None),
                     (Provider::Gemini, "result") => {
                         if e["status"] != "success" {
+                            // It takes the message back then, and finds no session without one.
+                            if previous.is_none() && answer.is_empty() && taken.is_empty() {
+                                self.keep("UPDATE chats SET thread=NULL WHERE id=?", params![id])?;
+                            }
                             return Err(io::Error::other(
                                 e["error"]["message"]
                                     .as_str()
@@ -1747,7 +1782,7 @@ impl Chats {
                             ));
                         }
                         completed = true;
-                        (None, None)
+                        (begun.as_deref(), None)
                     }
                     _ => (None, None),
                 };
@@ -1761,6 +1796,10 @@ impl Chats {
                     if thread_id.is_none() {
                         self.keep("UPDATE chats SET thread=? WHERE id=?", params![t, id])?;
                         thread_id = Some(t.into());
+                    }
+                    let answered = !matches!(ty, "session_status" | "error");
+                    if let Some(home) = unread.take_if(|_| answered) {
+                        self.session_reached(sid, t, &home)?;
                     }
                 }
                 if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
