@@ -604,15 +604,16 @@ impl Desktop {
             ),
         };
         let answer = egui::Modal::new(egui::Id::new("plugin-confirm")).show(ui.ctx(), |ui| {
-            ui.set_width(420.0);
+            controls::dialog_width(ui, 420.0);
             ui.label(RichText::new(&title).strong());
             if local_only {
                 ui.weak("This action applies only to the current local profile.");
             }
             // A plugin may ask for more than fits, and the buttons stay in reach.
+            let tall = (ui.ctx().screen_rect().height() - 150.0).clamp(80.0, 320.0);
             egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .min_scrolled_height(320.0)
+                .max_height(tall)
+                .min_scrolled_height(tall)
                 .show(ui, |ui| ui.label(&body));
             ui.horizontal(|ui| {
                 if controls::primary_button(ui, true, action).clicked() {

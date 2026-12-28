@@ -122,40 +122,42 @@ impl Desktop {
             .show(ctx, |ui| {
                 ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(200., 470.));
                 ui.heading("Ruca cannot read its project list");
-                ui.monospace(trouble.path.display().to_string());
-                ui.label(&trouble.reason);
-                ui.label("Your project folders, worktrees and chats are not affected.");
-                if let Some(failed) = &recovery.failed {
-                    ui.colored_label(ui.visuals().error_fg_color, failed);
-                }
-                ui.add_space(8.);
                 let choice = &mut recovery.choice;
-                if trouble.damaged.is_some() {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        if let Some(backup) = &trouble.backup {
-                            let zone = jiff::tz::TimeZone::system();
-                            let at = jiff::Timestamp::try_from(backup.replaced_at)
-                                .map(|at| at.to_zoned(zone).strftime("%b %-d, %Y, %H:%M"))
-                                .map_or_else(|_| "an unknown time".into(), |at| at.to_string());
-                            let count = match backup.projects {
-                                1 => "1 project".to_owned(),
-                                n => format!("{n} projects"),
-                            };
-                            ui.radio_value(
-                                choice,
-                                Some(Some(backup.version)),
-                                format!("Restore the backup from {at} ({count})"),
-                            );
-                            ui.weak("Changes made after that are missing from it.");
-                        } else {
-                            ui.weak("No readable backup is available.");
-                        }
-                        ui.radio_value(choice, Some(None), "Start with an empty list");
-                        ui.weak("Groups, project settings, remote hosts, account names and agent preferences are in this file too and start over. Plugins start turned off. The next change you make replaces the backup.");
-                        ui.add_space(4.);
-                        ui.label("The unreadable file stays beside the new one under another name.");
-                    });
-                }
+                controls::dialog_body(ui, 135., |ui| {
+                    ui.monospace(trouble.path.display().to_string());
+                    ui.label(&trouble.reason);
+                    ui.label("Your project folders, worktrees and chats are not affected.");
+                    if let Some(failed) = &recovery.failed {
+                        ui.colored_label(ui.visuals().error_fg_color, failed);
+                    }
+                    ui.add_space(8.);
+                    if trouble.damaged.is_some() {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if let Some(backup) = &trouble.backup {
+                                let zone = jiff::tz::TimeZone::system();
+                                let at = jiff::Timestamp::try_from(backup.replaced_at)
+                                    .map(|at| at.to_zoned(zone).strftime("%b %-d, %Y, %H:%M"))
+                                    .map_or_else(|_| "an unknown time".into(), |at| at.to_string());
+                                let count = match backup.projects {
+                                    1 => "1 project".to_owned(),
+                                    n => format!("{n} projects"),
+                                };
+                                ui.radio_value(
+                                    choice,
+                                    Some(Some(backup.version)),
+                                    format!("Restore the backup from {at} ({count})"),
+                                );
+                                ui.weak("Changes made after that are missing from it.");
+                            } else {
+                                ui.weak("No readable backup is available.");
+                            }
+                            ui.radio_value(choice, Some(None), "Start with an empty list");
+                            ui.weak("Groups, project settings, remote hosts, account names and agent preferences are in this file too and start over. Plugins start turned off. The next change you make replaces the backup.");
+                            ui.add_space(4.);
+                            ui.label("The unreadable file stays beside the new one under another name.");
+                        });
+                    }
+                });
                 ui.add_space(8.);
                 ui.horizontal_wrapped(|ui| {
                     close = ui.button("Cancel").clicked();

@@ -410,6 +410,7 @@ fn quitting_asks_while_another_version_is_on_disk() -> io::Result<()> {
     h.state_mut().settings.browser_default_zoom = 80;
     assert!(!close(&mut h));
     h.get_by_label(ASKS);
+    controls::dialog_tests::fits_small(&mut h, "Load the version on disk");
     // The other version can be left without losing this one.
     assert!(h.query_by_label("Quit without saving").is_none());
     assert!(!press(&mut h, "Cancel"));

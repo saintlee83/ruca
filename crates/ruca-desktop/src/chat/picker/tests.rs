@@ -539,14 +539,12 @@ fn the_user_s_claude_commands_are_there_as_soon_as_the_list_opens_again() -> io:
 #[test]
 fn what_is_written_is_what_the_agent_understands() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    for (agent, first, inner) in [
-        (Provider::Codex, "$zz-pack ", "Then $zz-pack go"),
-        (Provider::Copilot, "/zz-pack ", "Then /zz-pack go"),
-        (
-            Provider::OpenCode,
-            "Use the zz-pack skill ",
-            "Then the zz-pack skill go",
-        ),
+    let words = ("Use the zz-pack skill ", "Then the zz-pack skill go");
+    for (agent, (first, inner)) in [
+        (Provider::Codex, ("$zz-pack ", "Then $zz-pack go")),
+        (Provider::Copilot, ("/zz-pack ", "Then /zz-pack go")),
+        (Provider::OpenCode, words),
+        (Provider::Gemini, words),
     ] {
         let root = root.path().join(format!("{agent:?}"));
         put(

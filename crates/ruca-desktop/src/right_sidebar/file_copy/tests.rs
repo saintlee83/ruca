@@ -834,3 +834,20 @@ fn a_paste_takes_what_was_copied_last_here_or_in_another_app() -> io::Result<()>
     assert!(!dir.join("theirs copy 2.txt").exists());
     Ok(())
 }
+
+#[test]
+fn a_paste_never_waits_for_itself_while_another_thread_asks_for_a_frame() {
+    let ctx = Context::default();
+    let tree = Id::new("tree");
+    let _ = ctx.run(Default::default(), |ctx| {
+        ctx.memory_mut(|m| m.request_focus(tree));
+        let key = target(ctx);
+        ctx.data_mut(|d| d.insert_temp(key, (0_u64, tree, Own::Files)));
+    });
+    std::thread::scope(|s| {
+        let other = s.spawn(|| (0..100_000).for_each(|_| ctx.request_repaint()));
+        while !other.is_finished() {
+            armed(&ctx);
+        }
+    });
+}

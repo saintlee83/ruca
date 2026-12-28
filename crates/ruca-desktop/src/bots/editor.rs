@@ -212,7 +212,7 @@ impl NewBot {
                 let missing_place = !editing && !places.contains(&self.folder);
                 egui::ScrollArea::vertical()
                     .id_salt("bot-profile-scroll")
-                    .max_height((ctx.screen_rect().height() - 185.).clamp(140., 555.))
+                    .max_height((ctx.screen_rect().height() - 185.).clamp(90., 555.))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         if saving {

@@ -156,161 +156,162 @@ impl Desktop {
         let mut recheck = false;
         let mut default_agent = None;
         egui::Modal::new(egui::Id::new("onboarding")).show(ctx, |ui| {
-            ui.set_width(620.0);
+            controls::dialog_width(ui, 620.0);
             ui.label(
                 RichText::new("Welcome to Ruca")
                     .size(12.0)
                     .color(p.muted_foreground),
             );
             ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                // The steps, the one open marked.
-                ui.vertical(|ui| {
-                    ui.set_width(150.0);
-                    for (index, (.., name)) in STEPS.iter().enumerate() {
-                        let ink = if index == step {
-                            p.foreground
-                        } else {
-                            p.muted_foreground
-                        };
-                        let mark = if index < step { "✓ " } else { "" };
-                        ui.label(RichText::new(format!("{mark}{name}")).size(13.0).color(ink));
-                    }
-                });
-                // Space, not a separator: a vertical one would stretch the dialog to the window.
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    let (title, under, _) = STEPS[step];
-                    ui.label(RichText::new(title).size(18.0).strong());
-                    ui.label(RichText::new(under).size(13.0).color(p.muted_foreground));
-                    ui.add_space(12.0);
-                    match step {
-                        0 => {
-                            ui.label(RichText::new("Agents open in").size(12.0).weak());
-                            let surfaces = [
-                                (
-                                    "chat",
-                                    "Chat UI",
-                                    "Recommended · rich messages, visuals and images.",
-                                ),
-                                ("terminal", "Terminal UI", "Each agent's own CLI."),
-                            ];
-                            for (value, label, about) in surfaces {
-                                let on = self.settings.agents_open_as == value;
-                                if ui.radio(on, label).clicked() {
-                                    self.settings.agents_open_as = value.to_owned();
-                                }
-                                ui.label(RichText::new(about).size(12.0).weak());
-                            }
-                        }
-                        1 => {
-                            if self.agents.is_empty() {
-                                ui.label(RichText::new("No agent CLI is installed yet.").weak());
-                            }
-                            let current = self.agent_preferences.default_tui_agent.clone();
-                            // Continue and Set up later stay on screen under a long list.
-                            let room = (ctx.screen_rect().height() - 260.0).max(100.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("onboarding-agents")
-                                .max_height(room)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    for agent in &self.agents {
-                                        ui.horizontal(|ui| {
-                                            let (mark, _) = ui.allocate_exact_size(
-                                                egui::vec2(16.0, 16.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            icons::paint_agent(
-                                                ui.painter(),
-                                                mark,
-                                                agent.id,
-                                                p.foreground,
-                                            );
-                                            let on = current.as_deref() == Some(agent.id);
-                                            if ui.selectable_label(on, named(agent.id)).clicked() {
-                                                default_agent = Some(agent.id);
-                                            }
-                                        });
-                                    }
-                                });
-                        }
-                        2 => {
-                            ui.label(RichText::new("Color mode").size(12.0).weak());
-                            let modes =
-                                [("light", "Light"), ("dark", "Dark"), ("system", "Match OS")];
-                            let current: &'static str = modes
-                                .iter()
-                                .find(|(m, _)| *m == self.settings.appearance)
-                                .map_or("system", |(m, _)| m);
-                            if let Some(mode) = controls::segmented(ui, current, &modes) {
-                                self.settings.appearance = mode.to_owned();
-                            }
-                        }
-                        SOURCES => {
-                            if onboarding.github.is_none() && onboarding.checking.is_none() {
-                                recheck = true;
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("GitHub CLI").strong());
-                                let said = match onboarding.github {
-                                    Some(GitHub::Connected) => "Connected",
-                                    Some(GitHub::NotInstalled) => "CLI not installed",
-                                    Some(GitHub::SignIn) => "Sign in needed",
-                                    Some(GitHub::Unavailable) => "Could not check the CLI",
-                                    None => "Checking…",
+            // Continue and Set up later stay on screen under a long page.
+            controls::dialog_body(ui, 130.0, |ui| {
+                ui.horizontal_top(|ui| {
+                    // The steps, the one open marked, where the page has room beside them.
+                    if ui.available_width() >= 450.0 {
+                        ui.vertical(|ui| {
+                            ui.set_width(150.0);
+                            for (index, (.., name)) in STEPS.iter().enumerate() {
+                                let ink = if index == step {
+                                    p.foreground
+                                } else {
+                                    p.muted_foreground
                                 };
-                                ui.label(RichText::new(said).color(p.muted_foreground));
-                                if ui
-                                    .add_enabled(
-                                        onboarding.checking.is_none(),
-                                        egui::Button::new("Re-check GitHub").small(),
-                                    )
-                                    .clicked()
-                                {
-                                    recheck = true;
+                                let mark = if index < step { "✓ " } else { "" };
+                                ui.label(
+                                    RichText::new(format!("{mark}{name}")).size(13.0).color(ink),
+                                );
+                            }
+                        });
+                        // Space, not a separator: a vertical one would stretch the dialog to the window.
+                        ui.add_space(16.0);
+                    }
+                    ui.vertical(|ui| {
+                        let (title, under, _) = STEPS[step];
+                        ui.label(RichText::new(title).size(18.0).strong());
+                        ui.label(RichText::new(under).size(13.0).color(p.muted_foreground));
+                        ui.add_space(12.0);
+                        match step {
+                            0 => {
+                                ui.label(RichText::new("Agents open in").size(12.0).weak());
+                                let surfaces = [
+                                    (
+                                        "chat",
+                                        "Chat UI",
+                                        "Recommended · rich messages, visuals and images.",
+                                    ),
+                                    ("terminal", "Terminal UI", "Each agent's own CLI."),
+                                ];
+                                for (value, label, about) in surfaces {
+                                    let on = self.settings.agents_open_as == value;
+                                    if ui.radio(on, label).clicked() {
+                                        self.settings.agents_open_as = value.to_owned();
+                                    }
+                                    ui.label(RichText::new(about).size(12.0).weak());
                                 }
-                            });
-                            match onboarding.github {
-                                Some(GitHub::NotInstalled) => {
-                                    ui.hyperlink_to("Install gh", "https://cli.github.com");
-                                }
-                                Some(GitHub::SignIn) => {
+                            }
+                            1 => {
+                                if self.agents.is_empty() {
                                     ui.label(
-                                        RichText::new("Run gh auth login in a terminal.")
-                                            .size(12.0)
-                                            .weak(),
+                                        RichText::new("No agent CLI is installed yet.").weak(),
                                     );
                                 }
-                                _ => {}
+                                let current = self.agent_preferences.default_tui_agent.clone();
+                                for agent in &self.agents {
+                                    ui.horizontal(|ui| {
+                                        let (mark, _) = ui.allocate_exact_size(
+                                            egui::vec2(16.0, 16.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        icons::paint_agent(
+                                            ui.painter(),
+                                            mark,
+                                            agent.id,
+                                            p.foreground,
+                                        );
+                                        let on = current.as_deref() == Some(agent.id);
+                                        if ui.selectable_label(on, named(agent.id)).clicked() {
+                                            default_agent = Some(agent.id);
+                                        }
+                                    });
+                                }
                             }
-                            ui.add_space(6.);
-                            onboarding.linear.show(
-                                ui,
-                                &self.store,
-                                self.project.as_ref().map(|p| p.path.as_path()),
-                            );
+                            2 => {
+                                ui.label(RichText::new("Color mode").size(12.0).weak());
+                                let modes =
+                                    [("light", "Light"), ("dark", "Dark"), ("system", "Match OS")];
+                                let current: &'static str = modes
+                                    .iter()
+                                    .find(|(m, _)| *m == self.settings.appearance)
+                                    .map_or("system", |(m, _)| m);
+                                if let Some(mode) = controls::segmented(ui, current, &modes) {
+                                    self.settings.appearance = mode.to_owned();
+                                }
+                            }
+                            SOURCES => {
+                                if onboarding.github.is_none() && onboarding.checking.is_none() {
+                                    recheck = true;
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("GitHub CLI").strong());
+                                    let said = match onboarding.github {
+                                        Some(GitHub::Connected) => "Connected",
+                                        Some(GitHub::NotInstalled) => "CLI not installed",
+                                        Some(GitHub::SignIn) => "Sign in needed",
+                                        Some(GitHub::Unavailable) => "Could not check the CLI",
+                                        None => "Checking…",
+                                    };
+                                    ui.label(RichText::new(said).color(p.muted_foreground));
+                                    if ui
+                                        .add_enabled(
+                                            onboarding.checking.is_none(),
+                                            egui::Button::new("Re-check GitHub").small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        recheck = true;
+                                    }
+                                });
+                                match onboarding.github {
+                                    Some(GitHub::NotInstalled) => {
+                                        ui.hyperlink_to("Install gh", "https://cli.github.com");
+                                    }
+                                    Some(GitHub::SignIn) => {
+                                        ui.label(
+                                            RichText::new("Run gh auth login in a terminal.")
+                                                .size(12.0)
+                                                .weak(),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                                ui.add_space(6.);
+                                onboarding.linear.show(
+                                    ui,
+                                    &self.store,
+                                    self.project.as_ref().map(|p| p.path.as_path()),
+                                );
+                            }
+                            _ => {
+                                controls::switch_row(
+                                    ui,
+                                    &mut self.settings.notifications,
+                                    "Notifications",
+                                );
+                                controls::switch_row(
+                                    ui,
+                                    &mut self.settings.notify_complete,
+                                    "Agent task complete",
+                                );
+                                ui.add_space(6.0);
+                                ui.add_enabled_ui(self.settings.notifications, |ui| {
+                                    ui.label("Notification sound");
+                                    crate::notify::sound::chooser(ui, &mut self.settings);
+                                });
+                                crate::notify::test_button(ui, &self.settings);
+                            }
                         }
-                        _ => {
-                            controls::switch_row(
-                                ui,
-                                &mut self.settings.notifications,
-                                "Notifications",
-                            );
-                            controls::switch_row(
-                                ui,
-                                &mut self.settings.notify_complete,
-                                "Agent task complete",
-                            );
-                            ui.add_space(6.0);
-                            ui.add_enabled_ui(self.settings.notifications, |ui| {
-                                ui.label("Notification sound");
-                                crate::notify::sound::chooser(ui, &mut self.settings);
-                            });
-                            crate::notify::test_button(ui, &self.settings);
-                        }
-                    }
-                });
+                    });
+                })
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -459,9 +460,9 @@ mod tests {
             step: 1,
             ..Onboarding::new()
         });
-        // The smallest the window gets.
+        // The smallest the window gets, at 200 %.
         let mut h = Harness::builder()
-            .with_size(egui::vec2(760., 480.))
+            .with_size(egui::vec2(380., 240.))
             .build_state(|ctx, app: &mut Desktop| app.onboarding_dialog(ctx), app);
         crate::configure_style(&h.ctx);
         h.run_steps(6);

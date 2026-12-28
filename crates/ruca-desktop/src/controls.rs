@@ -854,8 +854,26 @@ pub(crate) fn row_at(
     response
 }
 
+/// Starts a new line in a row that wraps when the button does not fit in this one. The scope it
+/// is drawn in has only the rest of the line, down to a column of single letters.
+fn wrap_before(ui: &mut Ui, label: &str) {
+    let layout = ui.layout();
+    if !layout.is_horizontal() || !layout.main_wrap() {
+        return;
+    }
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let wide = text.size().x + 2.0 * ui.spacing().button_padding.x;
+    if wide > ui.available_size_before_wrap().x && ui.cursor().left() > ui.max_rect().left() {
+        ui.end_row();
+    }
+}
+
 /// The single affirmative action of a flow.
 pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    wrap_before(ui, label);
     let p = theme::palette(ui.ctx());
     ui.scope(|ui| {
         let ink = Stroke {
@@ -888,6 +906,7 @@ pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
 
 /// An action that deletes or cannot be undone. Cancel and Close are never this.
 pub fn destructive_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    wrap_before(ui, label);
     let p = theme::palette(ui.ctx());
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
@@ -951,9 +970,11 @@ fn confirm_with(
     let modal = egui::Modal::new(egui::Id::new(("confirm", id)))
         .frame(dialog_frame(ctx))
         .show(ctx, |ui| {
-            ui.set_width(400.0);
+            dialog_width(ui, 400.0);
             ui.label(egui::RichText::new(title).size(16.0).strong());
-            ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
+            dialog_body(ui, 120.0, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
+            });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if can_remember {
@@ -986,6 +1007,7 @@ fn confirm_with(
 
 /// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
 pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    wrap_before(ui, label);
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -1119,6 +1141,61 @@ pub fn dialog_frame(ctx: &egui::Context) -> Frame {
         .shadow(ctx.style().visuals.window_shadow)
 }
 
+/// Makes a dialog `wide`, or as wide as the window leaves it with its frame and a gap around it.
+pub fn dialog_width(ui: &mut Ui, wide: f32) {
+    let room = ui.ctx().screen_rect().size() - vec2(64.0, 64.0);
+    ui.set_width(room.x.clamp(200.0, wide));
+    // A row of buttons fills the height of the frame before, also when the window got lower. More
+    // than that height it must not get either, or it would fill the window.
+    ui.set_max_height(room.y.min(ui.available_height()).max(0.0));
+}
+
+/// What a dialog says or asks: it scrolls where the window is too low for it. `rest` is what
+/// else the dialog has, its title, its buttons and its frame, which stay in view.
+pub fn dialog_body<R>(ui: &mut Ui, rest: f32, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let layer = ui.layer_id().id;
+    let (id, pass) = (layer.with("dialog-body"), ctx.cumulative_pass_nr());
+    let last = ctx.data(|d| d.get_temp::<(u64, f32, f32)>(id));
+    let last = last.filter(|(at, ..)| pass.saturating_sub(*at) <= 1);
+    let whole = ctx.memory(|m| m.area_rect(layer));
+    let whole = whole.map_or(0.0, |dialog| dialog.height());
+    // An error can make the rest higher than it is as a rule: the frame before tells.
+    let rest = last.map_or(rest, |(_, body, _)| rest.max(whole - body + 16.0));
+    let room = (ctx.screen_rect().height() - rest).max(60.0);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("dialog-body")
+        .auto_shrink([false, true])
+        .max_height(room)
+        // Else it keeps to the height of the frame before, when it had less to say.
+        .min_scrolled_height(room);
+    if last.is_none() {
+        // It says first what it is about, also when the one before was scrolled down.
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let shown = area.show(ui, show);
+    let body = shown.inner_rect.height();
+    ctx.data_mut(|d| d.insert_temp(id, (pass, body, whole)));
+    if last.is_some_and(|last| (last.1 - body).abs() + (last.2 - whole).abs() > 0.5) {
+        // The next frame finds the size and the place that go with this one.
+        ctx.request_repaint();
+    }
+    shown.inner
+}
+
+/// What went wrong, above the buttons of a dialog. Git can say more than there is room for.
+pub fn dialog_error(ui: &mut Ui, error: &str) {
+    let tall = (ui.ctx().screen_rect().height() * 0.25).max(56.0);
+    egui::ScrollArea::vertical()
+        .id_salt("dialog-error")
+        .auto_shrink([false, true])
+        .max_height(tall)
+        .min_scrolled_height(tall)
+        .show(ui, |ui| {
+            ui.colored_label(theme::palette(ui.ctx()).destructive, error)
+        });
+}
+
 /// A row of Orca's palette: what it names, a quieter detail, the section it opens when it
 /// differs from the row above, and a tag such as Current.
 #[derive(Default)]
@@ -1177,7 +1254,7 @@ pub fn palette(
     let modal = egui::Modal::new(id)
         .frame(dialog_frame(ctx).inner_margin(12))
         .show(ctx, |ui| {
-            ui.set_width(520.0);
+            dialog_width(ui, 520.0);
             let field_id = id.with("query");
             let pass = ctx.cumulative_pass_nr();
             let last = ui.data(|data| data.get_temp::<(u64, bool)>(field_id));
@@ -1283,9 +1360,11 @@ pub fn palette(
                 .flatten()
                 .filter(|glide| glide.pass + 1 >= pass);
             let height = held.map(|glide| glide.at(now));
+            // The field above the list and the keys under it stay in a low window.
+            let tallest = (ctx.screen_rect().height() - 130.0).clamp(60.0, LIST_HEIGHT);
             let mut area = egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
-                .max_height(LIST_HEIGHT);
+                .max_height(tallest);
             if let Some(height) = height {
                 // Pinned both ways: egui keeps an area that scrolls at least 64pt tall.
                 area = area
@@ -1383,7 +1462,7 @@ pub fn palette(
                 None => show(ui),
             };
             if calm || loading.is_some() {
-                let natural = list.content_size.y.min(LIST_HEIGHT);
+                let natural = list.content_size.y.min(tallest);
                 let next = match held {
                     Some(glide) if glide.to == natural => Glide { pass, ..glide },
                     Some(glide) => Glide {
@@ -1546,6 +1625,8 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
     .inner
 }
 
+#[cfg(test)]
+pub(crate) mod dialog_tests;
 #[cfg(test)]
 mod tests {
     use super::{Glide, handle_band, shortcodes};

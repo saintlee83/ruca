@@ -164,20 +164,24 @@ impl AgentFork {
 
     fn contents(&mut self, ui: &mut egui::Ui, app: &Desktop) -> Option<Choice> {
         let busy = self.creation.is_some();
-        ui.set_width(520.);
+        controls::dialog_width(ui, 520.);
         ui.spacing_mut().item_spacing.y = 7.;
         ui.heading("Fork Agent Session");
-        ui.label("Create a top-level worktree with an editable agent draft. Nothing is sent automatically.");
-        let source = &self.origin.workspace;
-        let head = source.head.as_deref().unwrap_or_default();
-        ui.strong(&self.name);
-        let branch = source.branch.as_deref().unwrap_or_default();
-        let short = head.get(..12).unwrap_or(head);
-        ui.add(
-            egui::Label::new(format!("{:?} · {branch} · {short}", self.origin.provider)).truncate(),
-        );
-        ui.label("Uncommitted files and changes stay in the original workspace.");
-        ui.add_enabled_ui(!busy, |ui| self.fields(ui, app));
+        let rest = if self.problem.is_some() { 235. } else { 155. };
+        controls::dialog_body(ui, rest, |ui| {
+            ui.label("Create a top-level worktree with an editable agent draft. Nothing is sent automatically.");
+            let source = &self.origin.workspace;
+            let head = source.head.as_deref().unwrap_or_default();
+            ui.strong(&self.name);
+            let branch = source.branch.as_deref().unwrap_or_default();
+            let short = head.get(..12).unwrap_or(head);
+            ui.add(
+                egui::Label::new(format!("{:?} · {branch} · {short}", self.origin.provider))
+                    .truncate(),
+            );
+            ui.label("Uncommitted files and changes stay in the original workspace.");
+            ui.add_enabled_ui(!busy, |ui| self.fields(ui, app));
+        });
         let valid = !self.draft.trim().is_empty() && self.draft.len() <= 128 * 1024;
         if !valid {
             ui.colored_label(
@@ -231,7 +235,7 @@ impl AgentFork {
         egui::ScrollArea::vertical()
             .id_salt(("fork-context", self.origin.pane))
             .auto_shrink([false, false])
-            .max_height((ui.ctx().screen_rect().height() - footer).clamp(44., 196.))
+            .max_height((ui.ctx().screen_rect().height() - footer).clamp(100., 196.))
             .show(ui, |ui| {
                 let context = ui.add(
                     egui::TextEdit::multiline(&mut self.draft)
