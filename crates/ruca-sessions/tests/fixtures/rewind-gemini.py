@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline Gemini with sessions on disk, over its protocol and without. It answers with the last
-part of each message it knows of. `reached.jsonl` gets what each message was made of."""
+part of each message it knows of. `reached.jsonl` gets what each message was made of. As 0.68.0 to
+0.74.1 do, it keeps a message as it comes, and takes one back that the model gives an error for."""
 import json
 from pathlib import Path
+import signal
 import sys
 import uuid
 
@@ -19,7 +21,7 @@ def emit(**message):
 
 
 def answer(session, parts):
-    """What the model says, and None if it gives an error, after which the session is not kept."""
+    """What the model says, and None if it gives an error."""
     with open("reached.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(parts) + "\n")
     if parts[-1] == "fail":
@@ -27,6 +29,9 @@ def answer(session, parts):
     path = folder / session
     said = (json.loads(path.read_text()) if path.exists() else []) + [parts[-1]]
     path.write_text(json.dumps(said))
+    if parts[-1] == "hold":
+        Path("hold").touch()
+        signal.pause()
     return " ".join(said)
 
 

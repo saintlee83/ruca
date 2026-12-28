@@ -109,6 +109,40 @@ fn each_program_s_own_variables_say_where_its_sessions_are() {
 }
 
 #[test]
+fn a_clock_that_was_set_back_leaves_no_place_by_the_time() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+    // When each message was sent and its turn over, and whether the second one has a place.
+    for (turns, fits) in [
+        ([(1, Some(2)), (2, Some(3)), (3, Some(4))], true),
+        ([(1, Some(2)), (2, None), (3, None)], true),
+        ([(5, Some(6)), (2, Some(3)), (3, Some(4))], false),
+        ([(5, Some(1)), (2, Some(3)), (3, Some(4))], false),
+        ([(1, Some(2)), (5, Some(3)), (6, Some(7))], false),
+        ([(1, Some(2)), (5, Some(6)), (3, Some(4))], false),
+        ([(1, Some(2)), (5, Some(6)), (7, Some(4))], false),
+    ] {
+        let chat = chats.create(root.path(), Provider::Copilot)?.to_string();
+        let mut numbers = vec![];
+        for (sent, over) in turns {
+            chats
+                .db
+                .execute(
+                    "INSERT INTO turns(chat,session,prompt,state,created,finished)
+                     VALUES(?,?,'','completed',?,?)",
+                    params![chat, Uuid::new_v4().to_string(), sent, over],
+                )
+                .map_err(db_err)?;
+            numbers.push(chats.db.last_insert_rowid() as u64);
+        }
+        let sent = turns[1].0;
+        let found = chats.check_clock(Provider::Copilot, &chat, numbers[1], sent);
+        assert_eq!(found.is_ok(), fits, "{turns:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_fork_that_waits_keeps_its_model_as_the_session_does() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;

@@ -28,7 +28,8 @@ fn told(turn: &Turn) -> String {
         if step.steer.is_some() {
             said += &format!("\n\n{}", step.target);
         } else {
-            did += &format!("- {} {}\n", step.action, step.target);
+            let failed = if step.failed { " (failed)" } else { "" };
+            did += &format!("- {} {}{failed}\n", step.action, step.target);
         }
     }
     if !turn.image_attachments.is_empty() {
@@ -64,7 +65,8 @@ fn all(turns: &[String], cut: bool) -> String {
 
 impl Chats {
     /// What stands before the first message of a chat's new session: the chat up to where it went
-    /// back to.
+    /// back to, and what the user sent and stopped since. A message Gemini failed at is left out, as
+    /// it leaves such a one out of a session of its own.
     pub(in crate::chat) fn retold(&self, chat: Uuid) -> io::Result<Option<String>> {
         let Some((_, last)) = self.pending_fork(chat)? else {
             return Ok(None);
@@ -72,7 +74,8 @@ impl Chats {
         let last: u64 = last.parse().map_err(io::Error::other)?;
         let key = chat.to_string();
         let sql = format!(
-            "SELECT {TURN},0 FROM turns WHERE chat=? AND number>? AND number<=? ORDER BY number DESC"
+            "SELECT {TURN},0 FROM turns WHERE chat=? AND number>? AND (number<=? OR state='interrupted')
+             ORDER BY number DESC"
         );
         let mut query = self.db.prepare(&sql).map_err(db_err)?;
         let since = self.last_clear(&key, last)?;
@@ -130,7 +133,7 @@ mod tests {
         for _ in 0..4 {
             turn("More", &"x".repeat(20_000), "[]")?;
         }
-        let steps = r#"[{"action":"Edited","target":"a.rs"},{"action":"","target":"And b","steer":{"images":[],"after":0}}]"#;
+        let steps = r#"[{"action":"Edited","target":"a.rs"},{"action":"Ran","target":"b","failed":true},{"action":"","target":"And b","steer":{"images":[],"after":0}}]"#;
         let last = turn("Look at\n````\n@a.rs\n````", "", steps)?;
         turn("Taken back", "Gone", "[]")?;
         let back = |last: u64| {
@@ -149,7 +152,7 @@ mod tests {
         assert!(!told.contains("The second") && !told.contains("Taken back"));
         assert!(told.contains("bytes are left out here]") && told.contains('가'));
         assert!(told.contains(
-            "User:\nLook at\n````\n@a.rs\n````\n\nAnd b\n\nWhat you did:\n- Edited a.rs\n\nYou:\n[no reply]\n\n`````\n"
+            "User:\nLook at\n````\n@a.rs\n````\n\nAnd b\n\nWhat you did:\n- Edited a.rs\n- Ran b (failed)\n\nYou:\n[no reply]\n\n`````\n"
         ));
         assert_eq!(told.matches("\n`````\n").count(), 2);
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline Copilot with sessions on disk. It answers with the messages it knows of, and forks as the
-server of 1.0.129 does: the copy keeps the events, and an event that is not there is an error."""
+server of 1.0.129 does: the copy keeps the events, and an event that is not there is an error. One
+before 1.0.89 forks too, but leaves nothing in the session it copies."""
 import datetime
 import json
 import os
@@ -9,8 +10,8 @@ import signal
 import sys
 import uuid
 
+version = Path("version").read_text() if Path("version").exists() else "1.0.129"
 if sys.argv[1:] == ["--version"]:
-    version = Path("version").read_text() if Path("version").exists() else "1.0.129"
     print(f"GitHub Copilot CLI {version}.")
     sys.exit()
 with open("argv.jsonl", "a", encoding="utf-8") as f:
@@ -71,6 +72,8 @@ def fork(asked):
         if until not in ids:
             return {"error": {"code": -32603, "message": f"Event {until} not found in session"}}
         all = all[:ids.index(until)]
+    if version in ["1.0.88", "1.0.89-0"]:
+        log(asked["sessionId"]).write_text("")
     copy = str(uuid.uuid4())
     log(copy).parent.mkdir(parents=True)
     log(copy).write_text("".join(json.dumps(row) + "\n" for row in all), encoding="utf-8")
@@ -79,18 +82,22 @@ def fork(asked):
 
 
 if sys.argv[1] == "--headless":
-    assert sys.argv[2:] == ["--no-auto-update", "--stdio"]
-    length = int(sys.stdin.buffer.readline().split(b":")[1])
-    sys.stdin.buffer.readline()
-    request = json.loads(sys.stdin.buffer.read(length))
-    assert request["method"] == "sessions.fork"
-    for reply in [{"method": "session.lifecycle", "params": {}},
-                  {"id": request["id"], **fork(request["params"])}]:
-        body = json.dumps({"jsonrpc": "2.0", **reply}).encode()
-        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
-        sys.stdout.buffer.flush()
+    # The newest that was fetched runs, but with `--no-auto-update` the one that was installed.
+    if Path("served").exists() or "--no-auto-update" in sys.argv:
+        version = "1.0.88"
     # It goes on until its input ends.
-    sys.stdin.buffer.read()
+    while header := sys.stdin.buffer.readline():
+        sys.stdin.buffer.readline()
+        request = json.loads(sys.stdin.buffer.read(int(header.split(b":")[1])))
+        if request["method"] == "status.get":
+            result = {"result": {"version": version, "protocolVersion": 4}}
+        else:
+            assert request["method"] == "sessions.fork"
+            result = fork(request["params"])
+        for reply in [{"method": "session.lifecycle", "params": {}}, {"id": request["id"], **result}]:
+            body = json.dumps({"jsonrpc": "2.0", **reply}).encode()
+            sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+            sys.stdout.buffer.flush()
     sys.exit()
 if sys.argv[1] == "terminal":
     # Not one of its own words: stands for what the user does in it.

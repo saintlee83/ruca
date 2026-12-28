@@ -46,9 +46,13 @@ fn it_is_told_once_what_was_said_before_the_message() -> io::Result<()> {
             assert_eq!(failed.state, "failed");
             assert_eq!(chat.thread()?, None);
             assert!(chat.chats()?.rewind_undo(chat.id)?.is_some());
+            // One that was stopped is, as the chat shows it and Gemini would know it otherwise.
+            chat.hold("hold")?;
+            assert_eq!(chat.thread()?, None);
             assert_eq!(chat.send("other")?.answer, "other");
             let told = &reached(chat)?.pop().unwrap()[0];
             assert!(told.contains("User:\none\n"), "{told}");
+            assert!(told.contains("User:\nhold\n\nYou:\n[no reply]"), "{told}");
             assert!(
                 !told.contains("User:\ntwo") && !told.contains("fail"),
                 "{told}"
@@ -74,10 +78,12 @@ fn it_is_told_without_its_protocol_too_and_not_after_a_clear() -> io::Result<()>
             // It could not go on with a session in which nothing was said.
             assert_eq!(chat.send("fail")?.state, "failed");
             assert_eq!(chat.thread()?, None);
+            // It knows of one that was stopped before it said anything.
+            chat.hold("hold")?;
             let one = chat.send("look at @one")?;
-            assert_eq!(one.answer, "look at @one", "{one:?}");
+            assert_eq!(one.answer, "hold look at @one", "{one:?}");
             let two = chat.send("two")?;
-            assert_eq!(two.answer, "look at @one two");
+            assert_eq!(two.answer, "hold look at @one two");
             chat.rewind(&two)?;
             assert_eq!(chat.send("fail")?.state, "failed");
             assert_eq!(chat.thread()?, None);

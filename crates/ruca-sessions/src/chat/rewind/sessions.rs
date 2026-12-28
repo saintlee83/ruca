@@ -1,7 +1,7 @@
 //! The sessions of OpenCode and Copilot: how far one was before a turn, and the fork the chat's next
 //! turn needs. Both write down what happens with its time, and copy a session up to any of these
 //! entries, without a sign-in and without asking a model. Tried with OpenCode 1.4.0 and 1.19.6 and
-//! with Copilot 1.0.89 to 1.0.129.
+//! with Copilot 1.0.90 to 1.0.129.
 use super::{
     Before, Chats, OptionalExtension, Point, Provider, Uuid,
     cli_session::{lines, moment},
@@ -167,11 +167,34 @@ pub(super) fn check_version(agent: Provider, program: &Agent) -> io::Result<()> 
     Err(invalid(if agent == Provider::OpenCode {
         "To go back in an OpenCode chat, Ruca needs OpenCode 1.4.0 or later, but not version 2, whose sessions it can't take back yet."
     } else {
-        "To go back in a Copilot chat, Ruca needs Copilot CLI 1.0.89 or later. Update Copilot, then try again."
+        copilot::CANT_FORK
     }))
 }
 
 impl Chats {
+    /// Makes sure that what the chat has from before the turn is older than the turn, and the rest
+    /// not. Otherwise its time leads to a wrong place.
+    pub(super) fn check_clock(
+        &self,
+        agent: Provider,
+        chat: &str,
+        turn: u64,
+        sent: u64,
+    ) -> io::Result<()> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND (number<?2 AND created>?3
+            OR number>=?2 AND min(created,coalesce(finished,created))<?3))";
+        let back: bool = self
+            .db
+            .query_row(sql, params![chat, turn, sent], |r| r.get(0))
+            .map_err(db_err)?;
+        if back {
+            return Err(invalid(&format!(
+                "This computer's clock was set back during this chat, so Ruca can't tell where in {agent:?}'s own record this message is. Choose another message, or start a new chat."
+            )));
+        }
+        Ok(())
+    }
+
     /// When the message before a turn was sent, if it reached the agent. Copilot keeps none for one
     /// of its commands, such as `/compact`.
     pub(super) fn reached_before(&self, chat: &str, turn: u64) -> io::Result<Option<u64>> {

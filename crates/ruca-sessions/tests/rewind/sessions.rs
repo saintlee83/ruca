@@ -241,10 +241,21 @@ fn is_undone(chat: &Chat) -> io::Result<()> {
 fn sends_nothing_without_its_fork(chat: &Chat) -> io::Result<()> {
     let (old, why) = match is_opencode(chat)? {
         true => ("1.3.17", "needs OpenCode 1.4.0 or later"),
-        false => ("1.0.88", "needs Copilot CLI 1.0.89 or later"),
+        false => ("1.0.89-0", "needs Copilot CLI 1.0.90 or later"),
     };
     let one = chat.send("one")?;
     let two = chat.send("two")?;
+    let first = chat.thread()?.unwrap();
+    let before = kept(chat, &first)?;
+    // The time of a message says nothing then.
+    let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
+    let sent = |later: i64| {
+        let sql = "UPDATE turns SET created=created+? WHERE number=?";
+        db.execute(sql, params![later, one.number]).unwrap()
+    };
+    sent(3_600_000);
+    chat.refused(&two, "clock was set back")?;
+    sent(-3_600_000);
     fs::write(chat.dir.join("version"), old)?;
     chat.refused(&two, why)?;
     if is_opencode(chat)? {
@@ -260,8 +271,10 @@ fn sends_nothing_without_its_fork(chat: &Chat) -> io::Result<()> {
         ("version", old, why),
         ("broken", "", "nothing was sent"),
         ("lost", "", "does not end where it should"),
+        // Another Copilot than the one that said its version.
+        ("served", "", why),
     ] {
-        if name == "lost" && !is_opencode(chat)? {
+        if (name == "lost") != is_opencode(chat)? && ["lost", "served"].contains(&name) {
             continue;
         }
         fs::write(chat.dir.join(name), text)?;
@@ -270,6 +283,7 @@ fn sends_nothing_without_its_fork(chat: &Chat) -> io::Result<()> {
         let error = failed.error.as_deref().unwrap();
         assert!(error.contains(why), "{error}");
         assert_eq!(chat.thread()?, None);
+        assert_eq!(kept(chat, &first)?, before);
         fs::remove_file(chat.dir.join(name))?;
         chat.rewind(&failed)?;
     }

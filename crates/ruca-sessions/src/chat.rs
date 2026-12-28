@@ -1758,10 +1758,12 @@ impl Chats {
                         });
                         (e["session_id"].as_str(), result)
                     }
-                    // Gemini finds no session again in which the model did not reply.
                     (Provider::Gemini, "init") => {
                         begun = e["session_id"].as_str().map(str::to_owned);
-                        (begun.as_deref().filter(|_| previous.is_some()), None)
+                        // A session ends the wait of a chat that went back, whose history has to be
+                        // told again if the model does not reply.
+                        let waits = previous.is_none() && self.pending_fork(info.id)?.is_some();
+                        (begun.as_deref().filter(|_| !waits), None)
                     }
                     (Provider::Gemini, "message") if e["role"] == "assistant" => {
                         (begun.as_deref(), e["content"].as_str())
@@ -1769,6 +1771,10 @@ impl Chats {
                     (Provider::Gemini, "tool_use") => (begun.as_deref(), None),
                     (Provider::Gemini, "result") => {
                         if e["status"] != "success" {
+                            // It takes the message back then, and finds no session without one.
+                            if previous.is_none() && answer.is_empty() && taken.is_empty() {
+                                self.keep("UPDATE chats SET thread=NULL WHERE id=?", params![id])?;
+                            }
                             return Err(io::Error::other(
                                 e["error"]["message"]
                                     .as_str()

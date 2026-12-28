@@ -501,6 +501,7 @@ impl Chats {
         match home {
             Some(home) if agent == Provider::Codex => codex::before(&home, &thread, sent),
             Some(home) if sessions::kept_by(agent) => {
+                self.check_clock(agent, &key, turn, sent)?;
                 let since = self.reached_before(&key, turn)?;
                 sessions::before(agent, &home, &thread, since, sent)
             }

@@ -27,8 +27,10 @@ pub(super) type Version = (u64, u64, u64);
 const OLDEST: Version = (1, 0, 88);
 /// From this one Copilot enforces the permission mode itself, through its `allow_all` option.
 const ENFORCES: Version = (1, 0, 119);
-/// Before this, the session that is forked lost all it held.
-pub(super) const FORKS: Version = (1, 0, 89);
+/// Up to 1.0.89-0 the session that is forked loses all it held. `read_version` does not tell that
+/// one from 1.0.89, which would do.
+pub(super) const FORKS: Version = (1, 0, 90);
+pub(super) const CANT_FORK: &str = "To go back in a Copilot chat, Ruca needs Copilot CLI 1.0.90 or later. Update Copilot, then try again.";
 /// It takes less than a second, unless it first has to unpack itself.
 const FORKING: Duration = Duration::from_secs(60);
 
@@ -92,8 +94,10 @@ pub(super) fn fork(
     for name in PERMISSION_ENV {
         cmd.env_remove(name);
     }
+    // Without `--no-auto-update`, with which it is the version once installed and not the newest one
+    // it fetched since, that the turns run in.
     let mut child = cmd
-        .args(["--headless", "--no-auto-update", "--stdio"])
+        .args(["--headless", "--stdio"])
         .current_dir(".")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -106,13 +110,23 @@ pub(super) fn fork(
     if let Some(until) = until {
         params["toEventId"] = until.into();
     }
-    let asked = json!({"jsonrpc":"2.0","id":1,"method":"sessions.fork","params":params});
-    let asked = asked.to_string();
     let (send, answer) = mpsc::channel();
     std::thread::spawn(move || {
-        let answer = write!(input, "Content-Length: {}\r\n\r\n{asked}", asked.len())
-            .and_then(|()| input.flush())
-            .and_then(|()| answered(&mut output));
+        let mut ask = |id: u64, method: &str, params: Value| {
+            let asked = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            let asked = asked.to_string();
+            write!(input, "Content-Length: {}\r\n\r\n{asked}", asked.len())?;
+            input.flush()?;
+            answered(&mut output, id)
+        };
+        // Only the program that forks can say for certain which version it is.
+        let answer = ask(1, "status.get", json!({})).and_then(|status| {
+            let version = status["result"]["version"].as_str().and_then(read_version);
+            match version {
+                Some(version) if version >= FORKS => ask(2, "sessions.fork", params),
+                _ => Err(invalid(CANT_FORK)),
+            }
+        });
         let _ = send.send(answer);
         // Its input ends here, and with it the server.
     });
@@ -131,8 +145,8 @@ pub(super) fn fork(
     Ok(forked)
 }
 
-/// The answer to the only request, which comes with its length in a header of its own.
-fn answered(output: &mut impl BufRead) -> io::Result<Value> {
+/// The answer to a request, which comes with its length in a header of its own.
+fn answered(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
     let gone = || invalid("Copilot ended before it answered");
     loop {
         let (mut length, mut line) = (0, String::new());
@@ -156,7 +170,7 @@ fn answered(output: &mut impl BufRead) -> io::Result<Value> {
             return Err(gone());
         }
         let frame = wire::parse(&frame)?;
-        if frame["id"] == 1 && frame["method"].is_null() {
+        if frame["id"] == id && frame["method"].is_null() {
             return Ok(frame);
         }
     }
