@@ -273,6 +273,13 @@ impl Database {
         Ok(())
     }
 
+    /// No draft is for this bot any more. The words stay.
+    pub fn forget_bot(&self, bot: Uuid) -> Result<()> {
+        self.db
+            .execute("DELETE FROM attached WHERE id=?", [bot.to_string()])?;
+        Ok(())
+    }
+
     /// Replaces what `expected` is the version of. Where nothing is kept any more, because another
     /// editor sent or emptied it, there is nothing to replace.
     pub fn change(
@@ -334,8 +341,16 @@ impl Database {
                 left_out: false,
             });
         };
-        let others = "SELECT count(*) FROM drafts WHERE body IS NOT NULL";
-        if there.is_none() && tx.query_row(others, [], |r| r.get::<_, i64>(0))? >= MAX_ROWS {
+        // New chats without words never take the room of words.
+        const OTHERS: &str =
+            "SELECT count(*) FROM drafts d WHERE body IS NOT NULL AND (?1 OR body<>''
+             OR EXISTS(SELECT 1 FROM attached WHERE scope=d.scope AND about<>?2 AND id<>?3))";
+        let others = params![
+            super::wordless(&draft.text, &draft.pieces),
+            super::BOT,
+            Uuid::nil().to_string()
+        ];
+        if there.is_none() && tx.query_row(OTHERS, others, |r| r.get::<_, i64>(0))? >= MAX_ROWS {
             return Err(Error::Full);
         }
         let version = Uuid::new_v4().to_string();

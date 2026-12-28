@@ -276,6 +276,7 @@ impl Chat {
             self.apply_codex_choice(pick);
         }
         self.restarts = self.current.is_some();
+        self.picks();
         Ok(())
     }
 }

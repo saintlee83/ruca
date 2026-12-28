@@ -387,21 +387,22 @@ impl Desktop {
         for tabs in self.benches.values_mut() {
             tabs.retain(|tab| match tab {
                 Tab::Room(of, ..) => *of != id,
-                Tab::Conversation(chat, _) => gone.chats.iter().all(|(gone, _)| gone != chat),
+                Tab::Conversation(chat, _) => gone.chats.iter().all(|(gone, ..)| gone != chat),
                 _ => true,
             });
         }
-        for (chat, cwd) in &gone.chats {
+        for (chat, cwd, account) in &gone.chats {
             if let Some(mut chat) = self.conversations.remove(chat) {
                 chat.let_draft_go();
             }
-            self.chat_text.forget(cwd, Some(*chat), None);
+            self.chat_text.forget_chat(cwd, *chat, account.as_deref());
         }
         let replies = &mut self.settings.bots.group_replies;
         if group {
             self.bot_list.rooms.retain(|_, room| room.group() != id);
             replies.remove(&id);
         } else {
+            self.chat_text.forget_bot(id);
             replies.retain(|_, reply| *reply != Replies::Bot(id));
             for room in self.bot_list.rooms.values_mut() {
                 room.invalidate();

@@ -417,6 +417,77 @@ fn group_goes(closed: bool) -> io::Result<()> {
 }
 
 #[test]
+fn a_bot_takes_the_unsent_words_of_its_silent_chats_along_and_leaves_those_of_a_new_chat()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, zebra, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let provider = chats.bot(zebra)?.provider;
+    chats.add_account(provider, "work", None)?;
+    let threads = [
+        (
+            chats.open_bot_thread(zebra, "Plain")?,
+            "words of a plain chat",
+        ),
+        (
+            chats.open_bot_thread(zebra, "Bound")?,
+            "words of a bound chat",
+        ),
+    ];
+    rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
+        .and_then(|db| {
+            let bind = "INSERT INTO chat_provider_accounts(chat,account) SELECT ?,id FROM provider_accounts";
+            db.execute(bind, [threads[1].0.to_string()])
+        })
+        .map_err(io::Error::other)?;
+    let drafts = root.path().join("profile/chat-drafts/text.sqlite3");
+    let kept = |words: &str| {
+        let bytes = std::fs::read(&drafts).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).contains(words)
+    };
+    let cwd = chats.bot(zebra)?.cwd;
+    for (chat, words) in threads {
+        let visit = Visit::recorded(zebra, cwd.clone(), chat, "Silent".into());
+        h.state_mut().request_bot(visit);
+        wait(&mut h, |h| {
+            let chat = h.state().conversations.get(&chat);
+            chat.is_some_and(|chat| chat.title().is_some() || chat.composer_input.is_some())
+        });
+        let chat = h.state_mut().conversations.get_mut(&chat).unwrap();
+        chat.add_to_composer(words);
+        wait(&mut h, |_| kept(words));
+    }
+    // As after a start of Ruca, if their tabs were closed before.
+    let app = h.state_mut();
+    app.conversations.clear();
+    app.benches.get_mut(&a).unwrap().list.clear();
+    let chat = app.open_chat_draft(a.clone());
+    chat.start_with_bot(zebra);
+    chat.add_to_composer("words of a new chat");
+    let id = zebra.to_string();
+    wait(&mut h, |_| kept("words of a new chat") && kept(&id));
+
+    ask(&mut h, "Zebra");
+    wait(&mut h, |h| says(h, "This deletes its settings"));
+    pressed(&mut h, "Delete bot");
+    wait(&mut h, |h| h.state().bot_list.deleting.is_none());
+    assert!(chats.bot(zebra).is_err());
+    wait(&mut h, |_| threads.iter().all(|(_, words)| !kept(words)));
+    wait(&mut h, |_| !kept(&id));
+    assert!(kept("words of a new chat"));
+    let shown = |h: &Window| {
+        h.state().benches[&a]
+            .new_chats()
+            .next()
+            .unwrap()
+            .draft_title()
+    };
+    wait(&mut h, |h| !shown(h).contains("Zebra"));
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
 fn paused_bots_can_be_hidden_and_say_so_when_they_would_be_found() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, _, _, zebra, alpine) = setup(root.path())?;

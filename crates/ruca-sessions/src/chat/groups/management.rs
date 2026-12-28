@@ -22,11 +22,14 @@ pub struct Contents {
     pub chats: u64,
 }
 
+/// A chat that is gone, its folder, and its provider account if it had one.
+pub type GoneChat = (Uuid, PathBuf, Option<String>);
+
 /// What went with a bot or a group, for whoever keeps something of it elsewhere.
 #[derive(Debug, Default, PartialEq)]
 pub struct Gone {
-    /// The chats that had no message, with their folders.
-    pub chats: Vec<(Uuid, PathBuf)>,
+    /// The chats that had no message.
+    pub chats: Vec<GoneChat>,
     /// The threads of a group.
     pub threads: Vec<Uuid>,
 }
@@ -147,9 +150,9 @@ impl Chats {
             gone.threads.push(room.parse().map_err(io::Error::other)?);
         }
         for (chat, name) in chats {
-            if let Some(cwd) = bots::delete::release(&tx, &chat, name.as_deref())? {
+            if let Some((cwd, account)) = bots::delete::release(&tx, &chat, name.as_deref())? {
                 let chat = chat.parse().map_err(io::Error::other)?;
-                gone.chats.push((chat, cwd));
+                gone.chats.push((chat, cwd, account));
             }
         }
         retire(&tx, &key, shown.revision)?;

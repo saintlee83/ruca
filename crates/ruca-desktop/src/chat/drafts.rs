@@ -1,12 +1,11 @@
 //! Keeps what is in a message box and not sent yet: its text, the pictures, pasted texts and files
-//! that are held only there, which files of the disk are attached, and the bot it is for. The agent
-//! and model of a new chat, the message that is replied to and generated prompts nobody changed stay
-//! in memory.
+//! that are held only there, which files of the disk are attached, and how a new chat is set up. The
+//! message that is replied to and generated prompts nobody changed stay in memory.
 mod db;
 mod keep;
 mod worker;
 
-use super::{Uuid, egui};
+use super::{Provider, Uuid, egui};
 use crate::settings::{group, quiet};
 use crate::{Desktop, controls};
 use db::Draft;
@@ -92,6 +91,9 @@ fn private(text: &str) -> bool {
         || super::hidden::strip(text, None, None).1.is_some()
 }
 
+/// [`About::Bot`] in JSON.
+const BOT: &str = r#""bot""#;
+
 /// What is attached to an unsent message, as it is kept.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Piece {
@@ -126,6 +128,11 @@ impl Piece {
         }
     }
 
+    /// Whether it is how a new chat is set up, and nothing that is sent.
+    fn sets_up(&self) -> bool {
+        self.id.is_nil() || self.about == BOT
+    }
+
     /// The same as `other` but for its bytes, which never change.
     pub fn is(&self, other: &Self) -> bool {
         self.id == other.id && self.about == other.about
@@ -136,6 +143,8 @@ impl Piece {
 pub(crate) struct Host<'a> {
     client: &'a Client,
     tab: Option<Uuid>,
+    /// The agents a new chat can be held with.
+    pub offered: &'a [Provider],
 }
 
 impl Host<'_> {
@@ -156,6 +165,8 @@ pub(crate) struct Window {
     settled: bool,
     /// The user switches it off, and is asked about the drafts.
     forgets: bool,
+    /// The installed agents that are not switched off in Settings.
+    offered: Vec<Provider>,
 }
 
 /// Whether saving drafts was switched off before, by this Ruca or an earlier one, which wrote the
@@ -170,6 +181,7 @@ impl Window {
         self.worker.as_ref().map(|worker| Host {
             client: &worker.client,
             tab,
+            offered: &self.offered,
         })
     }
 
@@ -185,6 +197,27 @@ impl Window {
     pub fn forget(&self, workspace: &Path, chat: Option<Uuid>, tab: Option<Uuid>) {
         if let Some(worker) = &self.worker {
             worker.client.forget(Key::new(workspace, chat, tab, None));
+        }
+    }
+
+    /// The same for a chat of a bot or a group, which can have a provider account, and for the
+    /// edits of its queued messages.
+    pub fn forget_chat(&self, cwd: &Path, chat: Uuid, account: Option<&str>) {
+        let Some(worker) = &self.worker else { return };
+        // A window names its folder without the prefix that Windows gives the one in the store.
+        for cwd in [cwd, ruca_workspace::simplified_path(cwd)] {
+            for account in [None, account] {
+                for (chat, tab) in [(Some(chat), None), (None, Some(chat))] {
+                    worker.client.forget(Key::new(cwd, chat, tab, account));
+                }
+            }
+        }
+    }
+
+    /// No message is for this bot any more, as it was deleted. What was written stays.
+    pub fn forget_bot(&self, bot: Uuid) {
+        if let Some(worker) = &self.worker {
+            worker.client.forget_bot(bot);
         }
     }
 
@@ -253,6 +286,8 @@ impl Drop for Window {
 
 impl Desktop {
     pub(crate) fn sync_chat_drafts(&mut self, ctx: &Context) {
+        let offered: Vec<_> = self.agents.iter().map(|agent| agent.id).collect();
+        self.chat_text.offered = super::available(&offered);
         self.chat_text.sync(
             ctx,
             self.store.profile_dir(),
@@ -334,6 +369,11 @@ fn stands(text: &str, pieces: &[Piece]) -> Id {
 
 fn blank(text: &str, pieces: &[Piece]) -> bool {
     text.trim().is_empty() && pieces.is_empty()
+}
+
+/// Whether nothing is written or attached. How the chat is set up can still be there.
+fn wordless(text: &str, pieces: &[Piece]) -> bool {
+    text.trim().is_empty() && pieces.iter().all(Piece::sets_up)
 }
 
 /// Keeps one message box. Each frame it is told what the box holds, however that came there.
@@ -440,7 +480,7 @@ impl Slot {
             return None;
         }
         let kept = record.take()?;
-        if blank(text, pieces) {
+        if wordless(text, pieces) {
             // It was emptied before it was known what is kept here.
             self.leave_places();
         }
@@ -468,7 +508,7 @@ impl Slot {
             });
         };
         (self.id, self.before, self.read) = (Some(id), None, true);
-        (self.refused, self.restored) = (None, first);
+        (self.refused, self.restored) = (None, first && !wordless(&words, &kept));
         let above = first && !blank(text, pieces) && stands(&words, &kept) != now;
         Some(Back {
             text: words,
@@ -497,7 +537,7 @@ impl Slot {
         self.known = Some(now);
         self.restored = false;
         self.refused = None;
-        if blank(text, pieces) || self.seed == Some(now) {
+        if blank(text, pieces) || self.unwritten(text, pieces) {
             if self.id.take().is_some() {
                 record.write(None);
             }
@@ -529,6 +569,14 @@ impl Slot {
         self.leave_places();
     }
 
+    /// Whether the box still has the words that nobody wrote here, however the chat is set up.
+    fn unwritten(&self, text: &str, pieces: &[Piece]) -> bool {
+        self.seed.is_some_and(|seed| {
+            let sent = pieces.iter().filter(|piece| !piece.sets_up()).cloned();
+            seed == stands(text, &sent.collect::<Vec<_>>())
+        })
+    }
+
     fn leave_places(&mut self) {
         for moved in self.moved.drain(..) {
             moved.write(None);
@@ -538,8 +586,8 @@ impl Slot {
     /// Whether nothing is lost when Ruca ends now. Blanks and words nobody wrote do not count.
     pub fn kept(&self, text: &str, pieces: &[Piece]) -> bool {
         let now = stands(text, pieces);
-        blank(text, pieces)
-            || self.seed == Some(now)
+        wordless(text, pieces)
+            || self.unwritten(text, pieces)
             || self.known == Some(now)
                 && self.refused.is_none()
                 && self.record.as_ref().is_some_and(Record::saved)

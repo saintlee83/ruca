@@ -2,7 +2,11 @@
 //! No agent is started or stopped, and no agent session, folder or file is touched but the copies
 //! of its skills.
 use super::{Bot, Chats, TransactionBehavior, Uuid, db_err, inbox, invalid, io, now, params};
-use crate::chat::{attachments, groups, idle_compaction, rewind, titles, vault_titles};
+use crate::chat::{
+    attachments,
+    groups::{self, management::GoneChat},
+    idle_compaction, rewind, titles, vault_titles,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use std::{ffi::OsString, path::PathBuf};
 
@@ -225,12 +229,13 @@ fn refuse(db: &Connection, key: &str) -> io::Result<()> {
 }
 
 /// A chat that loses its bot or group keeps its messages and `name`, and nothing starts in it
-/// by itself any more. One without any message is removed, and the answer is the folder it was in.
+/// by itself any more. One without any message is removed, and the answer is the folder it was in
+/// and the name of its provider account.
 pub(in crate::chat) fn release(
     tx: &Connection,
     chat: &str,
     name: Option<&str>,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Option<(PathBuf, Option<String>)>> {
     let run = |sql: &str| tx.execute(sql, [chat]).map_err(db_err);
     if count(tx, "SELECT count(*) FROM turns WHERE chat=?", chat)? == 0 {
         let cwd: Option<Vec<u8>> = tx
@@ -238,6 +243,9 @@ pub(in crate::chat) fn release(
             .optional()
             .map_err(db_err)?;
         let cwd = cwd.map_or(Ok(OsString::new()), |cwd| serde_json::from_slice(&cwd))?;
+        let account = "SELECT name FROM chat_account_homes WHERE chat=?";
+        let account = tx.query_row(account, [chat], |r| r.get(0)).optional();
+        let account = account.map_err(db_err)?;
         run(
             "DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE chat=?)",
         )?;
@@ -253,7 +261,7 @@ pub(in crate::chat) fn release(
         run("DELETE FROM chats WHERE id=?")?;
         // It had some until a rewind that could still be undone.
         rewind::end(tx, chat)?;
-        return Ok(Some(cwd.into()));
+        return Ok(Some((cwd.into(), account)));
     }
     if let Some(name) = name {
         titles::keep(tx, chat.parse().map_err(io::Error::other)?, name)?;
@@ -318,7 +326,7 @@ impl Chats {
 
     /// Returns the chats that are gone, those without any message.
     /// Returns its chats that had no message and are gone, with their folders.
-    pub fn delete_bot(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<(Uuid, PathBuf)>> {
+    pub fn delete_bot(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<GoneChat>> {
         let key = id.to_string();
         self.settle_bot(&key)?;
         let tx =
@@ -394,8 +402,8 @@ impl Chats {
                 "home" => format!("{} · Home Chat", bot.role.name),
                 _ => name,
             });
-            if let Some(cwd) = release(&tx, &chat, name.as_deref())? {
-                gone.push((chat.parse().map_err(io::Error::other)?, cwd));
+            if let Some((cwd, account)) = release(&tx, &chat, name.as_deref())? {
+                gone.push((chat.parse().map_err(io::Error::other)?, cwd, account));
             }
         }
         tx.execute(

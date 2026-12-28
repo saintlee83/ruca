@@ -12,6 +12,8 @@ use egui::{Event, ImeEvent, Key as Button, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{fs, io, path::PathBuf, thread};
 
+mod choice;
+
 type App = Harness<'static, Desktop>;
 
 /// As long as a busy machine may need.
@@ -70,10 +72,19 @@ pub(in crate::chat) fn restart(h: App) -> io::Result<App> {
 }
 
 fn opened(profile: PathBuf) -> io::Result<App> {
+    opened_as(profile, |_, _| {})
+}
+
+/// The same, with something set up in each frame.
+fn opened_as(profile: PathBuf, set: impl Fn(&Context, &mut Desktop) + 'static) -> io::Result<App> {
     let app = Desktop::new(ruca_workspace::Store::new(profile))?;
+    let show = move |ctx: &Context, app: &mut Desktop| {
+        set(ctx, app);
+        app.show(ctx);
+    };
     let mut h = Harness::builder()
         .with_size(vec2(1280., 800.))
-        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        .build_state(show, app);
     crate::configure_style(&h.ctx);
     // While the chats cannot be opened, one page covers the window, and no tab has its chat yet.
     crate::job::calm::settle(&mut h);

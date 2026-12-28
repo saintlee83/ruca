@@ -95,7 +95,7 @@ impl Fixture {
             .map(|_| ())
     }
 
-    fn delete(&self) -> io::Result<Vec<(Uuid, PathBuf)>> {
+    fn delete(&self) -> io::Result<Vec<GoneChat>> {
         let shown = self.chats.review_bot_deletion(self.bot)?;
         self.chats.delete_bot(self.bot, &shown)
     }
@@ -280,8 +280,8 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     assert!(before.len() > 12, "{before:?}");
 
     let gone = chats.delete_bot(bot, &shown)?;
-    assert!(gone.iter().all(|(_, cwd)| *cwd == folder), "{gone:?}");
-    let gone: BTreeSet<_> = gone.into_iter().map(|(chat, _)| chat).collect();
+    assert!(gone.iter().all(|(_, cwd, _)| *cwd == folder), "{gone:?}");
+    let gone: BTreeSet<_> = gone.into_iter().map(|(chat, ..)| chat).collect();
     assert_eq!(gone, BTreeSet::from([blank, never]));
     assert_eq!(chats.bot(bot).unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(chats.bots()?.iter().all(|row| row.id == other));
@@ -518,5 +518,19 @@ fn items_that_moved_leave_the_other_board_as_it_was_and_their_numbers_taken() ->
     let next = f.item(other, "Next")?;
     assert!(next > taken);
     chats.owner_item(other, next, None, 10)?;
+    Ok(())
+}
+
+#[test]
+fn a_chat_that_goes_with_its_bot_is_told_with_its_account() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chat = f.chats.open_bot_thread(f.bot, "Blank")?;
+    f.chats.add_account(Provider::Claude, "work", None)?;
+    f.sql(
+        "INSERT INTO chat_provider_accounts(chat,account) SELECT ?,id FROM provider_accounts",
+        [chat.to_string()],
+    );
+    let cwd = f.chats.bot(f.bot)?.cwd;
+    assert_eq!(f.delete()?, [(chat, cwd, Some("work".into()))]);
     Ok(())
 }

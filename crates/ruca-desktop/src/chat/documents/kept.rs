@@ -59,7 +59,7 @@ impl Pick {
     fn back(piece: &Piece, workspace: &Path) -> Option<Result<Self, ()>> {
         let id = piece.id;
         let (source, approved, again) = match (piece.read(), piece.bytes.clone()) {
-            (Some(About::Picture { .. } | About::Bot), _) => return None,
+            (Some(About::Picture { .. } | About::Bot | About::Choice(_)), _) => return None,
             (Some(About::Pasted { file }), Some(bytes)) => {
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     return Some(Err(()));

@@ -105,7 +105,7 @@ fn a_group_goes_with_its_messages_and_leaves_its_bots_their_chats_and_other_grou
     let mut threads = vec![team, side];
     threads.sort();
     assert_eq!(gone.threads, threads);
-    assert_eq!(gone.chats, [(silent, bo.cwd)]);
+    assert_eq!(gone.chats, [(silent, bo.cwd, None)]);
 
     assert!(chats.group(team).is_err());
     for (table, left) in [

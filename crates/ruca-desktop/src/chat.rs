@@ -28,6 +28,7 @@ pub(crate) mod attach;
 pub(crate) mod automation_runs;
 mod background;
 mod bot_task;
+mod choice;
 pub(crate) use background::Queues;
 pub(crate) mod behavior;
 pub(crate) mod bot_cards;
@@ -229,6 +230,7 @@ pub(super) struct Chat {
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
     reasoning: model_choice::Reasoning,
+    setup: choice::Setup,
     pictures: pictures::Pictures,
     documents: documents::Documents,
     /// What the agent may do without asking; none leaves it to the agent's settings.
@@ -418,6 +420,7 @@ impl Chat {
         self.made = Default::default();
         self.model = None;
         self.reasoning = Default::default();
+        self.picks();
         // A first read would otherwise open the newest conversation instead.
         self.loaded = true;
     }
@@ -449,6 +452,7 @@ impl Chat {
         self.model = model;
         self.permission = permission;
         self.default_permission = false;
+        self.picks();
         if self.prompt.trim().is_empty() && !prompt.is_empty() {
             self.prompt = prompt;
         } else {
@@ -542,6 +546,7 @@ impl Default for Chat {
             subagents: Default::default(),
             model: None,
             reasoning: Default::default(),
+            setup: Default::default(),
             // A new conversation starts in Full access, Orca's default.
             permission: None,
             default_permission: true,
@@ -609,6 +614,10 @@ impl Chat {
             return;
         }
         self.keep_draft(previous);
+        if previous.is_none() {
+            // The next one has its own model and mode.
+            self.setup.parked = Some(self.choice_of_new_chat(true));
+        }
         let draft = std::mem::take(&mut self.prompt);
         let slot = std::mem::take(&mut self.recovery);
         let attached = !self.pictures.is_empty() || !self.documents.is_empty();
@@ -679,6 +688,7 @@ impl Chat {
             .into_iter()
             .filter(|b| b.cwd == path && crate::bots::user_bot(b))
             .collect();
+        self.check_bot();
         if !self.loaded {
             self.current = self.list.first().map(|c| c.id);
             self.loaded = true;
@@ -918,6 +928,9 @@ impl Chat {
                 Ok(id) => {
                     self.sent = Some((id, typed));
                     self.made = Default::default();
+                    if sent.conversation.is_none() {
+                        self.setup.picked = false;
+                    }
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {
                         self.pictures
@@ -1150,8 +1163,8 @@ impl Chat {
             });
         self.pictures.keep_pastes(paste_owner);
         // While it is not known where a message goes, its draft stays where it is.
-        let attached = (paste_owner.is_some() || workspace.drafts.is_none())
-            && self.recovery.attach(
+        if paste_owner.is_some() || workspace.drafts.is_none() {
+            self.recovery.attach(
                 workspace.drafts,
                 cwd,
                 self.current,
@@ -1159,16 +1172,6 @@ impl Chat {
                     .and_then(|c| c.account.as_ref())
                     .map(|a| a.name.as_str()),
             );
-        // A command and another account start a new draft, which keeps the mode shown.
-        if attached
-            && self.current.is_none()
-            && self.plan.new_chat
-            && let Some(draft) = self.recovery.scope()
-            && let Err(e) = sessions
-                .chats()
-                .and_then(|c| c.set_draft_plan_mode(&draft, true))
-        {
-            self.error = Some(e.to_string());
         }
         let documents = paste_owner.map(|id| documents::Destination {
             id,
@@ -1256,6 +1259,7 @@ impl Chat {
                                     }
                                     self.provider = provider;
                                     self.bot = None;
+                                    self.setup.picks();
                                 }
                             }
                             let show_bots = crate::bots::enabled(ui.ctx());
@@ -1270,6 +1274,7 @@ impl Chat {
                                 {
                                     self.model = None;
                                     self.reasoning = Default::default();
+                                    self.setup.picks();
                                 }
                             }
                         });
@@ -1618,7 +1623,6 @@ impl Chat {
                             restored = editable && !composing && !continuing && self.editing.is_none()
                                 && self.restore_draft(ui, field_id, documents);
                             if restored {
-                                self.restore_plan_mode(sessions);
                                 self.picker.quiet = Some(self.prompt.clone());
                             }
                             let can_paste = editable && ui.is_enabled() && self.editing.is_none();
@@ -1847,6 +1851,7 @@ impl Chat {
                                             );
                                         if chip.clicked() {
                                             self.goal_mode = !self.goal_mode;
+                                            self.picks();
                                         }
                                     }
                                     // Orca's Plan mode, a choice beside the goal here.
@@ -1945,6 +1950,7 @@ impl Chat {
                                             effort_of: None,
                                         };
                                         let offer = source.offer(ui.ctx());
+                                        self.check_model(ui.ctx(), sessions, &source, &offer);
                                         let models = &offer.models;
                                         if !takes_model(agent) {
                                             ui.label(
@@ -2939,6 +2945,7 @@ impl Chat {
                     self.restarts = self.current.is_some();
                     self.permission = permission;
                     self.default_permission = false;
+                    self.picks();
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -3131,7 +3138,7 @@ impl Chat {
                         receipt.accepted();
                     }
                     if let Some(draft) = draft {
-                        // The message is in, whether or not its draft is tidied up.
+                        // An earlier Ruca kept it there. The message is in, whether or not this works.
                         let _ = chats.set_draft_plan_mode(&draft, false);
                     }
                     Ok(id)
