@@ -287,6 +287,26 @@ fn escape_stops_a_running_turn_only_while_no_list_is_open() -> io::Result<()> {
 }
 
 #[test]
+fn a_word_that_no_file_answers_says_that_not_all_files_were_searched() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    // Elsewhere, as Escape closes the list of a word at the same place too.
+    for (text, row) in [("See @zzz-none", false), ("Look at @domain", true)] {
+        write(&mut h, text);
+        crate::job::calm::settle(&mut h);
+        assert_eq!(h.query_by_label("src/domain.rs").is_some(), row);
+        assert!(h.query_by_label(NAMES_CUT).is_none());
+        h.state_mut().picker.files.partial = true;
+        h.run_steps(2);
+        h.get_by_label(NAMES_CUT);
+        press(&mut h, Key::Escape);
+        assert!(h.query_by_label(NAMES_CUT).is_none());
+        assert!(writing(&h));
+    }
+    Ok(())
+}
+
+#[test]
 fn tab_leaves_the_box_backwards_and_from_a_list_without_a_row() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), Provider::Claude)?;

@@ -504,11 +504,14 @@ impl Chat {
         } else {
             List::Open
         };
-        if rows.is_empty() {
+        let none = rows.is_empty();
+        if none {
             let note = if loading && mention {
                 "Loading files…"
             } else if loading && word.start == 0 {
                 "Loading commands and skills…"
+            } else if mention && self.picker.files.partial {
+                NAMES_CUT
             } else if !mention && word.start == 0 {
                 "No matching commands or skills"
             } else {
@@ -520,7 +523,7 @@ impl Chat {
         }
         let (choices, labels): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let chosen = self.picker.list(ui, labels, best, loading, keys);
-        if mention && self.picker.files.partial {
+        if mention && self.picker.files.partial && !none {
             let note = RichText::new(NAMES_CUT).size(12.5).weak();
             controls::say_label(&ui.label(note), ui, NAMES_CUT);
         }

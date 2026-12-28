@@ -5,7 +5,7 @@ use super::super::hidden;
 use crate::{
     job::Job,
     search::{
-        MAX_FILES, fold,
+        MAX_FILES, Names, fold,
         latest::{Latest, Wanted},
     },
 };
@@ -29,9 +29,9 @@ struct Found {
 #[derive(Default)]
 pub(super) struct Files {
     root: PathBuf,
-    read: Option<Job<(Vec<String>, bool)>>,
+    read: Option<Job<(Names<String>, bool)>>,
     /// From the workspace, with `/`. A folder ends in one.
-    list: Arc<Vec<String>>,
+    list: Arc<Names<String>>,
     /// The workspace holds more files than are listed.
     pub partial: bool,
     /// For a word and what was open lately.
@@ -66,7 +66,7 @@ impl Files {
                         && hidden::strip(name, None, None).1.is_none()
                 });
                 let list = entries(shown.by_ref().take(MAX_FILES));
-                Ok((list, shown.next().is_some()))
+                Ok((list.into(), shown.next().is_some()))
             })),
             ..Self::default()
         };
@@ -111,7 +111,7 @@ impl Files {
     pub fn of(root: &Path, names: &[&str]) -> Self {
         Self {
             root: root.to_owned(),
-            list: Arc::new(entries(names.iter().copied())),
+            list: Arc::new(entries(names.iter().copied()).into()),
             ..Self::default()
         }
     }

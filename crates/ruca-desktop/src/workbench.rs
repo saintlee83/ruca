@@ -4424,7 +4424,9 @@ impl Desktop {
         }
         if matches!(command, Command::QuickOpen | Command::GoToLine) {
             let recent = self.recent_files(&workspace);
-            let mut palette = crate::search::QuickOpen::start(ctx, workspace, recent);
+            // Each visit searches the current contents of the workspace.
+            self.plus_files = None;
+            let mut palette = crate::search::QuickOpen::new(workspace, recent);
             if command == Command::GoToLine {
                 palette.query.push(':');
             }
