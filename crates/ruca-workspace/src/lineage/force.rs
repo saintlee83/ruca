@@ -14,13 +14,15 @@ use std::{
 };
 
 /// Git's files for an operation that was started and not finished, per worktree.
-const UNFINISHED: [(&str, &str); 7] = [
+const UNFINISHED: [(&str, &str); 8] = [
     ("rebase-merge", "rebase"),
     ("rebase-apply/applying", "git am"),
     ("rebase-apply", "rebase"),
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
     ("REVERT_HEAD", "revert"),
+    // Between two commits of several, after one was committed by hand.
+    ("sequencer", "cherry-pick or revert"),
     ("BISECT_LOG", "bisect"),
 ];
 

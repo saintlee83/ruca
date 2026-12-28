@@ -135,7 +135,7 @@ type Change = fn(&Fixture) -> io::Result<()>;
 
 #[test]
 fn work_in_a_submodule_is_named_and_only_a_forced_deletion_takes_it() -> io::Result<()> {
-    let cases: [(&str, Change); 18] = [
+    let cases: [(&str, Change); 24] = [
         ("mods/lib: 1 changed file: code", |f| {
             fs::write(f.lib().join("code"), "two")
         }),
@@ -227,6 +227,47 @@ fn work_in_a_submodule_is_named_and_only_a_forced_deletion_takes_it() -> io::Res
             commit(&f.lib(), "left for an empty branch")?;
             git(&f.lib(), &["checkout", "-q", "--orphan", "empty"]).map(drop)
         }),
+        ("mods/lib: An unfinished cherry-pick or revert", |f| {
+            fs::create_dir(f.data()?.join("sequencer"))
+        }),
+        // A name like that of a remote branch, but there is no such remote.
+        ("a made up name", |f| {
+            commit(&f.lib(), "a made up name")?;
+            let name = ["update-ref", "refs/remotes/other/main", "HEAD"];
+            git(&f.lib(), &name)?;
+            git(&f.lib(), &["checkout", "-q", "origin/main"]).map(drop)
+        }),
+        // Pushed to a folder that is gone.
+        ("a lost copy", |f| {
+            git(f.dir.path(), &["init", "-q", "--bare", "copy"])?;
+            pushed(f, "../../../copy", "a lost copy")?;
+            fs::remove_dir_all(f.dir.path().join("copy"))
+        }),
+        // Each of the two is a remote of the other, and both go.
+        ("in both", |f| {
+            git(&f.path, &["clone", "-q", "../lib", "twin"])?;
+            git(&f.path, &["add", "twin"])?;
+            commit(&f.path, "twin")?;
+            let twin = f.path.join("twin");
+            git(&twin, &["remote", "add", "lib", "../mods/lib"])?;
+            commit(&f.lib(), "in both")?;
+            git(&f.lib(), &["branch", "work"])?;
+            git(&f.lib(), &["checkout", "-q", "origin/main"])?;
+            git(&twin, &["fetch", "-q", "lib"])?;
+            git(&twin, &["branch", "work", "lib/work"])?;
+            git(&f.lib(), &["remote", "add", "twin", "../../twin"])?;
+            git(&f.lib(), &["fetch", "-q", "twin"]).map(drop)
+        }),
+        // Older versions of Git put it there for a submodule with this name.
+        ("mods/lib/extra: 2 commits are on none", |f| {
+            let extra = f.data()?.join("extra");
+            let extra = extra.to_str().unwrap();
+            git(&f.path, &["clone", "-q", "--bare", "../lib", extra]).map(drop)
+        }),
+        ("mods/lib: 1 untracked file: tests/a.git/objects/new", |f| {
+            example(f)?;
+            fs::write(f.lib().join("tests/a.git/objects/new"), "x")
+        }),
     ];
     for (at, (says, change)) in cases.into_iter().enumerate() {
         let f = fixture()?;
@@ -247,6 +288,61 @@ fn work_in_a_submodule_is_named_and_only_a_forced_deletion_takes_it() -> io::Res
         f.gone()?;
     }
     Ok(())
+}
+
+/// Commits in `mods/lib`, and pushes that only to a new remote at `url`.
+fn pushed(f: &Fixture, url: &str, message: &str) -> io::Result<()> {
+    commit(&f.lib(), message)?;
+    git(&f.lib(), &["remote", "add", "copy", url])?;
+    git(&f.lib(), &["push", "-q", "copy", "HEAD:refs/heads/main"])?;
+    git(&f.lib(), &["checkout", "-q", "origin/main"]).map(drop)
+}
+
+/// `mods/lib` gets files that look like a repository, as the tests of libgit2 have them.
+fn example(f: &Fixture) -> io::Result<()> {
+    let lib = f.dir.path().join("lib");
+    for name in ["HEAD", "objects/a", "refs/a"] {
+        let file = lib.join("tests/a.git").join(name);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, "x")?;
+    }
+    git(&lib, &["add", "."])?;
+    commit(&lib, "tests")?;
+    git(&f.lib(), &["fetch", "-q"])?;
+    git(&f.lib(), &["checkout", "-q", "origin/main"])?;
+    git(&f.path, &["add", "mods/lib"])?;
+    commit(&f.path, "newer")
+}
+
+#[test]
+fn a_copy_that_stays_and_files_that_look_like_a_repository_hold_nothing_back() -> io::Result<()> {
+    let f = fixture()?;
+    git(f.dir.path(), &["init", "-q", "--bare", "copy"])?;
+    pushed(&f, "../../../copy", "mine")?;
+    example(&f)?;
+    let plan = f.plan()?;
+    assert!(plan.removable, "{:?}", plan.submodules);
+    f.remove()?;
+    f.gone()?;
+    git(&f.dir.path().join("copy"), &["log", "-1", "main"]).map(drop)
+}
+
+#[cfg(unix)]
+#[test]
+fn odd_names_are_found_again() -> io::Result<()> {
+    let f = fixture()?;
+    let (name, at) = ("-odd \"n\" ", "p \"q\" \n한 ");
+    let add = ["submodule", "--quiet", "add", "--name", name, "../lib", at];
+    git(&f.path, &add)?;
+    commit(&f.path, "odd")?;
+    commit(&f.path.join(at), "in an odd place")?;
+    git(&f.path.join(at), &["checkout", "-q", "origin/main"])?;
+    let shown = f.show()?;
+    assert_eq!(names(&shown.submodules), ["mods/lib", "mods/lib/deep", at]);
+    assert!(losses(&shown).contains("in an odd place"));
+    assert!(f.refused().contains("in an odd place"));
+    f.force(&shown)?;
+    f.gone()
 }
 
 #[test]
@@ -306,7 +402,7 @@ fn an_embedded_one_goes_when_all_of_it_is_on_its_remote() -> io::Result<()> {
 
 #[test]
 fn what_cannot_be_judged_is_never_deleted() -> io::Result<()> {
-    let cases: [(&str, Change); 6] = [
+    let cases: [(&str, Change); 7] = [
         ("also serves another checkout, at", |f| {
             git(&f.lib(), &["worktree", "add", "-q", "../../../side"]).map(drop)
         }),
@@ -328,6 +424,15 @@ fn what_cannot_be_judged_is_never_deleted() -> io::Result<()> {
         ("something unknown among the data", |f| {
             fs::write(f.data()?.join("modules/note"), "mine")
         }),
+        // A submodule of another worktree that borrows from this one.
+        ("reads commits from a submodule of this workspace", |f| {
+            let (side, data) = (f.dir.path().join("side"), f.data()?);
+            let side = side.to_str().unwrap();
+            git(&f.project.path, &["worktree", "add", "-q", side])?;
+            let update = ["submodule", "--quiet", "update", "--init", "--reference"];
+            let from = data.to_str().unwrap();
+            git(Path::new(side), &[&update[..], &[from]].concat()).map(drop)
+        }),
     ];
     for (at, (says, change)) in cases.into_iter().enumerate() {
         let f = fixture()?;
@@ -341,6 +446,19 @@ fn what_cannot_be_judged_is_never_deleted() -> io::Result<()> {
         assert!(why.contains(says), "{at} {says}: {why}");
         assert!(f.force(&shown).is_err());
         assert!(f.lib().join("code").is_file() && f.path.join(".git").is_file());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture()?;
+        commit(&f.lib(), "its log only")?;
+        git(&f.lib(), &["checkout", "-q", "origin/main"])?;
+        let log = f.data()?.join("logs/HEAD");
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o000))?;
+        // The superuser reads it all the same.
+        if fs::File::open(&log).is_err() {
+            assert!(f.refused().contains("logs/HEAD") && f.show().is_err());
+        }
     }
     // Git does not even read the workspace then.
     let f = fixture()?;

@@ -16,8 +16,8 @@ pub struct Submodule {
     pub checked_out: bool,
     /// By their path in the submodule.
     pub lost: Vec<Lost>,
-    /// Commits of its branches, tags, stashes, HEAD and their logs that no remote branch has, as
-    /// far as was fetched.
+    /// Commits of its branches, tags, stashes, HEAD and their logs that no branch of a remote
+    /// has, as far as was fetched. A remote that goes with the worktree, or is gone, has none.
     pub unpushed: u64,
     /// The first of them.
     pub newest: Vec<String>,
@@ -74,15 +74,23 @@ struct Repository<'a> {
     workspace: &'a Path,
     data: &'a Path,
     work: Option<&'a Path>,
+    /// Git's own folder for the worktree, which goes with it.
+    admin: &'a Path,
     options: Vec<String>,
 }
 
 impl<'a> Repository<'a> {
-    fn open(workspace: &'a Path, data: &'a Path, work: Option<&'a Path>) -> io::Result<Self> {
+    fn open(
+        workspace: &'a Path,
+        admin: &'a Path,
+        data: &'a Path,
+        work: Option<&'a Path>,
+    ) -> io::Result<Self> {
         let mut this = Self {
             workspace,
             data,
             work,
+            admin,
             options: vec![],
         };
         this.options = filters::off_in(&|| this.git(), workspace)?;
@@ -116,8 +124,41 @@ impl<'a> Repository<'a> {
         Ok(Some(git::git_line(&git::checked(out)?)?.to_owned()))
     }
 
+    /// Its remote branches that something else has too. Anyone can write such a name, and a remote
+    /// can be another submodule here.
+    fn remotes(&self) -> io::Result<Vec<String>> {
+        let listed = self.read(&["remote", "-v"])?;
+        let mut names = BTreeMap::new();
+        for line in String::from_utf8_lossy(&listed).lines() {
+            let (name, rest) = line.split_once('\t').unwrap_or((line, ""));
+            let kept = rest
+                .rsplit_once(" (fetch)")
+                .or(rest.rsplit_once(" (push)"))
+                .is_some_and(|(url, _)| self.outlives(url));
+            *names.entry(name.to_owned()).or_insert(true) &= kept;
+        }
+        names.retain(|name, kept| *kept && !name.contains(['*', '?', '[', '\\']));
+        let globs = names.keys().map(|n| format!("--glob=refs/remotes/{n}/*"));
+        Ok(globs.collect())
+    }
+
+    /// Whether what is at `url` is still there once the worktree is gone, as far as this computer
+    /// can tell.
+    fn outlives(&self, url: &str) -> bool {
+        let file = url.strip_prefix("file://");
+        let host = url.split('/').next().is_some_and(|host| host.contains(':'));
+        if file.is_none() && host && !Path::new(url).is_absolute() {
+            return true;
+        }
+        let at = self.work.unwrap_or(self.data).join(file.unwrap_or(url));
+        let goes = |at: &Path| at.starts_with(self.workspace) || at.starts_with(self.admin);
+        crate::canonical_path(&at).is_ok_and(|at| !goes(&at))
+    }
+
     /// How many commits no remote branch has, and the first of them.
     fn unpushed(&self, head: Option<&str>) -> io::Result<(u64, Vec<String>)> {
+        readable(&self.data.join("logs"))?;
+        let remotes = self.remotes()?;
         let mut logged = tempfile::tempfile()?;
         // Git finds no log of a HEAD without a commit. Then all logs count, those of the remote
         // branches too.
@@ -134,7 +175,7 @@ impl<'a> Repository<'a> {
             logged.rewind()?;
             let mut git = self.git();
             git.arg("rev-list").args(how).args(["--stdin", "--all"]);
-            git.args(every).args(["--not", "--remotes"]);
+            git.args(every).arg("--not").args(&remotes);
             whole(git.stdin(logged.try_clone()?).output()?)
         };
         let count = ask(&["--count"])?;
@@ -227,9 +268,74 @@ fn add(data: PathBuf, found: &mut BTreeSet<PathBuf>) -> io::Result<()> {
             data.display()
         )));
     }
+    // Older versions of Git put `lib/extra` into the repository of `lib`.
+    let mut within = vec![];
+    repositories(&data, &mut within)?;
     let modules = data.join("modules");
     found.insert(data);
-    scan(&modules, found)
+    scan(&modules, found)?;
+    within.retain(|data| !found.contains(data));
+    within.into_iter().try_for_each(|data| add(data, found))
+}
+
+fn is_repository(path: &Path) -> io::Result<bool> {
+    for part in ["HEAD", "objects", "refs"] {
+        if entry(&path.join(part))?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Every repository below one of Git's folders, however it came there.
+fn repositories(folder: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    let rows = match fs::read_dir(folder) {
+        // Not there, or gone meanwhile.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        rows => rows.map_err(|e| force::at(folder, e))?,
+    };
+    for row in rows {
+        let row = row?;
+        // What Git itself fills with many folders.
+        let many = ["objects", "refs", "logs", "lfs"].iter();
+        if !row.file_type()?.is_dir() || many.into_iter().any(|name| row.file_name() == *name) {
+            continue;
+        }
+        let path = row.path();
+        if is_repository(&path)? {
+            out.push(path.clone());
+        }
+        repositories(&path, out)?;
+    }
+    Ok(())
+}
+
+/// Refuses when the submodule of another checkout has its commits only here, as after
+/// `git submodule update --reference`. Its repository would be broken.
+fn lends(path: &Path, admin: &Path) -> io::Result<()> {
+    let Some(common) = admin.ancestors().nth(2) else {
+        return Ok(());
+    };
+    let mut others = vec![common.to_owned()];
+    for folder in ["modules", "worktrees"] {
+        repositories(&common.join(folder), &mut others)?;
+    }
+    for other in others.iter().filter(|other| !other.starts_with(admin)) {
+        let objects = other.join("objects");
+        let Ok(borrowed) = fs::read(objects.join("info/alternates")) else {
+            continue;
+        };
+        for from in borrowed.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let from = crate::canonical_path(&objects.join(git::git_path(from)));
+            if from.is_ok_and(|at| at.starts_with(path) || at.starts_with(admin)) {
+                return Err(invalid(format!(
+                    "the repository in {} reads commits from a submodule of this workspace. Run git repack -a -d there and delete its file objects/info/alternates first",
+                    other.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Finds the repositories in one of Git's `modules` folders. A name with slashes has folders of
@@ -252,9 +358,7 @@ fn scan(modules: &Path, found: &mut BTreeSet<PathBuf>) -> io::Result<()> {
         if !kind.is_dir() {
             return Err(unknown(&path));
         }
-        let parts = ["HEAD", "objects", "refs"].map(|part| entry(&path.join(part)));
-        let parts = parts.into_iter().collect::<io::Result<Vec<_>>>()?;
-        if parts.iter().all(Option::is_some) {
+        if is_repository(&path)? {
             add(path, found)?;
         } else {
             scan(&path, found)?;
@@ -285,6 +389,23 @@ fn folder(root: &Path, at: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Git leaves out a log that it may not read, and does not say so.
+fn readable(logs: &Path) -> io::Result<()> {
+    if entry(logs)?.is_none() {
+        return Ok(());
+    }
+    for row in fs::read_dir(logs).map_err(|e| force::at(logs, e))? {
+        let row = row?;
+        let path = row.path();
+        if row.file_type()?.is_dir() {
+            readable(&path)?;
+        } else {
+            fs::File::open(&path).map_err(|e| force::at(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
 fn files(folder: &Path, below: &str, out: &mut Vec<String>) -> io::Result<()> {
     for row in fs::read_dir(folder).map_err(|e| force::at(folder, e))? {
         let row = row?;
@@ -307,15 +428,26 @@ pub(super) fn read(
     index: &[u8],
     inside: &BTreeSet<PathBuf>,
 ) -> io::Result<Vec<Submodule>> {
-    let modules = crate::canonical_path(&force::admin(path)?)?.join("modules");
+    let admin = crate::canonical_path(&force::admin(path)?)?;
+    let modules = admin.join("modules");
     let mut repositories = BTreeSet::new();
     scan(&modules, &mut repositories)?;
     let look = |data: &Path, work: Option<&Path>, name: String| {
-        Repository::open(path, data, work)
+        Repository::open(path, &admin, data, work)
             .and_then(|git| git.look(name.clone()))
             .map_err(|e| io::Error::other(format!("Git cannot read its submodule {name}: {e}")))
     };
     let (mut list, mut seen) = (vec![], BTreeSet::new());
+    // Files of a commit can look like a repository, as in the tests of libgit2.
+    let heads = |at: &Path, index: &[u8]| -> Vec<PathBuf> {
+        let rows = index.split(|b| *b == 0);
+        let names = rows.filter_map(|row| row.splitn(2, |b| *b == b'\t').nth(1));
+        let folders = names.filter_map(|name| name.strip_suffix(b"/HEAD"));
+        folders
+            .map(|folder| at.join(git::git_path(folder)))
+            .collect()
+    };
+    let mut examples = BTreeSet::from_iter(heads(Path::new(""), index));
     let mut next: Vec<_> = listed(index).collect();
     // One that its parent does not list any more, as after a switch to another branch.
     let mut strays = inside.iter();
@@ -339,6 +471,7 @@ pub(super) fn read(
             ))
         };
         let data = match entry(&pointer)? {
+            None if stray && examples.contains(&at) => continue,
             None if inside.contains(&at) => return Err(other()),
             None => {
                 // Neither the worktree's status nor `git worktree remove` sees them.
@@ -365,7 +498,9 @@ pub(super) fn read(
                 Some(data)
             }
             Some(meta) if meta.is_file() => fs::read_to_string(&pointer).ok().and_then(|text| {
-                let data = text.strip_prefix("gitdir: ")?.trim_end();
+                let data = text
+                    .strip_prefix("gitdir: ")?
+                    .trim_end_matches(['\r', '\n']);
                 crate::canonical_path(&work.join(data)).ok()
             }),
             Some(_) => None,
@@ -380,8 +515,12 @@ pub(super) fn read(
             });
         };
         let (found, index) = look(&data, Some(&work), name)?;
+        examples.extend(heads(&at, &index));
         next.extend(listed(&index).map(|inner| at.join(inner)));
         list.push(found);
+    }
+    if !list.is_empty() || !repositories.is_empty() {
+        lends(path, &admin)?;
     }
     for data in repositories {
         let name = data.strip_prefix(&modules).or(data.strip_prefix(path));
