@@ -87,6 +87,9 @@ fn a_bot_is_deleted_from_its_row_after_one_question_and_its_open_chat_goes_on() 
     wait(&mut h, |h| {
         says(h, "was not deleted") && says(h, "2 memories")
     });
+    let deleting = h.state_mut().bot_list.deleting.as_mut().unwrap();
+    deleting.error = Some("Zebra was not deleted. ".repeat(20));
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     chats.bot(zebra)?;
     pressed(&mut h, "Delete bot");
     wait(&mut h, |h| h.state().bot_list.deleting.is_none());

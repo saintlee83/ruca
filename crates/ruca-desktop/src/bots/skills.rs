@@ -207,23 +207,25 @@ impl Skills {
         let modal = egui::Modal::new(egui::Id::new("add-bot-skill"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(380.);
+                controls::dialog_width(ui, 380.);
                 let title = format!("Add {} to {bot_name}?", picked.name);
                 ui.label(RichText::new(title).size(16.).strong());
-                egui::ScrollArea::vertical()
-                    .max_height(200.)
-                    .show(ui, |ui| description(ui, picked.description.as_deref()));
-                ui.label(match picked.contents.files() {
-                    1 => "Ruca copies its 1 file.".to_owned(),
-                    n => format!("Ruca copies its {n} files."),
+                controls::dialog_body(ui, 130., |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(200.)
+                        .show(ui, |ui| description(ui, picked.description.as_deref()));
+                    ui.label(match picked.contents.files() {
+                        1 => "Ruca copies its 1 file.".to_owned(),
+                        n => format!("Ruca copies its {n} files."),
+                    });
+                    ui.label(format!("A skill can contain scripts that {bot_name}’s agent runs on this computer, so add only one you trust."));
+                    if taken {
+                        ui.weak(format!(
+                            "{bot_name} already has a skill named {}. Remove that one first.",
+                            picked.name
+                        ));
+                    }
                 });
-                ui.label(format!("A skill can contain scripts that {bot_name}’s agent runs on this computer, so add only one you trust."));
-                if taken {
-                    ui.weak(format!(
-                        "{bot_name} already has a skill named {}. Remove that one first.",
-                        picked.name
-                    ));
-                }
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     add = controls::primary_button(ui, !taken, "Add skill").clicked();
@@ -251,7 +253,7 @@ impl Skills {
         let modal = egui::Modal::new(egui::Id::new("remove-bot-skill"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(360.);
+                controls::dialog_width(ui, 360.);
                 let title = format!("Remove {name}?");
                 ui.label(RichText::new(title).size(16.).strong());
                 ui.label(format!(

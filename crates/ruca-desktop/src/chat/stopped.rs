@@ -155,7 +155,7 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::new(DETAILS))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                controls::dialog_width(ui, 440.0);
                 let title = format!("{} stopped before finishing", chats(rows.len()));
                 ui.label(RichText::new(title).size(16.0).strong());
                 ui.weak(

@@ -49,6 +49,7 @@ use crate::navigation::Navigation;
 use crate::search::fold;
 use crate::settings::{rules, scripts, setup};
 use crate::shortcuts::{self, Command};
+use crate::side_room::Side;
 use crate::state::workspaces::{Group, Sort};
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT, Palette};
@@ -1122,20 +1123,21 @@ fn scan_failure(
 /// Git's words in the menu of a failed scan. When they are long, Tab stops at them, and the
 /// arrows scroll them.
 fn scan_words(ui: &mut Ui, id: egui::Id, words: &str) {
-    const TALL: f32 = 160.0;
+    // The title above and the entries under it stay in a low window.
+    let tall = (ui.ctx().screen_rect().height() - 130.0).clamp(60.0, 160.0);
     let p = theme::palette(ui.ctx());
     let (font, width) = (theme::mono(11.0), ui.available_width() - 12.0);
     let text = ui.fonts(|f| f.layout(words.to_owned(), font, p.muted_foreground, width));
-    let last = text.size().y - TALL;
-    let mut area = egui::ScrollArea::vertical().id_salt(id).max_height(TALL);
+    let last = text.size().y - tall;
+    let mut area = egui::ScrollArea::vertical().id_salt(id).max_height(tall);
     let kept = id.with("offset");
     if last > 0.0 {
-        let room = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), TALL));
+        let room = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), tall));
         let place = ui.interact(room, id, Sense::click());
         controls::name(&place, "Details");
         crate::focus::takes_keys(&place);
         let from = ui.data(|d| d.get_temp(kept)).unwrap_or(0.0);
-        let steps = (14.0, TALL, last);
+        let steps = (14.0, tall, last);
         if place.has_focus()
             && let Some(to) = crate::chat::outputs::keys(ui, id, steps, from)
         {
@@ -1863,11 +1865,10 @@ impl Desktop {
         // Orca's E′: no seam beside the sidebar, nor under its title bar, and none under the
         // pointer either: only the cursor says the edge resizes.
         controls::quiet_top_edge(ctx, |own| {
-            egui::SidePanel::left("project-navigation")
+            self.side_room
+                .panel(ctx, Side::Left, self.saved.sidebar_width)
                 .frame(controls::surface(p.worktree_sidebar))
                 .show_separator_line(false)
-                .default_width(self.saved.sidebar_width.unwrap_or(280.0))
-                .width_range(220.0..=500.0)
                 .show(ctx, |ui| {
                     own(ui);
                     egui::TopBottomPanel::top("sidebar-header")
@@ -1884,6 +1885,7 @@ impl Desktop {
                         .show_inside(ui, |ui| self.sidebar_body(ui));
                 });
         });
+        self.side_room.follow_drag(ctx, Side::Left);
     }
 
     /// Orca's Import repositories from folder: the folder is scanned off the UI thread, then
@@ -1927,7 +1929,7 @@ impl Desktop {
         let modal = egui::Modal::new("nested-import".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(480.0);
+                controls::dialog_width(ui, 480.0);
                 ui.label(RichText::new("Import repositories from folder").size(16.0).strong());
                 let Some(found) = &import.found else {
                     ui.horizontal(|ui| {
@@ -1941,48 +1943,50 @@ impl Desktop {
                 };
                 let count = found.repositories.len();
                 let noun = if count == 1 { "repository" } else { "repositories" };
-                ui.label(format!("Found {count} {noun} in {}.", import.root.display()));
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for repo in &found.repositories {
-                        let shown = repo.strip_prefix(&import.root).unwrap_or(repo);
-                        let mut on = import.selected.contains(repo);
-                        if ui.checkbox(&mut on, shown.display().to_string()).changed() {
-                            if on {
-                                import.selected.insert(repo.clone());
-                            } else {
-                                import.selected.remove(repo);
+                controls::dialog_body(ui, 150.0, |ui| {
+                    ui.label(format!("Found {count} {noun} in {}.", import.root.display()));
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for repo in &found.repositories {
+                            let shown = repo.strip_prefix(&import.root).unwrap_or(repo);
+                            let mut on = import.selected.contains(repo);
+                            if ui.checkbox(&mut on, shown.display().to_string()).changed() {
+                                if on {
+                                    import.selected.insert(repo.clone());
+                                } else {
+                                    import.selected.remove(repo);
+                                }
                             }
                         }
+                    });
+                    if found.truncated {
+                        ui.label(RichText::new("The scan stopped early: the folder holds more.").size(12.0).weak());
+                    }
+                    if import.selected.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "No repositories are selected. Open the parent folder instead to use editor, terminal, and search without Git features.",
+                            )
+                            .size(12.5)
+                            .weak(),
+                        );
+                    } else {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Group these repositories?").strong());
+                        ui.label(
+                            RichText::new(
+                                "Choose this if these projects belong together — a monorepo, or just a set of related repos. Ruca will group them and let you work from the parent folder.",
+                            )
+                            .size(12.5)
+                            .weak(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Group name");
+                            ui.text_edit_singleline(&mut import.group);
+                        });
                     }
                 });
-                if found.truncated {
-                    ui.label(RichText::new("The scan stopped early: the folder holds more.").size(12.0).weak());
-                }
-                if import.selected.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "No repositories are selected. Open the parent folder instead to use editor, terminal, and search without Git features.",
-                        )
-                        .size(12.5)
-                        .weak(),
-                    );
-                } else {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Group these repositories?").strong());
-                    ui.label(
-                        RichText::new(
-                            "Choose this if these projects belong together — a monorepo, or just a set of related repos. Ruca will group them and let you work from the parent folder.",
-                        )
-                        .size(12.5)
-                        .weak(),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label("Group name");
-                        ui.text_edit_singleline(&mut import.group);
-                    });
-                }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if import.selected.is_empty() {
                         if controls::primary_button(ui, true, "Open as Folder").clicked() {
                             answer = Some(Some(false));
@@ -4055,7 +4059,7 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::new(("sidebar-prompt", about)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                controls::dialog_width(ui, 420.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let quiet = |ui: &mut Ui, text: String| {
                     ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
@@ -4078,7 +4082,8 @@ impl Desktop {
                     ui.input(|i| i.key_pressed(egui::Key::Enter))
                 };
                 // What the affirmative button says, and whether it deletes.
-                let (action, destructive) = match prompt {
+                let rest = if self.error.is_some() { 190.0 } else { 130.0 };
+                let (action, destructive) = controls::dialog_body(ui, rest, |ui| match prompt {
                     Prompt::Sleep(plan) => {
                         ui.heading("Put workspace to sleep?");
                         ui.monospace(plan.path.display().to_string());
@@ -4271,9 +4276,9 @@ impl Desktop {
                         );
                         (Some("Remove"), false)
                     }
-                };
+                });
                 if let Some(error) = &self.error {
-                    ui.colored_label(p.destructive, error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(

@@ -757,7 +757,7 @@ impl Editor {
                 let query = self.query.trim().to_lowercase();
                 egui::ScrollArea::vertical()
                     .id_salt("bot-group-members")
-                    .max_height((ctx.screen_rect().height() - 300.).clamp(90., 320.))
+                    .max_height((ctx.screen_rect().height() - 300.).clamp(64., 320.))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         for bot in bots

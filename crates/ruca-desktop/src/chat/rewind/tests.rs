@@ -176,6 +176,7 @@ fn the_message_returns_to_the_composer_after_the_user_agreed() -> io::Result<()>
     h.get_by_label_contains("What went stays in Ruca's data until then");
     h.get_by_label("1 later message and the agent's work shown with them leave this chat.");
     h.get_by_label("File changes on disk are kept.");
+    crate::controls::dialog_tests::gets_low_again(&mut h);
     click(&mut h, "Cancel");
     assert!(h.query_by_label("Rewind to here?").is_none());
     assert_eq!(f.said()?.len(), 3);
@@ -722,6 +723,7 @@ fn an_undo_that_changes_files_asks_first_and_names_them() -> io::Result<()> {
         "1 file changed again since the rewind. It is listed first, and this undoes that too.",
     );
     h.get_by_label_contains("This puts 2 files back as before the rewind.");
+    crate::controls::dialog_tests::gets_low_again(&mut h);
     click(&mut h, "Cancel");
     assert_eq!(fs::read(&file)?, b"by hand");
     assert_eq!(f.said()?.len(), 1);

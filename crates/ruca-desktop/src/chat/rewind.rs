@@ -164,17 +164,6 @@ fn note_replaced(ctx: &egui::Context, title: &str, replaced: Option<PathBuf>) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new(FILES_BACK), folder));
 }
 
-/// What a dialog says, which leaves its buttons in the window however much that is.
-fn body(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui)) {
-    let room = (ui.ctx().screen_rect().height() - 170.).max(140.);
-    egui::ScrollArea::vertical()
-        .id_salt("rewind-body")
-        .max_height(room)
-        // Else it keeps to the height of the frame before, when it had less to say.
-        .min_scrolled_height(room)
-        .show(ui, show);
-}
-
 /// `before`: an earlier rewind of the chat can be undone until this one.
 fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
     let mut lines = vec![
@@ -274,10 +263,10 @@ impl Chat {
         let modal = egui::Modal::new(id)
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(WIDTH);
+                controls::dialog_width(ui, WIDTH);
                 ui.label(RichText::new("Rewind to here?").size(16.).strong());
                 let mut ready = false;
-                body(ui, |ui| {
+                controls::dialog_body(ui, 170., |ui| {
                     let text = |ui: &mut egui::Ui, text: &str, ink| {
                         let text = RichText::new(text).size(13.).color(ink);
                         ui.add(egui::Label::new(text).wrap());
@@ -304,18 +293,20 @@ impl Chat {
                     }
                 });
                 ui.add_space(8.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !matches!(question.found, Some(Err(_))) {
-                        go = if question.files.chosen {
-                            controls::destructive_button(ui, ready, "Rewind chat & files")
-                        } else {
-                            controls::primary_button(ui, ready, "Rewind")
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !matches!(question.found, Some(Err(_))) {
+                            go = if question.files.chosen {
+                                controls::destructive_button(ui, ready, "Rewind chat & files")
+                            } else {
+                                controls::primary_button(ui, ready, "Rewind")
+                            }
+                            .clicked();
                         }
-                        .clicked();
-                    }
-                    if controls::ghost_button(ui, true, "Cancel").clicked() {
-                        ui.close();
-                    }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    });
                 });
             });
         if !go {

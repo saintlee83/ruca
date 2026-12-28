@@ -235,12 +235,7 @@ fn items_are_grouped_and_snoozed_ones_leave_needs_you() -> io::Result<()> {
 fn the_narrowest_panel_searches_chats_and_opens_an_automation() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, a, _, one, _) = setup(root.path())?;
-    let edge = h.ctx.screen_rect();
-    let narrow = egui::containers::panel::PanelState {
-        rect: edge.with_min_x(edge.right() - 220.),
-    };
-    h.ctx
-        .data_mut(|d| d.insert_persisted(egui::Id::new("right-sidebar"), narrow));
+    h.state_mut().saved.right_sidebar_width = Some(220.);
     let chats = h.state().sessions.chats()?;
     let number = needs_item(&chats, one)?.number;
     let plan = chats.open_bot_thread(one, "Branch plan")?;
@@ -434,15 +429,15 @@ fn a_narrow_window_keeps_its_room_for_the_chat() -> io::Result<()> {
         .request_bot(Visit::home(one, a.canonicalize()?));
     wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
     assert!(!h.state().right_sidebar_open);
-    // Not opening it there is no choice of the user's.
+    // Not opening it there is no choice of the user's: it is there once there is room, and the
+    // workspace keeps its own.
     assert!(h.state().bot_list.panel.closed.is_empty());
+    assert!(h.state().snapshot(&h.ctx).right_sidebar_hidden);
+    h.set_size(egui::vec2(1280., 800.));
+    h.run_steps(3);
+    assert!(h.state().right_sidebar_open);
+    assert!(h.state().snapshot(&h.ctx).right_sidebar_hidden);
     Ok(())
-}
-
-#[test]
-fn the_side_rail_counts_as_room_taken() {
-    assert!(super::fits(630., 300., false));
-    assert!(!super::fits(630., 300., true));
 }
 
 #[test]

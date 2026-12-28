@@ -37,7 +37,7 @@ impl Desktop {
         }
         let path = place.source.path;
         explorer.reveal_selected(&path);
-        self.right_sidebar_open = true;
+        self.show_side(crate::side_room::Side::Right);
         self.show_activity(Activity::Explorer);
         if path.as_os_str().is_empty() {
             return;

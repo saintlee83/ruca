@@ -304,13 +304,15 @@ impl Desktop {
         let modal = egui::Modal::new("saving-stopped".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(200., 470.));
+                controls::dialog_width(ui, 470.0);
                 ui.heading("Settings and tabs are not saved");
-                ui.label(says);
-                ui.monospace(self.store.profile_dir().display().to_string());
-                ui.label(asks);
+                controls::dialog_body(ui, 150.0, |ui| {
+                    ui.label(says);
+                    ui.monospace(self.store.profile_dir().display().to_string());
+                    ui.label(asks);
+                });
                 if let Some(why) = writes.refused {
-                    ui.colored_label(ui.visuals().error_fg_color, why);
+                    controls::dialog_error(ui, why);
                 }
                 ui.add_space(8.);
                 ui.horizontal_wrapped(|ui| {

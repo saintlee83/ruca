@@ -208,17 +208,19 @@ impl Desktop {
         let modal = egui::Modal::new("chat-recovery".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(200., 470.));
+                controls::dialog_width(ui, 470.0);
                 ui.heading(CHATS_UNUSABLE);
-                ui.monospace(trouble.path.display().to_string());
-                ui.label(&trouble.reason);
-                if trouble.damaged {
-                    ui.label("This file holds your chats with their queued messages, your bots with their items and memory, group rooms, automations, and the accounts and webhooks set up for them.");
-                    ui.label("Ruca can set it aside and begin with an empty file. All of that is then missing from Ruca, and no automation runs any more. Nothing is deleted: the damaged file and the files attached in your chats stay in the same folder under a name with today's date.");
-                }
-                ui.label("Project folders, worktrees and terminals are not affected. Neither are the sessions that the agents keep themselves, which Agents in the right sidebar lists.");
+                controls::dialog_body(ui, 135.0, |ui| {
+                    ui.monospace(trouble.path.display().to_string());
+                    ui.label(&trouble.reason);
+                    if trouble.damaged {
+                        ui.label("This file holds your chats with their queued messages, your bots with their items and memory, group rooms, automations, and the accounts and webhooks set up for them.");
+                        ui.label("Ruca can set it aside and begin with an empty file. All of that is then missing from Ruca, and no automation runs any more. Nothing is deleted: the damaged file and the files attached in your chats stay in the same folder under a name with today's date.");
+                    }
+                    ui.label("Project folders, worktrees and terminals are not affected. Neither are the sessions that the agents keep themselves, which Agents in the right sidebar lists.");
+                });
                 if let Some(failed) = &recovery.failed {
-                    ui.colored_label(ui.visuals().error_fg_color, failed);
+                    controls::dialog_error(ui, failed);
                 }
                 ui.add_space(8.);
                 ui.horizontal_wrapped(|ui| {
