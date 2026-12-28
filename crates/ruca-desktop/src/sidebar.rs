@@ -449,6 +449,8 @@ pub(crate) struct Listing {
     pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<Reviews>>,
+    /// Kept when the worktrees change, so that GitHub is not asked again about the others.
+    answers: ruca_workspace::github::sidebar::Answers,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
     left_out: ruca_workspace::LeftOut,

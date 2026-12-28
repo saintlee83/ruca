@@ -628,12 +628,14 @@ fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io:
     };
     let sha = app.workspaces[0].head.clone().unwrap();
     row.pulls = Reviews {
-        badges: Default::default(),
-        repo: None,
-        upstream: None,
-        seen: Default::default(),
         open: vec![pull("review", 1, false), pull("side", 2, true)],
         finished: vec![
+            // Closed once, and merged when it was offered again.
+            Finished {
+                pull: pull("main", 6, false),
+                commit: sha.clone(),
+                merged: false,
+            },
             Finished {
                 pull: pull("main", 3, false),
                 commit: sha.clone(),
@@ -650,8 +652,7 @@ fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io:
                 merged: true,
             },
         ],
-        linked: vec![],
-        unasked: 0,
+        ..Default::default()
     }
     .into();
     row.with_history = true;
@@ -1009,7 +1010,9 @@ fn a_linked_pull_request_decides_the_section_and_an_unlinked_one_does_not() -> i
             hidden,
             ..Default::default()
         };
-        ReviewGroup::of(review.unwrap(), Some(&row), Some(&link))
+        let review = review.unwrap();
+        let at = (review.branch.as_deref(), review.head.as_deref());
+        ReviewGroup::of(at, Some(&row), Some(&link))
     };
     assert_eq!(group(9, false), ReviewGroup::Done);
     assert_eq!(group(10, false), ReviewGroup::Closed);

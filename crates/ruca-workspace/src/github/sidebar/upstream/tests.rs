@@ -1,5 +1,9 @@
 use super::*;
-use crate::github::{badges::Outcome, service_test::serve, sidebar::read_both};
+use crate::github::{
+    badges::Outcome,
+    service_test::serve,
+    sidebar::{Answers, read_both},
+};
 
 fn pull(number: u64, state: &str, head: &str, repo: &str) -> Value {
     json!({"number":number,"title":format!("Change {number}"),"state":state,"isDraft":number == 8,
@@ -9,7 +13,7 @@ fn pull(number: u64, state: &str, head: &str, repo: &str) -> Value {
 }
 
 fn answer(upstream: Value) -> Value {
-    json!({"data":{"fork":{"nameWithOwner":"Me/app-fork"},"upstream":upstream}})
+    json!({"data":{"fork":{"nameWithOwner":"Me/app-fork","defaultBranchRef":{"name":"trunk"}},"upstream":upstream}})
 }
 
 /// What cards know about `me/app-fork`, whose list has `own`, with `team/app` as upstream.
@@ -25,8 +29,9 @@ fn cards(
             Some(&format!("{server}/repos/team/app")),
             Some("test"),
             false,
-            &["patch-1".into(), "docs".into()],
+            &[("patch-1".into(), None), ("docs".into(), None)],
             linked,
+            &Answers::default(),
         )
     });
     (found.unwrap(), requests)
@@ -44,7 +49,9 @@ fn one_question_finds_the_forks_branches_and_linked_ones_in_the_original_project
             pull(31, "OPEN", "patch-1", "team/app"), {"number":32,"headRepository":null}]},
         "c0":{"nodes":[pull(5, "CLOSED", "patch-1", "me/app-fork")]},
         "o1":{"nodes":[]},
-        "c1":{"nodes":[pull(6, "MERGED", "docs", "me/app-fork"), pull(7, "MERGED", "docs", "you/app")]},
+        "c1":{"nodes":[pull(6, "MERGED", "docs", "me/app-fork"),
+            // The fork's default branch goes on after it.
+            pull(33, "MERGED", "trunk", "me/app-fork"), pull(7, "MERGED", "docs", "you/app")]},
         "l0":pull(8, "OPEN", "other", "you/app"),
         "l1":pull(9, "MERGED", "other", "you/app")});
     let linked = [
@@ -90,7 +97,7 @@ fn one_question_finds_the_forks_branches_and_linked_ones_in_the_original_project
     assert_eq!(standing, [(8, Standing::Draft), (9, Standing::Merged)]);
     assert_eq!(
         (&*there.seen.open, &*there.seen.closed),
-        (&[12, 8][..], &[5, 6, 9][..])
+        (&[12, 8][..], &[5, 6, 33, 9][..])
     );
     assert!(!there.seen.all_open);
     assert_eq!(there.badges[&12].outcome, Outcome::Passing);
@@ -129,8 +136,9 @@ fn what_one_repository_does_not_tell_leaves_the_other_ones_cards() {
                 Some(&format!("{server}/repos/team/app")),
                 Some("test"),
                 false,
-                &["docs".into()],
+                &[("docs".into(), None)],
                 &[],
+                &Answers::default(),
             )
         });
         let found = found.unwrap();
@@ -153,8 +161,9 @@ fn without_an_upstream_or_a_sign_in_nothing_more_is_asked() {
                     .as_deref(),
                 token,
                 false,
-                &["docs".into()],
+                &[("docs".into(), None)],
                 &[],
+                &Answers::default(),
             )
         });
         assert_eq!(requests.len(), 1);

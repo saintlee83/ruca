@@ -249,6 +249,7 @@ impl Desktop {
             if project == path || row.workspaces.iter().any(|w| w.path == path) {
                 row.pulls_job = None;
                 row.pulls_at = None;
+                row.answers = Default::default();
             }
         }
         self.checks.restart(ctx);
@@ -331,13 +332,15 @@ impl Desktop {
                     // The disk is back, with a list that nobody could read meanwhile.
                     self.rows_stale |= self.readings.away.remove(&path).is_some()
                         && self.project.as_ref().is_some_and(|p| p.path == path);
-                    if let Some(previous) = self.listings.remove(&path)
-                        && previous.workspaces == row.workspaces
-                    {
-                        row.pulls = previous.pulls;
-                        row.pulls_job = previous.pulls_job;
-                        row.pulls_at = previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
-                        row.with_history = previous.with_history;
+                    if let Some(previous) = self.listings.remove(&path) {
+                        row.answers = previous.answers;
+                        if previous.workspaces == row.workspaces {
+                            row.pulls = previous.pulls;
+                            row.pulls_job = previous.pulls_job;
+                            row.pulls_at =
+                                previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
+                            row.with_history = previous.with_history;
+                        }
                     }
                     self.listings.insert(path, row);
                 }
@@ -386,6 +389,9 @@ impl Desktop {
             if let Some(result) = row.pulls_job.as_ref().and_then(Job::poll) {
                 row.pulls_job = None;
                 row.pulls_at = Some(Instant::now());
+                if let Ok(reviews) = &result {
+                    row.answers = reviews.answers.clone();
+                }
                 row.pulls = result.unwrap_or_default().into();
             } else if row.pulls_job.is_some() && self.readings.silent(path).is_none() {
                 capacity = capacity.saturating_sub(1);
@@ -394,7 +400,7 @@ impl Desktop {
         if capacity == 0 {
             return;
         }
-        let history = self.settings.view.group == super::Group::PullRequest;
+        let history = self.settings.view.group == super::Group::PullRequest || self.cleanup.picks();
         let current = self.project.as_ref();
         let order = current
             .into_iter()
@@ -422,7 +428,7 @@ impl Desktop {
             let branches = row
                 .workspaces
                 .iter()
-                .filter_map(|w| w.branch.clone())
+                .filter_map(|w| Some((w.branch.clone()?, w.head.clone())))
                 .collect::<Vec<_>>();
             let mut linked: Vec<_> = metadata
                 .values()
@@ -431,10 +437,10 @@ impl Desktop {
                 .collect();
             linked.sort_unstable();
             linked.dedup();
-            let sessions = self.sessions.clone();
+            let (sessions, before) = (self.sessions.clone(), row.answers.clone());
             row.pulls_job = Some(Job::start(ctx, move || {
                 let reviews = ruca_workspace::github::sidebar::reviews(
-                    &project, history, &branches, &linked,
+                    &project, history, &branches, &linked, &before,
                 )?;
                 for reviews in reviews.each() {
                     // Bot items linked to an open pull request stay open. The badges don't depend on it.

@@ -549,6 +549,7 @@ fn a_long_list_draws_only_the_rows_in_sight() -> io::Result<()> {
             running: Some(false),
             blocked: None,
             evidence: None,
+            done: false,
             size: None,
             facts: "facts".into(),
             chosen: false,
@@ -838,5 +839,73 @@ fn an_unmerged_branch_is_ticked_one_by_one_and_the_confirmation_waits_for_no_ans
     assert_eq!(branches(&h).lines().collect::<Vec<_>>(), ["main", "topic"]);
     assert!(says(&h, "The branch third is deleted too."));
     assert!(says(&h, "git branch second ") && says(&h, "git branch third "));
+    Ok(())
+}
+
+#[test]
+fn a_merged_pull_request_is_said_here_as_on_the_card_and_nothing_is_chosen_for_it() -> io::Result<()>
+{
+    use ruca_workspace::github::{
+        PullRequest,
+        sidebar::{Finished, Reviews},
+    };
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["shut"])?;
+    for name in ["topic", "shut"] {
+        git(&at[name], &["commit", "-q", "--allow-empty", "-m", name])?;
+    }
+    let project = h.state().project.clone().unwrap();
+    review(&mut h);
+    // The list also reads what is closed, whatever the sidebar is grouped by. A reading of the
+    // worktrees from before the commits must not end later.
+    until(&mut h, |h| {
+        let app = h.state();
+        !app.listings_stale
+            && app.readings.idle()
+            && app.listings.get(&project.path).is_some_and(|row| {
+                row.with_history && row.pulls_job.is_none() && row.pulls_at.is_some()
+            })
+    });
+    assert!(row(&h, "topic").facts.contains("Not merged into main"));
+    let head = |h: &Window, title: &str| row(h, title).read().unwrap().head.clone();
+    let ended = |number, name: &str, commit, merged| Finished {
+        pull: PullRequest {
+            number,
+            title: name.into(),
+            head_ref_name: name.into(),
+            base_ref_name: "main".into(),
+            is_draft: false,
+        },
+        commit,
+        merged,
+    };
+    let finished = vec![
+        ended(1, "topic", head(&h, "topic"), true),
+        ended(2, "shut", head(&h, "shut"), false),
+    ];
+    let known = |h: &mut Window, finished| {
+        let row = h.state_mut().listings.get_mut(&project.path).unwrap();
+        row.pulls = Reviews {
+            finished,
+            ..Default::default()
+        }
+        .into();
+        h.run_steps(2);
+    };
+    known(&mut h, finished);
+    let facts = |h: &Window, title: &str| row(h, title).facts.clone();
+    let topic = facts(&h, "topic");
+    assert!(
+        topic.contains("Pull request merged · 1 commit found nowhere else"),
+        "{topic}"
+    );
+    assert!(facts(&h, "shut").contains("Not merged into main"));
+    assert!(says(&h, "Merged 1"));
+    assert!(chosen(&h).is_empty() && !row(&h, "topic").swept());
+    // Not one of an earlier commit, nor what is not known any more.
+    for finished in [vec![ended(1, "topic", "0".repeat(40), true)], vec![]] {
+        known(&mut h, finished);
+        assert!(facts(&h, "topic").contains("Not merged into main"));
+    }
     Ok(())
 }
