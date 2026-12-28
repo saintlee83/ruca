@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Store, chat::queued::EditAction};
+use crate::{
+    Store,
+    chat::{asks::Answer, queued::EditAction},
+};
 
 struct Profile {
     _root: tempfile::TempDir,
@@ -281,5 +284,105 @@ fn send_now_goes_before_what_the_stopped_turn_did_not_read() -> io::Result<()> {
     let version = chats.queue_review(f.chat)?.delivery.version;
     chats.queue_send_next(f.chat, &version, next.id, f.session)?;
     assert_eq!(f.queue(), [("next".into(), 1), ("steer".into(), 2)]);
+    Ok(())
+}
+
+/// A request that Codex waits with, and what it is answered with.
+fn asked(chats: &Chats, f: &Profile) -> Uuid {
+    let item = Uuid::new_v4();
+    let request =
+        json!({"method":"item/commandExecution/requestApproval","params":{"command":"ls"}});
+    chats
+        .db
+        .execute(
+            "INSERT INTO chat_asks(item,chat,session,created,label,request,state)
+             VALUES(?,?,?,1,'this command',?,'pending')",
+            params![
+                item.to_string(),
+                f.chat.to_string(),
+                f.session.to_string(),
+                request.to_string()
+            ],
+        )
+        .unwrap();
+    item
+}
+
+fn no(words: &str) -> Answer {
+    Answer::Deny(Some(words.into()))
+}
+
+#[test]
+fn words_with_a_no_go_into_the_turn_or_before_the_queue_and_once() -> io::Result<()> {
+    let f = running(false)?;
+    let chats = f.chats();
+    let edited = chats.queue_add(f.chat, "edited".into())?;
+    chats.queue_hold(f.chat, edited.id, 1, Uuid::new_v4(), EditAction::Acquire)?;
+    let hold = chats.queue_review(f.chat)?.delivery.version;
+    chats.set_queue_paused(f.chat, true, &hold)?;
+    let item = asked(&chats, &f);
+    assert!(chats.answer_ask(f.chat, item, &no("In the turn"))?);
+    assert!(!chats.answer_ask(f.chat, item, &no("Again"))?);
+    assert!(chats.answer_ask(f.chat, asked(&chats, &f), &no("Too"))?);
+    let steers = chats.steers(f.chat)?;
+    let words: Vec<_> = steers.iter().map(|steer| &*steer.prompt).collect();
+    assert_eq!(words, ["In the turn", "Too"]);
+    let row = chats.asks(f.chat, Some(1..=1))?.remove(0);
+    assert_eq!(row.said, "You denied this command");
+    // It does not read these, and takes no more. What was said first stays first.
+    chats.close_steers(f.session)?;
+    for words in ["First", "Second"] {
+        assert!(chats.answer_ask(f.chat, asked(&chats, &f), &no(words))?);
+    }
+    let queue = [
+        ("In the turn", 2),
+        ("Too", 2),
+        ("First", 1),
+        ("Second", 1),
+        ("edited", 1),
+    ];
+    let queue = queue.map(|(words, revision)| (words.to_owned(), revision));
+    assert_eq!(f.queue(), queue);
+    let late = asked(&chats, &f);
+    f.end();
+    assert!(!chats.answer_ask(f.chat, late, &no("Late"))?);
+    assert_eq!(f.queue(), queue);
+    Ok(())
+}
+
+#[test]
+fn a_no_whose_words_find_no_room_is_no_answer() -> io::Result<()> {
+    let f = running(false)?;
+    let chats = f.chats();
+    chats.close_steers(f.session)?;
+    let tx = immediate(&chats.db)?;
+    for _ in 0..128 {
+        chats.insert_queued(f.chat, "x".into(), &[])?;
+    }
+    tx.commit().map_err(db_err)?;
+    let item = asked(&chats, &f);
+    for words in ["One more", "", &"x".repeat(crate::chat::PROMPT_LIMIT + 1)] {
+        assert!(chats.answer_ask(f.chat, item, &no(words)).is_err());
+    }
+    assert!(chats.asks(f.chat, None)?[0].waiting.is_some());
+    assert_eq!(f.queue().len(), 128);
+    assert!(chats.answer_ask(f.chat, item, &Answer::Deny(None))?);
+    Ok(())
+}
+
+#[test]
+fn words_with_a_no_go_by_themselves_before_messages_from_before_a_restart() -> io::Result<()> {
+    let f = running(false)?;
+    let chats = f.chats();
+    chats.close_steers(f.session)?;
+    chats.queue_add(f.chat, "old".into())?;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let since = crate::now();
+    let item = asked(&chats, &f);
+    assert!(chats.answer_ask(f.chat, item, &no("New"))?);
+    f.end();
+    let next = chats.queue_upcoming(f.chat, since)?.next.unwrap();
+    assert_eq!(next.id, item);
+    assert_eq!(chats.queue_list(f.chat)?[0].id, item);
     Ok(())
 }

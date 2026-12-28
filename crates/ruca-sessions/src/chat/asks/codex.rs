@@ -36,6 +36,11 @@ pub(super) fn asked(request: &Value) -> bool {
     request["method"].is_string()
 }
 
+/// Whether the agent's own form of a no has no room for words. OpenCode's has.
+pub(super) fn hears_apart(request: &Value) -> bool {
+    asked(request) && request["method"] != opencode::METHOD
+}
+
 /// Reads a request, or says why it is refused.
 pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
     let params = &request["params"];
@@ -114,7 +119,7 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         input,
         once: turn.is_empty(),
         turn,
-        words: false,
+        words: true,
     }))
 }
 
@@ -165,7 +170,7 @@ fn elicitation(request: &Value) -> Result<Wants, &'static str> {
         input,
         turn: vec![],
         once: true,
-        words: false,
+        words: true,
     }))
 }
 
@@ -628,6 +633,9 @@ impl Desk {
                 match chats.take_answer(asked.item, &asked.request) {
                     Ok(None) | Err(_) => self.waiting.push(asked),
                     Ok(Some(decision)) => {
+                        // What the user said with a no goes first: Codex hands both to the model
+                        // at once, and would break off a reply it had begun without them.
+                        self.steer(chats);
                         let _ = self.respond(&asked.id, &decision);
                     }
                 }

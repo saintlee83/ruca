@@ -132,16 +132,57 @@ impl Chats {
         if let Some(why) = turn.waits(&prompt, plan) {
             return Err(invalid(why));
         }
-        tx.execute(
-            "INSERT INTO chat_steers(id,chat,session,prompt,revision,created,image_ids)
-             SELECT id,chat,?,prompt,revision,created,image_ids FROM chat_prompts WHERE id=?",
-            params![session.to_string(), id.to_string()],
-        )
-        .map_err(db_err)?;
-        tx.execute("DELETE FROM chat_prompts WHERE id=?", [id.to_string()])
-            .map_err(holds::edit_error)?;
+        into(&tx, id, session)?;
         tx.commit().map_err(db_err)?;
         Ok(true)
+    }
+
+    /// Makes `words`, which the user said with a no to the request `item`, their next message: into
+    /// the turn that asked if it takes messages, else before all that is queued, behind what they
+    /// said to its other requests. A paused queue holds them back only there.
+    /// Caller holds the transaction that answers the request.
+    pub(in crate::chat) fn say_next(
+        &self,
+        tx: &Transaction<'_>,
+        (chat, session): (Uuid, Uuid),
+        item: Uuid,
+        words: &str,
+    ) -> io::Result<()> {
+        super::validate(words)?;
+        self.insert_queued_as(item, chat, words.to_owned(), &[])?;
+        crate::chat::bots::by_hand::mark(tx, chat, item)?;
+        super::upcoming::keep_times(tx, chat)?;
+        // The others keep their revisions, so one that is being edited is not in the way.
+        const SAID: &str = "SELECT item FROM chat_asks WHERE session=?2";
+        for waits in ["chat_prompts", "chat_steers"] {
+            tx.execute(
+                &format!("UPDATE {waits} SET created=created-1 WHERE chat=?1 AND id IN ({SAID})"),
+                params![chat.to_string(), session.to_string()],
+            )
+            .map_err(db_err)?;
+        }
+        tx.execute(
+            &format!(
+                "UPDATE chat_prompts SET created=min(created,coalesce((SELECT min(created)-1 FROM (
+                    SELECT id,created FROM chat_prompts WHERE chat=?1
+                    UNION ALL SELECT id,created FROM chat_steers WHERE chat=?1)
+                    WHERE id NOT IN ({SAID})),created))
+                 WHERE id=?3"
+            ),
+            params![chat.to_string(), session.to_string(), item.to_string()],
+        )
+        .map_err(db_err)?;
+        let takes: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_steer_turns WHERE session=?)",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if takes {
+            into(tx, item, session)?;
+        }
+        Ok(())
     }
 
     /// The messages the running turn has yet to read, oldest first.
@@ -335,6 +376,19 @@ impl Chats {
         tx.commit().map_err(db_err)?;
         Ok(true)
     }
+}
+
+/// Takes a message out of the queue and into the turn `session`.
+fn into(tx: &Transaction<'_>, id: Uuid, session: Uuid) -> io::Result<()> {
+    tx.execute(
+        "INSERT INTO chat_steers(id,chat,session,prompt,revision,created,image_ids)
+         SELECT id,chat,?,prompt,revision,created,image_ids FROM chat_prompts WHERE id=?",
+        params![session.to_string(), id.to_string()],
+    )
+    .map_err(db_err)?;
+    tx.execute("DELETE FROM chat_prompts WHERE id=?", [id.to_string()])
+        .map_err(holds::edit_error)?;
+    Ok(())
 }
 
 fn back(tx: &Transaction<'_>, which: &str, key: &[String]) -> io::Result<()> {

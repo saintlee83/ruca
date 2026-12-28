@@ -238,7 +238,16 @@ impl Chats {
         prompt: String,
         images: &[Uuid],
     ) -> io::Result<Queued> {
-        let id = Uuid::new_v4();
+        self.insert_queued_as(Uuid::new_v4(), chat, prompt, images)
+    }
+
+    fn insert_queued_as(
+        &self,
+        id: Uuid,
+        chat: Uuid,
+        prompt: String,
+        images: &[Uuid],
+    ) -> io::Result<Queued> {
         let stored = serde_json::to_string(images)?;
         // After those on their way into the running turn too: what it does not read comes back.
         let n=self.db.execute(

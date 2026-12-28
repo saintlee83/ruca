@@ -113,6 +113,32 @@ fn a_message_waits_beside_a_request_and_stands_after_the_reply_before_it() -> io
 }
 
 #[test]
+fn what_is_said_with_a_no_reaches_codex_before_the_no() -> io::Result<()> {
+    alone(
+        "steers::what_is_said_with_a_no_reaches_codex_before_the_no",
+        |f| {
+            f.send("instead")?;
+            f.waiting()?;
+            f.chats()?.queue_add(f.id, "later".into())?;
+            // The stand-in takes nothing else first than the words.
+            f.answer(&Answer::Deny(Some("Use printf".into())))?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
+            assert_eq!(placed(&turn), [("Use printf", 0, false)]);
+            assert_eq!(f.lines("steered"), [json!(["Use printf"])]);
+            assert_eq!(
+                f.lines("replies"),
+                [json!({"id":0,"result":{"decision":"decline"}})]
+            );
+            assert_eq!(f.said()?, ["You denied this command"]);
+            let queue = f.queue()?;
+            assert_eq!((queue.len(), &*queue[0].prompt), (1, "later"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn what_codex_refused_or_never_read_is_queued_again() -> io::Result<()> {
     alone(
         "steers::what_codex_refused_or_never_read_is_queued_again",
