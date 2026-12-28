@@ -676,6 +676,8 @@ fn turning_it_off_deletes_what_is_kept_after_a_question_about_what_is_nowhere_el
     let mut h = open(root)?;
     write(&mut h, "typed");
     let toggle = |h: &mut Window| {
+        h.get_by_label(LABEL).scroll_to_me();
+        h.run_steps(8);
         h.get_by_label(LABEL).click();
         h.run_steps(3);
         h.state().unsaved_files.worker.settle();
