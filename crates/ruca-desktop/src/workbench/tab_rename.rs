@@ -176,6 +176,7 @@ impl Desktop {
             Tab::File(file) if !self.previews.contains(file) => {
                 Some(tabs.editor_id(path, file).with("source"))
             }
+            Tab::Conflicts => Some(self.front_editor()?.1.with("source")),
             _ => None,
         }
     }

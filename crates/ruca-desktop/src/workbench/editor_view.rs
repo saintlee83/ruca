@@ -1,5 +1,5 @@
 //! A visible file owns its editor state even when its group does not own the keyboard.
-use super::{Desktop, Path, PathBuf, Tab, Ui, egui, find};
+use super::{Desktop, Path, PathBuf, Tab, Ui, conflict_blocks::Blocks, egui, find};
 use egui::Id;
 
 pub(super) fn id(workspace: &Path, file: &Path) -> Id {
@@ -42,6 +42,8 @@ pub(super) struct View {
     pub kept_selection: Option<egui::text::CCursorRange>,
     pub md_toc: bool,
     pub md_scroll_to: Option<usize>,
+    /// What the conflict review adds to the editor. It keeps that itself.
+    pub conflicts: Option<Blocks>,
 }
 
 impl View {
@@ -51,6 +53,7 @@ impl View {
             kept_selection: app.kept_selection.take(),
             md_toc: std::mem::take(&mut app.md_toc),
             md_scroll_to: app.md_scroll_to.take(),
+            conflicts: None,
         }
     }
 
@@ -114,7 +117,11 @@ impl Desktop {
                     |tab| matches!(tab, Tab::File(file) if tabs.editor_id(workspace, file) == *id),
                 )
             };
-            if self.benches.get(workspace).is_some_and(open) {
+            let review = self.conflict_reviews.get(workspace);
+            let review = review.and_then(|review| review.file());
+            if self.benches.get(workspace).is_some_and(open)
+                || review.is_some_and(|file| crate::conflicts::editor_id(workspace, file) == *id)
+            {
                 return true;
             }
             if let Some(mut state) = egui::TextEdit::load_state(ctx, id.with("source")) {
@@ -126,15 +133,31 @@ impl Desktop {
         ctx.data_mut(|d| d.insert_temp(large(), files));
     }
 
-    pub(super) fn file_editor(
+    /// The file whose source is in front, in a tab of its own or in the conflict review, and its
+    /// editor.
+    pub(crate) fn front_editor(&self) -> Option<(&Path, Id)> {
+        let workspace = self.workspace.as_ref()?;
+        match self.front_tab()? {
+            Tab::File(file) => Some((file, self.benches[workspace].editor_id(workspace, file))),
+            Tab::Conflicts => {
+                let file = self.conflict_reviews.get(workspace)?.file()?;
+                Some((file, crate::conflicts::editor_id(workspace, file)))
+            }
+            _ => None,
+        }
+    }
+
+    /// `conflicts` is given in the conflict review, and returned as it was drawn.
+    pub(crate) fn file_editor(
         &mut self,
         ui: &mut Ui,
         workspace: &Path,
         file: &Path,
         focused: bool,
-    ) {
+        conflicts: Option<Blocks>,
+    ) -> Option<Blocks> {
         let Some(explorer) = &mut self.explorer else {
-            return;
+            return conflicts;
         };
         explorer.open_expected(file);
         let Some(index) = explorer.documents.iter().position(|d| d.path == file) else {
@@ -146,12 +169,15 @@ impl Desktop {
                 None if explorer.expects(file) => {
                     "Its disk does not answer yet. The file opens once it does.".to_owned()
                 }
-                None => return,
+                None => return conflicts,
             };
             crate::controls::empty_state(ui, &text);
-            return;
+            return conflicts;
         };
-        let file_id = self.benches[workspace].editor_id(workspace, file);
+        let file_id = match conflicts {
+            Some(_) => crate::conflicts::editor_id(workspace, file),
+            None => self.benches[workspace].editor_id(workspace, file),
+        };
         if explorer.documents[index].text.len() > super::HIGHLIGHT_LIMIT {
             ui.data_mut(|d| {
                 let files = d.get_temp_mut_or_default::<Large>(large());
@@ -173,9 +199,8 @@ impl Desktop {
                     ui.ctx().request_repaint();
                 }
             }
-        } else if let Some(Tab::File(front)) = self.front_tab() {
+        } else if let Some((_, front)) = self.front_editor() {
             // The previously focused group can draw first on a keyboard switch.
-            let front = self.benches[workspace].editor_id(workspace, front);
             self.activate_editor(ui.ctx(), front);
         } else {
             ui.memory_mut(|m| m.surrender_focus(file_id.with("source")));
@@ -187,13 +212,16 @@ impl Desktop {
             ui.data_mut(|d| d.remove_temp::<View>(file_id))
                 .unwrap_or_default()
         };
+        view.conflicts = conflicts;
         ui.push_id(file_id, |ui| {
             self.editor(ui, index, file_id, focused, &mut view)
         });
+        let conflicts = view.conflicts.take();
         if current {
             view.install(self);
         } else {
             ui.data_mut(|d| d.insert_temp(file_id, view));
         }
+        conflicts
     }
 }

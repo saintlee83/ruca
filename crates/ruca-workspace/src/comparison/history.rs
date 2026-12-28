@@ -3,7 +3,7 @@
 use super::{command, current_head, file::valid_path, root};
 use crate::{
     Changes,
-    changes::{bounded_output, complete_patch},
+    changes::{bounded_output, complete_patch, output_up_to},
     invalid,
     spelling::AS_NAMED,
 };
@@ -25,6 +25,11 @@ pub enum Scope {
 
 /// How much of the list of branches and tags is shown.
 const NAMES: usize = 256 * 1024;
+
+/// The most commits a graph is listed with, and the most text that is read for them: in memory
+/// they take a few times as much.
+pub const MOST: usize = 10_000;
+const TEXT: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Page {
@@ -192,8 +197,8 @@ pub fn list_changed(
     limit: usize,
     seen: Option<u64>,
 ) -> io::Result<Option<Page>> {
-    if !(1..=1000).contains(&limit) {
-        return Err(invalid("Choose between 1 and 1000 commits."));
+    if !(1..=MOST).contains(&limit) {
+        return Err(invalid(format!("Choose between 1 and {MOST} commits.")));
     }
     let path = root(worktree)?;
     let mut refs = git(&path);
@@ -291,7 +296,7 @@ pub fn list_changed(
         }
     }
     log.arg("--");
-    let text = bounded_output(log)?;
+    let text = output_up_to(&mut log, TEXT)?;
     page.truncated |= text.truncated;
     let mut count = 0;
     for line in complete_lines(&text) {

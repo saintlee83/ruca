@@ -6,6 +6,7 @@ pub(crate) use agent_fork::AgentFork;
 mod brackets;
 pub(crate) mod changes_mode;
 mod commands;
+pub(crate) mod conflict_blocks;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
@@ -662,10 +663,12 @@ impl Desktop {
     /// Keeps the tab list true to what is open: every document has a tab, tabs whose content is
     /// gone leave, and the editor follows the file tab in front.
     fn settle_tabs(&mut self) {
+        self.settle_review();
         let Some(workspace) = &self.workspace else {
             return;
         };
         let git = self.is_git();
+        let review = self.conflict_reviews.get(workspace);
         let tabs = self.benches.entry(workspace.clone()).or_default();
         if let Some(explorer) = &mut self.explorer {
             for index in [Some(tabs.front), tabs.beside()].into_iter().flatten() {
@@ -692,6 +695,7 @@ impl Desktop {
                 .list
                 .iter()
                 .any(|t| matches!(t, Tab::File(p) if p == &document.path))
+                && !review.is_some_and(|review| review.holds(&document.path))
             {
                 tabs.list.push(Tab::File(document.path.clone()));
             }
@@ -712,12 +716,13 @@ impl Desktop {
         let beside = tabs.beside().and_then(|side| tabs.list.get(side));
         let shown = [tabs.front(), beside].into_iter().flatten();
         let file = shown.filter_map(|tab| match tab {
-            Tab::File(path) => Some(path),
+            Tab::File(path) => Some(path.as_path()),
+            Tab::Conflicts => review?.file(),
             _ => None,
         });
         if let Some(path) = { file }.next()
             && let Some(explorer) = &mut self.explorer
-            && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
+            && let Some(active) = explorer.documents.iter().position(|d| d.path == path)
         {
             explorer.active = active;
         }
@@ -739,6 +744,7 @@ impl Desktop {
 
     /// Closes a tab the way its kind requires: sessions stop, files pass the unsaved prompt.
     pub(crate) fn close_tab(&mut self, workspace: &Path, index: usize) {
+        let unsaved = self.unsaved_in_review(workspace);
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
@@ -771,6 +777,12 @@ impl Desktop {
                 tabs.close(index);
             }
             Some(Tab::Terminal(_)) => self.remove_terminal_tab(workspace, index, true),
+            Some(Tab::Conflicts) if unsaved.is_some() => {
+                self.next = unsaved.map(|path| Navigation::CloseFile {
+                    workspace: workspace.to_owned(),
+                    path,
+                });
+            }
             Some(_) => {
                 let closed = tabs.close(index);
                 if matches!(closed, Tab::Graph) {
@@ -1438,6 +1450,7 @@ impl Desktop {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
+        let reviewed = self.unsaved_in_review(&workspace).is_some();
         let Some(tabs) = self.benches.get_mut(&workspace) else {
             return;
         };
@@ -1592,7 +1605,8 @@ impl Desktop {
                     // The other group's selected tab, while the keyboard is in this one.
                     unfocused: fronts.is_some() && tabs.in_group(tabs.front) != second,
                     close: Some(close_hint),
-                    dirty: document.is_some_and(|d| d.dirty()),
+                    dirty: document.is_some_and(|d| d.dirty())
+                        || reviewed && matches!(tab, Tab::Conflicts),
                     editing: editor.as_ref().is_some_and(|edit| edit.key == tab.key()),
                 },
                 editable_file,
@@ -2420,19 +2434,7 @@ impl Desktop {
                 };
                 self.browser_panel(ui, &path, id, focused, &running);
             }
-            Some(Tab::Conflicts) => {
-                let review = self
-                    .conflict_reviews
-                    .entry(path.clone())
-                    .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
-                match review.show(ui, &self.store, self.review.file_generation) {
-                    Some(crate::conflicts::Ask::Open(file)) => {
-                        self.next = Some(Navigation::File(file))
-                    }
-                    Some(crate::conflicts::Ask::Changed) => self.review.invalidate(),
-                    None => {}
-                }
-            }
+            Some(Tab::Conflicts) => self.conflicts_tab(ui, &path, focused),
             Some(Tab::Graph) => {
                 use crate::history::{CommitDiff, Graph, Open};
                 let graph = self
@@ -2535,7 +2537,7 @@ impl Desktop {
             }
             Some(Tab::File(file)) => {
                 let file = file.clone();
-                self.file_editor(ui, &path, &file, focused);
+                self.file_editor(ui, &path, &file, focused, None);
             }
             Some(Tab::Image(file)) => {
                 let file = file.clone();
@@ -2671,18 +2673,25 @@ impl Desktop {
             .as_deref()
             .and_then(|tabs| tabs.untitled.get(&doc.path))
             .is_some_and(|note| note.owns(doc));
-        let markdown = is_markdown(&doc.path);
+        // The review shows the conflicts of the text itself.
+        let plain = view.conflicts.is_none();
+        let markdown = is_markdown(&doc.path) && plain;
         let allowed = git
+            && plain
             && self
                 .workspace
                 .as_deref()
                 .is_some_and(|root| changes_mode::available(ui.ctx(), root, doc, untitled));
-        if !allowed && let Some(tabs) = tabs.as_deref_mut() {
+        if !allowed
+            && plain
+            && let Some(tabs) = tabs.as_deref_mut()
+        {
             tabs.changes.remove(&doc.path);
         }
-        let mut changes = tabs
-            .as_deref()
-            .is_some_and(|t| t.changes.contains_key(&doc.path));
+        let mut changes = allowed
+            && tabs
+                .as_deref()
+                .is_some_and(|t| t.changes.contains_key(&doc.path));
         let mut requested = None;
         let mut preview = markdown && !changes && self.previews.contains(&doc.path);
         if focused {
@@ -2725,59 +2734,100 @@ impl Desktop {
             .unwrap_or_default();
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let mut show_html = false;
-        let html = crate::browser::html(&doc.path);
+        let html = crate::browser::html(&doc.path) && plain;
+        let state = if doc.read_only {
+            Some("Read-only")
+        } else if self.note_pictures.saving_into(&doc.path) {
+            Some("Saving picture…")
+        } else {
+            doc.dirty().then_some("Unsaved")
+        };
+        let state = state.map(|state| RichText::new(state).size(12.0).color(p.foreground));
+        let switch_label = if preview { "Source" } else { "Preview" };
+        let edit_label = if markdown { "Source" } else { "Edit" };
+        let edits = !markdown || changes;
+        let name_text = RichText::new(doc.path.display().to_string()).font(theme::mono(12.0));
         let title = controls::toolbar(ui, p.card, |ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let wide = |text: &RichText| {
+                let text = egui::WidgetText::from(text.clone());
+                let whole = egui::TextWrapMode::Extend;
+                let body = egui::TextStyle::Body;
+                let galley = text.into_galley(ui, Some(whole), f32::INFINITY, body);
+                galley.size().x + gap
+            };
+            let state_width = state.as_ref().map_or(0.0, &wide);
+            let button = |label: &str| controls::button_width(ui, label) + gap;
+            let icon = 20.0 + gap;
+            // The name, its state, Save and the menu are always there. What does not fit beside
+            // them goes into the menu.
+            let kept = wide(&name_text).min(120.0) + state_width + button("Save") + icon;
+            let mut stays = controls::staying(
+                ui.available_width() - kept,
+                [
+                    markdown.then(|| button(switch_label)),
+                    allowed
+                        .then(|| button("Changes") + if edits { button(edit_label) } else { 0.0 }),
+                    (markdown && !changes).then_some(icon),
+                    html.then_some(icon),
+                    Some(button("Reload")),
+                ],
+            );
+            // While the menu is open nothing leaves it: a save that ends would move its entries.
+            let kept_as = ui.id().with("folded");
+            let last = ui.data(|d| d.get_temp::<(egui::Id, [bool; 5])>(kept_as));
+            if let Some((menu, before)) = last
+                && egui::Popup::is_id_open(ui.ctx(), menu)
+            {
+                stays = std::array::from_fn(|at| stays[at] && before[at]);
+            }
+            let [switches, compares, contents, page, reloads] = stays;
+            let hint = shortcuts::tip(
+                ui.ctx(),
+                &self.settings.shortcuts,
+                "Uncommitted changes",
+                Command::ToggleChangesView,
+            );
+            // The view asked for: the changes, or the file itself.
+            let compare = |ui: &mut Ui| {
+                let view = ui.add(egui::Button::new("Changes").selected(changes));
+                let mut wanted = view.on_hover_text(&hint).clicked().then_some(true);
+                if edits {
+                    let edit = ui.add(egui::Button::new(edit_label).selected(!changes));
+                    wanted = edit.clicked().then_some(false).or(wanted);
+                }
+                wanted.filter(|wanted| *wanted != changes)
+            };
+            let html_hint = "Open the saved page in Ruca Browser";
+            // Orca's view switcher menu: the view Markdown files open in.
+            let default_view = |ui: &mut Ui, view: &mut String| {
+                ui.label(RichText::new("Default Markdown view").size(11.0).weak());
+                ui.selectable_value(view, "source".to_owned(), "Source");
+                ui.selectable_value(view, "preview".to_owned(), "Preview");
+            };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty() || untitled, "Save").clicked();
-                if controls::ghost_button(ui, true, "Reload").clicked() && focused {
-                    self.next = Some(Navigation::Reload);
-                }
-                if allowed {
-                    let hint = shortcuts::tip(
-                        ui.ctx(),
-                        &self.settings.shortcuts,
-                        "Uncommitted changes",
-                        Command::ToggleChangesView,
-                    );
-                    if ui
-                        .add(egui::Button::new("Changes").selected(changes))
-                        .on_hover_text(hint)
-                        .clicked()
-                        && !changes
-                    {
-                        requested = Some(true);
+                controls::part(ui, reloads, |ui| {
+                    if controls::ghost_button(ui, true, "Reload").clicked() && focused {
+                        self.next = Some(Navigation::Reload);
                     }
-                    if !markdown || changes {
-                        let label = if markdown { "Source" } else { "Edit" };
-                        let edit = ui.add(egui::Button::new(label).selected(!changes));
-                        if changes && edit.clicked() {
-                            requested = Some(false);
-                        }
-                    }
-                }
-                if html {
+                });
+                controls::part(ui, compares, |ui| requested = compare(ui));
+                controls::part(ui, page, |ui| {
                     show_html = controls::small_icon_button(ui, Icon::Globe, "Preview HTML")
-                        .on_hover_text("Open the saved page in Ruca Browser")
+                        .on_hover_text(html_hint)
                         .clicked();
-                }
-                let label = if preview { "Source" } else { "Preview" };
-                if markdown {
-                    let switch = controls::ghost_button(ui, true, label);
+                });
+                controls::part(ui, switches, |ui| {
+                    let switch = controls::ghost_button(ui, true, switch_label);
                     toggle |= switch.clicked();
-                    // Orca's view switcher menu: the view Markdown files open in.
-                    switch.context_menu(|ui| {
-                        ui.label(RichText::new("Default Markdown view").size(11.0).weak());
-                        let view = &mut self.settings.markdown_view;
-                        ui.selectable_value(view, "source".to_owned(), "Source");
-                        ui.selectable_value(view, "preview".to_owned(), "Preview");
-                    });
-                    if !changes
-                        && controls::small_icon_button(ui, Icon::List, "Table of Contents")
-                            .clicked()
-                    {
+                    switch.context_menu(|ui| default_view(ui, &mut self.settings.markdown_view));
+                });
+                controls::part(ui, contents, |ui| {
+                    if controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked() {
                         view.md_toc = !view.md_toc;
                     }
-                }
+                });
                 // Orca's More actions.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
                 // Retain the source or preview Find field while its menu owns focus.
@@ -2795,9 +2845,47 @@ impl Desktop {
                         ui.data_mut(|d| d.insert_temp(front_owner, owner));
                     }
                 }
-                egui::Popup::menu(&more)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
+                let menu = egui::Popup::default_response_id(&more);
+                ui.data_mut(|d| d.insert_temp(kept_as, (menu, stays)));
+                let menu = egui::Popup::menu(&more)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                menu.show(|ui| {
+                    controls::menu_entries(ui, 24.0, |ui| {
+                        // What the bar has no room for.
+                        if !reloads {
+                            let press = |ui: &mut Ui, folded: bool, label: &str| {
+                                let pressed = folded && ui.button(label).clicked();
+                                if pressed {
+                                    ui.close();
+                                }
+                                pressed
+                            };
+                            toggle |= press(ui, markdown && !switches, switch_label);
+                            if allowed && !compares {
+                                requested = compare(ui);
+                                if requested.is_some() {
+                                    ui.close();
+                                }
+                            }
+                            if press(ui, markdown && !changes && !contents, "Table of Contents") {
+                                view.md_toc = !view.md_toc;
+                            }
+                            if html && !page {
+                                let entry = ui.button("Preview HTML").on_hover_text(html_hint);
+                                if entry.clicked() {
+                                    show_html = true;
+                                    ui.close();
+                                }
+                            }
+                            if press(ui, true, "Reload") && focused {
+                                self.next = Some(Navigation::Reload);
+                            }
+                            ui.separator();
+                            if markdown && !switches {
+                                default_view(ui, &mut self.settings.markdown_view);
+                                ui.separator();
+                            }
+                        }
                         let wrap = if changes {
                             &mut self.settings.diff_word_wrap
                         } else {
@@ -2862,6 +2950,7 @@ impl Desktop {
                             }
                         }
                     });
+                });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     // Orca's path: a click renames the file there, its menu copies it.
                     if focused && let Some(typed) = &mut self.header_rename {
@@ -2884,17 +2973,12 @@ impl Desktop {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let path = ui
-                        .add(
-                            Label::new(
-                                RichText::new(doc.path.display().to_string())
-                                    .font(theme::mono(12.0))
-                                    .color(p.muted_foreground),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text(format!("Rename file {name}"));
+                    let room = ui.available_width() - state_width;
+                    let path = controls::within(ui, room, |ui| {
+                        let path = Label::new(name_text.color(p.muted_foreground));
+                        ui.add(path.sense(egui::Sense::click()))
+                    })
+                    .on_hover_text(format!("Rename file {name}"));
                     // Not named a button: its tab is one of the same name.
                     ui.ctx().accesskit_node_builder(path.id, |node| {
                         node.set_description("Rename file");
@@ -2933,18 +3017,8 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                    let state = if doc.read_only {
-                        Some("Read-only")
-                    } else if self.note_pictures.saving_into(&doc.path) {
-                        Some("Saving picture…")
-                    } else {
-                        doc.dirty().then_some("Unsaved")
-                    };
                     if let Some(state) = state {
-                        ui.add(
-                            Label::new(RichText::new(state).size(12.0).color(p.foreground))
-                                .selectable(false),
-                        );
+                        ui.add(Label::new(state).selectable(false));
                     }
                     path.id
                 })
@@ -3189,13 +3263,24 @@ impl Desktop {
         let known = known.filter(|_| !edited);
         // Explorer can open this file before either Git surface is mounted.
         let conflicts = known.is_none_or(|l| l.conflicts);
-        let conflicts = if conflicts { doc.text.as_str() } else { "" };
+        let conflicts = if conflicts && plain {
+            doc.text.as_str()
+        } else {
+            ""
+        };
         if let Some(marker) = crate::conflicts::editor_navigation(ui, id, conflicts) {
             reveal = Some(marker);
             focus = true;
         }
-        // A line asked for, once its file is the one shown.
+        if let Some(blocks) = &mut view.conflicts {
+            reveal = blocks.jumped(&doc.text).or(reveal);
+            if focused {
+                conflict_blocks::Blocks::take_undo(ui, id.with("source"));
+            }
+        }
+        // A line asked for, once its file is the one shown. It is for the file's own tab.
         if focused
+            && plain
             && self
                 .reveal_line
                 .as_ref()
@@ -3215,7 +3300,10 @@ impl Desktop {
             reveal = Some(at..at);
             focus = true;
         }
-        if focused && let Some(found) = self.search.take_place(&doc.path, &doc.text) {
+        if focused
+            && plain
+            && let Some(found) = self.search.take_place(&doc.path, &doc.text)
+        {
             reveal = Some(found);
             focus = true;
         }
@@ -3223,17 +3311,21 @@ impl Desktop {
             reveal = Some(problem);
             focus = true;
         }
-        let mut display = self.workspace.as_deref().and_then(|root| {
-            let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
-            mode.sought |= reveal.is_some();
-            mode.prepare(
-                ui,
-                root,
-                doc,
-                self.review.file_generation,
-                &mut self.settings.split_diff,
-            )
-        });
+        let mut display = self
+            .workspace
+            .as_deref()
+            .filter(|_| plain)
+            .and_then(|root| {
+                let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
+                mode.sought |= reveal.is_some();
+                mode.prepare(
+                    ui,
+                    root,
+                    doc,
+                    self.review.file_generation,
+                    &mut self.settings.split_diff,
+                )
+            });
         if reveal.is_some()
             && let Some(display) = &mut display
         {
@@ -3295,9 +3387,12 @@ impl Desktop {
         let show_whitespace = self.settings.show_whitespace;
         let folding = display.is_none();
         let folds_id = id.with("folds");
-        let mut folds = ui
-            .data_mut(|d| d.remove_temp::<folding::Folds>(folds_id))
-            .unwrap_or_default();
+        let mut folds = match &mut view.conflicts {
+            Some(blocks) => std::mem::take(&mut blocks.folds),
+            None => ui
+                .data_mut(|d| d.remove_temp::<folding::Folds>(folds_id))
+                .unwrap_or_default(),
+        };
         if let Some(range) = &reveal
             && let (Some(before), Some(shown)) =
                 (doc.text.get(..range.start), doc.text.get(range.clone()))
@@ -3337,6 +3432,9 @@ impl Desktop {
                     if let Some(view) = display.as_mut() {
                         view.layout(ui, galley, split, wrap_width)
                     } else {
+                        if let Some(blocks) = &mut view.conflicts {
+                            blocks.sync(ui, &galley, &mut folds);
+                        }
                         folds.layout(ui, galley)
                     }
                 };
@@ -3422,6 +3520,12 @@ impl Desktop {
                     parent.painter().set(comparison, egui::Shape::Vec(backdrop));
                 } else if let Some(find) = find {
                     find.removed = find::Removed::default();
+                }
+                if let Some(blocks) = &mut view.conflicts {
+                    // A press on one in the group beside selects that group, and is one already.
+                    let can = !doc.read_only && !self.disk_change.comparing();
+                    let under = blocks.draw(parent, &output, laid, &mut folds, wrap.edge, can);
+                    parent.painter().set(comparison, egui::Shape::Vec(under));
                 }
                 if folding {
                     folds.step_over(ui, &mut output, caret);
@@ -3701,7 +3805,12 @@ impl Desktop {
         wrap.finish(ui);
         kept.problems.show(ui, id, pane, &doc.text);
         kept.store(ui.ctx(), id);
-        ui.data_mut(|d| d.insert_temp(folds_id, folds));
+        if let Some(blocks) = &mut view.conflicts {
+            blocks.folds = folds;
+            edited |= blocks.settle(ui.ctx(), id.with("source"), &mut doc.text);
+        } else {
+            ui.data_mut(|d| d.insert_temp(folds_id, folds));
+        }
         if edited {
             self.edited_at = Some(std::time::Instant::now());
         }
@@ -4304,7 +4413,7 @@ impl Desktop {
         if command == Command::Find && self.find_in_browser(ctx) {
             return;
         }
-        if command == Command::GoToLine && !matches!(self.front_tab(), Some(Tab::File(_))) {
+        if command == Command::GoToLine && self.front_editor().is_none() {
             return;
         }
         if matches!(command, Command::QuickOpen | Command::GoToLine) {
@@ -4417,7 +4526,7 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
             }
             (Command::Find, None) => match tabs.front() {
-                Some(Tab::File(_)) => self.open_find(ctx, false),
+                Some(Tab::File(_) | Tab::Conflicts) => self.open_find(ctx, false),
                 Some(Tab::Draft(id)) if self.page == Page::Workbench => {
                     tabs.chat_draft(*id, &self.installed_agents).open_find();
                 }

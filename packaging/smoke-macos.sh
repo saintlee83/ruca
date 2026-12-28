@@ -33,7 +33,8 @@ assert ET.parse(sys.argv[1]).getroot().get("identifier") == "app.ruca.desktop.pk
 PYMETA
 for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
     codesign --verify --deep --strict "$directory/$app"
-    for file in ruca.icns Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt; do
+    for file in ruca.icns Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt \
+        THIRD-PARTY-LICENSES.txt; do
         cmp "$tmp/mount/$app/Contents/Resources/$file" "$directory/$app/Contents/Resources/$file"
     done
     plist="$directory/$app/Contents/Info.plist"
@@ -42,7 +43,9 @@ for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
     [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = app.ruca.desktop ]
     [ "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = ruca-desktop ]
     [ "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$plist")" = ruca ]
+    minimum=$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")
     for tool in ruca ruca-desktop ruca-host ruca-remote ruca-session ruca-update; do
+        [ "$(xcrun vtool -show-build "$directory/$app/Contents/MacOS/$tool" | awk '$1 == "minos" { print $2 }')" = "$minimum" ]
         cmp "$reference/$tool" "$directory/$app/Contents/MacOS/$tool"
     done
 done

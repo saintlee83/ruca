@@ -22,6 +22,7 @@
             <Component Id="FontLicense" Guid="BC978D60-22DB-5458-AB4A-AC6CAEF423A9"><File Id="FontLicenseFile" Source="Geist-OFL.txt" KeyPath="yes"/></Component>
             <Component Id="JetBrainsMonoLicense" Guid="2BE1C8B6-310E-53A0-9AE5-41BE905EE5FA"><File Id="JetBrainsMonoLicenseFile" Source="JetBrainsMono-OFL.txt" KeyPath="yes"/></Component>
             <Component Id="SymbolsNerdFontMonoLicense" Guid="D994C527-0D22-5648-AB63-6272D0F2F61E"><File Id="SymbolsNerdFontMonoLicenseFile" Source="SymbolsNerdFontMono-OFL.txt" KeyPath="yes"/></Component>
+            <Component Id="ThirdPartyLicenses" Guid="F624F060-619D-4FE1-8917-7E6CF26AEE3A"><File Id="ThirdPartyLicensesFile" Source="THIRD-PARTY-LICENSES.txt" KeyPath="yes"/></Component>
             <Component Id="FontNotices" Guid="197B398B-4FA4-5C68-8ADF-B17A6B21A1C7"><File Id="FontNoticesFile" Source="FONT-NOTICES.txt" KeyPath="yes"/></Component>
           </Directory>
         </Directory>
@@ -49,6 +50,7 @@
       <ComponentRef Id="FontLicense"/>
       <ComponentRef Id="JetBrainsMonoLicense"/>
       <ComponentRef Id="SymbolsNerdFontMonoLicense"/>
+      <ComponentRef Id="ThirdPartyLicenses"/>
       <ComponentRef Id="FontNotices"/>
       <ComponentRef Id="Launcher"/>
     </Feature>

@@ -32,6 +32,52 @@ fn tops<'a>(rows: &'a [Row], filter: &str) -> impl Iterator<Item = (&'a str, f32
     })
 }
 
+/// What the list shows of a page for a filter. There can be ten thousand commits, so it is made
+/// once for both and not in each frame.
+#[derive(Default)]
+pub(super) struct Listed {
+    filter: Option<String>,
+    /// The rows by their place in the page, and how far down each begins.
+    shown: Vec<(usize, f32)>,
+    height: f32,
+    /// How wide the graph is, in characters of Git's drawing.
+    lanes: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a list was made, and how many rows were drawn.
+    pub(super) static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many rows are drawn beyond those in view, for the keyboard to go on to.
+const BEYOND: usize = 4;
+
+impl Listed {
+    fn of(rows: &[Row], filter: String) -> Self {
+        #[cfg(test)]
+        MADE.set(MADE.get() + 1);
+        let (mut shown, mut height, mut lanes) = (vec![], 0.0, 0);
+        for (index, row) in rows.iter().enumerate() {
+            let connects = filter.is_empty() && row.id.is_empty();
+            if connects || matches(row, &filter) {
+                shown.push((index, height));
+                height += if connects { 12.0 } else { 24.0 };
+            }
+            if filter.is_empty() {
+                lanes = lanes.max(row.lanes.len());
+            }
+        }
+        Self {
+            filter: Some(filter),
+            shown,
+            height,
+            lanes,
+        }
+    }
+}
+
 /// Where a list that was scrolled to `offset` has to be once `new` rows take the place of the
 /// `old` ones, by the first commit in view that both have. At its top it stays there.
 pub(super) fn moved(old: &[Row], new: &[Row], offset: f32, filter: &str) -> f32 {
@@ -101,13 +147,11 @@ impl Graph {
     pub(super) fn rows(&mut self, ui: &mut Ui, active: bool) -> Option<Request> {
         let p = theme::palette(ui.ctx());
         let wanted = self.filter.trim().to_lowercase();
-        let rows = &self.page.rows;
-        let order = rows
-            .iter()
-            .filter(|row| matches(row, &wanted))
-            .collect::<Vec<_>>();
-        if order.is_empty() {
-            if self.listing.is_none() {
+        if self.listed.filter.as_ref() != Some(&wanted) {
+            self.listed = Listed::of(&self.page.rows, wanted.clone());
+        }
+        if self.listed.shown.is_empty() {
+            if self.listing.is_none() && !self.goes_on() {
                 controls::empty_state(
                     ui,
                     if wanted.is_empty() {
@@ -117,21 +161,16 @@ impl Graph {
                     },
                 );
             }
-            if self.page.more && self.limit < 1000 && ui.button("Load more").clicked() {
-                self.limit += LIMIT;
-                self.load(ui.ctx());
-            }
+            let goes_on = self.goes_on();
+            end(ui, &self.page, goes_on, &mut self.stuck, &mut self.end_seen);
+            self.nears(ui, !self.page.rows.is_empty());
             return None;
         }
-
+        let goes_on = self.goes_on();
+        let (rows, listed) = (&self.page.rows, &self.listed);
+        let shown = &listed.shown;
         let lane_width = if wanted.is_empty() {
-            let count = rows
-                .iter()
-                .map(|row| row.lanes.len())
-                .max()
-                .unwrap_or(0)
-                .min(LANES);
-            (count as f32 * LANE + 12.0).max(50.0)
+            (listed.lanes.min(LANES) as f32 * LANE + 12.0).max(50.0)
         } else {
             0.0
         };
@@ -144,6 +183,9 @@ impl Graph {
         let message = width - branch - lane_width - author - date;
         let (header, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 25.0), egui::Sense::hover());
+        // Titles that have no room scroll along with the rows, and never over the details.
+        let mut titles = ui.new_child(egui::UiBuilder::new().max_rect(header));
+        titles.shrink_clip_rect(header);
         let mut x = header.left() + 6.0 - self.offset.x;
         for (label, space) in [
             ("Branch / Tag", branch),
@@ -154,7 +196,7 @@ impl Graph {
         ] {
             if space > 0.0 {
                 controls::text(
-                    ui,
+                    &titles,
                     pos2(x, header.center().y),
                     space - 8.0,
                     label,
@@ -170,8 +212,10 @@ impl Graph {
             current: p.sidebar_accent,
         };
         let mut request = None;
-        let mut more = false;
         let lane = |index: usize| rows.get(index).map_or("", |row| row.lanes.as_str());
+        let chosen = self.selected.as_ref();
+        let chosen = chosen.and_then(|id| shown.iter().position(|(at, _)| rows[*at].id == *id));
+        let commit = |at: &usize| !rows[shown[*at].0].id.is_empty();
         let scroll = egui::ScrollArea::both()
             .id_salt(("graph-rows", &self.path))
             .auto_shrink([false, false])
@@ -179,20 +223,37 @@ impl Graph {
             .show(ui, |ui| {
                 ui.set_min_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (index, row) in rows.iter().enumerate() {
-                    let connector = row.id.is_empty();
-                    if !wanted.is_empty() && !matches(row, &wanted) {
-                        continue;
+                let (top, clip) = (ui.next_widget_position().y, ui.clip_rect());
+                let above = |edge: f32| shown.partition_point(|(_, y)| top + y < edge);
+                let first = above(clip.top()).saturating_sub(1 + BEYOND);
+                let last = (above(clip.bottom()) + BEYOND).min(shown.len());
+                // The selected commit has the keyboard, which a row that is not drawn loses.
+                let far = chosen.filter(|at| !(first..last).contains(at));
+                let before = far.filter(|at| *at < first).into_iter();
+                let after = far.filter(|at| *at >= last);
+                let (mut next, mut bottom) = (0, 0.0);
+                for at in before.chain(first..last).chain(after) {
+                    #[cfg(test)]
+                    DRAWN.set(DRAWN.get() + 1);
+                    let (index, y) = shown[at];
+                    let row = &rows[index];
+                    if at > next {
+                        ui.allocate_space(vec2(width, y - bottom));
                     }
-                    let selected = !connector && self.selected.as_ref() == Some(&row.id);
+                    let connector = row.id.is_empty();
+                    (next, bottom) = (at + 1, y + if connector { 12.0 } else { 24.0 });
+                    let selected = chosen == Some(at);
                     let (rect, response) = if connector {
                         ui.allocate_exact_size(vec2(width, 12.0), egui::Sense::hover())
                     } else {
                         let label = format!("{} {} {}", &row.id[..8], row.author, row.subject);
-                        ui.push_id((&self.path, &row.id), |ui| {
-                            controls::row(ui, 24.0, selected, true, fill, &label)
-                        })
-                        .inner
+                        // Its own, or another row gets the keyboard when others are not drawn.
+                        let id = ui.id().with((&self.path, &row.id));
+                        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 24.0));
+                        (
+                            rect,
+                            controls::row_at(ui, id, rect, [selected, true], fill, &label),
+                        )
                     };
                     if selected {
                         if std::mem::take(&mut self.reveal) {
@@ -207,17 +268,14 @@ impl Graph {
                                 (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown))
                             });
                             if step.0 || step.1 {
-                                let at = order
-                                    .iter()
-                                    .position(|other| row.id == other.id)
-                                    .unwrap_or(0);
-                                let at = if step.0 {
-                                    at.saturating_sub(1)
+                                let to = if step.0 {
+                                    (0..at).rev().find(commit)
                                 } else {
-                                    (at + 1).min(order.len() - 1)
+                                    (at + 1..shown.len()).find(commit)
                                 };
                                 self.reveal = true;
-                                request = Some(Request::Select(order[at].id.clone()));
+                                let to = shown[to.unwrap_or(at)].0;
+                                request = Some(Request::Select(rows[to].id.clone()));
                             }
                         }
                     }
@@ -275,21 +333,45 @@ impl Graph {
                             .or(request.take());
                     });
                 }
-                if self.page.more && self.limit < 1000 {
-                    more = ui
-                        .add_enabled(self.listing.is_none(), egui::Button::new("Load more"))
-                        .clicked();
-                } else if self.page.more || self.page.truncated {
-                    ui.weak(
-                        "Showing a limited history. Filter by branch or tag to narrow the list.",
-                    );
+                if next < shown.len() {
+                    ui.allocate_space(vec2(width, listed.height - bottom));
                 }
+                end(ui, &self.page, goes_on, &mut self.stuck, &mut self.end_seen);
             });
         self.offset = scroll.state.offset;
-        if more {
-            self.limit += LIMIT;
-            self.load(ui.ctx());
-        }
+        let height = scroll.inner_rect.height();
+        let near = self.offset.y + 2.0 * height >= listed.height;
+        self.nears(ui, near);
         request
+    }
+
+    /// Tells whether less than what is in view is left below. The next frame loads more then.
+    fn nears(&mut self, ui: &Ui, near: bool) {
+        self.near = near;
+        if near && self.goes_on() && !self.stuck && self.following.is_none() {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// What stands at the end of the list: that it goes on, or why it does not. `seen` tells whether
+/// it was in view while more was loaded: the button that takes its place then stays there, also
+/// below the message that comes with it.
+fn end(ui: &mut Ui, page: &Page, goes_on: bool, stuck: &mut bool, seen: &mut bool) {
+    if goes_on && *stuck {
+        let button = ui.button("Load more");
+        if std::mem::take(seen) {
+            button.scroll_to_me(None);
+        }
+        *stuck = !button.clicked();
+    } else if goes_on {
+        let text = ui.weak("Loading more commits…");
+        *seen = ui.is_rect_visible(text.rect);
+    } else if page.more {
+        ui.weak(format!(
+            "These are the latest {MOST} commits, the most that are listed. Filter by branch or tag to see others."
+        ));
+    } else if page.truncated {
+        ui.weak("Showing a limited history. Filter by branch or tag to narrow the list.");
     }
 }

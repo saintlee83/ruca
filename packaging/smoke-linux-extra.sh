@@ -18,11 +18,11 @@ for pkg in rpm app/squashfs-root; do
     for exe in ruca ruca-desktop ruca-remote ruca-host ruca-session ruca-update; do
         cmp "deb/usr/lib/ruca/$exe" "$pkg/usr/lib/ruca/$exe"
     done
-    for file in Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt; do
+    for file in Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt THIRD-PARTY-LICENSES.txt; do
         cmp "deb/usr/share/doc/ruca/$file" "$pkg/usr/share/doc/ruca/$file"
     done
     cmp deb/usr/share/applications/ruca.desktop "$pkg/usr/share/applications/ruca.desktop"
-    cmp deb/usr/share/icons/hicolor/256x256/apps/ruca.png "$pkg/usr/share/icons/hicolor/256x256/apps/ruca.png"
+    diff -r deb/usr/share/icons "$pkg/usr/share/icons"
 done
 # Run the RPM CLI and open the desktop and browser through the actual AppImage launcher.
 ln -s "$stage/rpm/usr/bin/ruca" launch/ruca

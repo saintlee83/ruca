@@ -224,7 +224,7 @@ impl Review {
             let archive = source.manifest.with_file_name(&update.artifact.file);
             regular(&archive)?;
             let dir = tempdir_in(&runtime.root)?;
-            update.download_verified(dir.path())?;
+            update.download_verified(dir.path(), &Download::default())?;
             self.staged = Some(dir);
         }
         self.progress(runtime)

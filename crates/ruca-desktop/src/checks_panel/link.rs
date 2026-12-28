@@ -1,7 +1,7 @@
 //! Linking a workspace to an existing pull request, and unlinking it. The choice is kept
 //! in Ruca's catalog. GitHub is only read, to check that the pull request exists.
 
-use crate::{controls, creation::pull_number, icons::Icon, job::Job, theme};
+use crate::{controls, creation::pull_number, icons::Icon, job::Job};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use ruca_workspace::{
     github::{origin_matches, pull_details::Header},
@@ -55,23 +55,25 @@ impl Linking {
                 controls::dialog_width(ui, 440.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Link a pull request");
-                let name = ui.label("Pull request number or URL");
-                let field = ui
-                    .add_enabled(
-                        !busy,
-                        egui::TextEdit::singleline(&mut self.text)
-                            .hint_text("#123 or https://github.com/owner/repo/pull/123")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .labelled_by(name.id);
-                // Asked first, because taking the focus back hides that Enter ended it.
-                submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.memory(|m| m.focused().is_none()) && !busy && self.error.is_none() && !submit {
-                    field.request_focus();
-                }
-                ui.weak("Checks, the workspace card and Source Control will show it. Nothing changes on GitHub.");
+                controls::dialog_body(ui, 115.0, |ui| {
+                    let name = ui.label("Pull request number or URL");
+                    let field = ui
+                        .add_enabled(
+                            !busy,
+                            egui::TextEdit::singleline(&mut self.text)
+                                .hint_text("#123 or https://github.com/owner/repo/pull/123")
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(name.id);
+                    // Asked first, because taking the focus back hides that Enter ended it.
+                    submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) && !busy && self.error.is_none() && !submit {
+                        field.request_focus();
+                    }
+                    ui.weak("Checks, the workspace card and Source Control will show it. Nothing changes on GitHub.");
+                });
                 if let Some(error) = &self.error {
-                    ui.colored_label(theme::palette(ctx).destructive, error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 28.0),
@@ -155,6 +157,22 @@ mod tests {
         for text in ["", "0", "x", "https://github.com/team/app/issues/7"] {
             assert!(pull_number(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_long_answer_of_github_leaves_the_buttons_in_a_small_window() {
+        let linking = Linking {
+            error: Some("GitHub could not find that pull request. ".repeat(30)),
+            ..Default::default()
+        };
+        let mut h = egui_kittest::Harness::new_state(
+            |ctx, linking: &mut Linking| {
+                linking.show(ctx, Path::new("missing-checkout"));
+            },
+            linking,
+        );
+        h.run_steps(3);
+        controls::dialog_tests::fits_small(&mut h, "Link");
     }
 
     #[test]

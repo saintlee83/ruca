@@ -130,6 +130,12 @@ pub(crate) struct Formatting {
     job: Job<Option<String>>,
 }
 
+impl Formatting {
+    pub fn of(&self, workspace: &Path, path: &Path) -> bool {
+        self.path == path && self.workspace == workspace
+    }
+}
+
 impl Desktop {
     /// Runs the project's formatter, when it has one, over an open file that was just saved.
     /// Only a save by hand does this: text that changes under the cursor while typing is
@@ -145,8 +151,7 @@ impl Desktop {
             return;
         };
         // A newer save of the file takes the place of the one still being formatted.
-        self.formatting
-            .retain(|other| other.path != path || other.workspace != *workspace);
+        self.formatting.retain(|other| !other.of(workspace, path));
         let (store, project) = (self.store.clone(), project.path.clone());
         let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.to_string());
         self.formatting.push(Formatting {
@@ -218,6 +223,9 @@ impl Desktop {
             crlf,
             Some(text),
         )?;
+        if let Some(review) = self.conflict_reviews.get_mut(&file.workspace) {
+            review.formatted(&file.path, &file.saved, &doc.text);
+        }
         self.review.invalidate();
         Ok(())
     }
@@ -365,6 +373,67 @@ mod tests {
         let notes = h.state().workspace.as_ref().unwrap().join("notes");
         std::fs::write(&notes, "from elsewhere")?;
         assert_eq!(release(&mut h, &gate)?, "from elsewhere");
+        assert_eq!(h.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_settled_conflict_is_marked_once_its_file_is_formatted_or_the_window_says_it_is_not()
+    -> io::Result<()> {
+        use crate::conflicts::tests as review;
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let markers = b"<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b\n";
+        let repo = review::repository(root.path(), &[("file", b"123", Some(markers))]);
+        let mut h = review::window(root.path(), &repo);
+        let gate = root.path().join("go");
+        // Waits for the gate, then prints its input in capitals.
+        let script = r#"BEGIN { while ((getline l < ARGV[1]) < 0) system("sleep 0.02"); ARGV[1] = "" } { print toupper($0) }"#;
+        let args = vec![script.to_owned(), gate.display().to_string()];
+        let config = Formatter::selected(Path::new("/usr/bin/awk"), args, vec!["file".into()])?;
+        h.state().store.set_formatter(&repo, Some(config))?;
+        let settle = |h: &mut Window, button: &str| {
+            review::wait(h, "Conflict 1 of 1");
+            h.get_by_label(button).click();
+            review::wait(h, "Save and mark as resolved");
+            h.get_by_label("Save and mark as resolved").click();
+            h.run_steps(20);
+            assert_eq!(h.state().formatting.len(), 1);
+        };
+        let conflicts = || ruca_workspace::index::conflict::unmerged(&repo).map(|now| now.len());
+        let read = || std::fs::read_to_string(repo.join("file"));
+        let formatted = |h: &mut Window, text: &str| {
+            std::fs::write(&gate, "").unwrap();
+            let until = Instant::now() + Duration::from_secs(90);
+            while !h.state().formatting.is_empty() {
+                assert!(Instant::now() < until, "the formatter never ended");
+                std::thread::sleep(Duration::from_millis(10));
+                h.run_steps(1);
+            }
+            std::fs::remove_file(&gate).unwrap();
+            assert_eq!(read().unwrap(), text);
+        };
+
+        // Closed before that, the review marks nothing.
+        settle(&mut h, "Accept Current");
+        assert_eq!((read()?, conflicts()?), ("mine\n".to_owned(), 1));
+        let index = h.state().benches[&repo].index_of(&crate::tabs::Tab::Conflicts.key());
+        h.state_mut().close_or_ask(&repo, index.unwrap());
+        h.run_steps(3);
+        let error = h.state_mut().error.take().unwrap_or_default();
+        assert!(
+            error.starts_with("file was saved, but not marked as resolved"),
+            "{error}"
+        );
+        formatted(&mut h, "MINE\n");
+        assert_eq!(conflicts()?, 1);
+
+        std::fs::write(repo.join("file"), markers)?;
+        h.state_mut().open_conflicts(&repo);
+        settle(&mut h, "Accept Incoming");
+        formatted(&mut h, "THEIRS\n");
+        review::wait(&mut h, "All conflicts resolved");
+        assert_eq!(conflicts()?, 0);
         assert_eq!(h.state().error, None);
         Ok(())
     }

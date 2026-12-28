@@ -84,7 +84,7 @@ impl Unmerged {
 }
 
 /// How often each of these lines is among them.
-fn times<'a>(lines: impl Iterator<Item = &'a [u8]>) -> HashMap<&'a [u8], usize> {
+pub fn times<'a>(lines: impl Iterator<Item = &'a [u8]>) -> HashMap<&'a [u8], usize> {
     let mut times = HashMap::new();
     lines.for_each(|line| *times.entry(line).or_default() += 1);
     times

@@ -393,6 +393,9 @@ impl Offer {
                             controls::say_row(ui, list, &label, index, self.rows.len());
                         }
                         let (rect, row) = controls::row(ui, ROW, marked, true, fill, &label);
+                        if marked {
+                            controls::marked_edge(ui, rect);
+                        }
                         let middle = rect.left_center();
                         let used = controls::text(
                             ui,
