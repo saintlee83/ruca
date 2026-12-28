@@ -97,7 +97,16 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     path.push(std::env::var_os("PATH").unwrap_or_default());
     ruca_terminal::agents::set_search_path(path);
     assert_eq!(crate::settings::tool("claude-runtime"), Some(runtime));
-    assert!(crate::workbench::runs("claude-runtime"));
+    use crate::workbench::tools::{Trouble, trouble};
+    assert_eq!(trouble("claude-runtime"), None);
+    assert_eq!(trouble("claude-runtime-gone"), Some(Trouble::Missing));
+    let broken = root.join("broken-tool");
+    fs::write(
+        &broken,
+        "#!/bin/sh\necho 'no license for Xcode' >&2\nexit 69\n",
+    )?;
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(trouble("broken-tool"), Some(Trouble::License));
     let config = root.join("config");
     fs::create_dir(&config)?;
     fs::write(config.join("settings.json"), "{ broken")?;

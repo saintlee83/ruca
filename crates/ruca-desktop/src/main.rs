@@ -1236,8 +1236,8 @@ struct Desktop {
     /// macOS's caffeinate while it holds system sleep off, and whether the screen's too.
     awake: Option<(std::process::Child, bool)>,
     /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
-    tools_run: Option<[bool; 2]>,
-    trying_tools: Option<job::Job<[bool; 2]>>,
+    tools_run: Option<[Option<workbench::tools::Trouble>; 2]>,
+    trying_tools: Option<job::Job<[Option<workbench::tools::Trouble>; 2]>>,
     git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
