@@ -2,7 +2,8 @@
 //! take long to answer, and the window would wait for it.
 
 use super::{Desktop, Job, Path, PathBuf, Tab, egui};
-use std::collections::HashSet;
+use ruca_workspace::reach;
+use std::{collections::HashSet, io::ErrorKind};
 
 #[derive(Default)]
 pub(crate) struct GoneFiles {
@@ -37,7 +38,12 @@ impl Desktop {
         }
         if let Some(found) = known.looking.as_ref().and_then(Job::poll) {
             known.looking = None;
-            known.gone = found.unwrap_or_default();
+            match found {
+                Ok(gone) => known.gone = gone,
+                // The disk does not answer. The worker waited for it, so the next one can start.
+                Err(e) if e.kind() == ErrorKind::TimedOut => known.asked = Default::default(),
+                Err(_) => {}
+            }
         }
         let changes = self.review.file_generation;
         let same = known.asked.2 == changes && files.clone().eq(&known.asked.1);
@@ -47,6 +53,7 @@ impl Desktop {
         let (root, list) = (workspace.clone(), files.cloned().collect::<Vec<_>>());
         known.asked = (root.clone(), list.clone(), changes);
         known.looking = Some(Job::start(ctx, move || {
+            reach::answers(&root)?;
             let gone = |path: &PathBuf| !root.join(path).exists();
             Ok(list.into_iter().filter(gone).collect())
         }));

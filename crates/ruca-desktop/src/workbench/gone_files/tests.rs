@@ -63,6 +63,28 @@ fn a_file_that_is_gone_is_struck_through_without_a_look_in_each_frame() -> io::R
     h.state_mut().read_again(&ctx);
     wait(&mut h, &[]);
 
+    // A disk that does not answer says nothing about its files, and is asked again.
+    for there in [false, true] {
+        if there {
+            std::fs::write(path.join("two.txt"), "back")?;
+        } else {
+            std::fs::remove_file(path.join("two.txt"))?;
+            h.state_mut().read_again(&ctx);
+            wait(&mut h, &["two.txt"]);
+        }
+        let silent = super::reach::no_answer(&path);
+        let known = &mut h.state_mut().gone_files;
+        known.looking = Some(super::Job::start(&ctx, || Err(silent)));
+        let until = Instant::now() + Duration::from_secs(90);
+        while h.state().gone_files.looking.is_some() {
+            assert!(Instant::now() < until);
+            assert_eq!(struck(&h), ["two.txt"]);
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        wait(&mut h, if there { &[] } else { &["two.txt"] });
+    }
+
     // A tab that is new is looked at too.
     let tabs = h.state_mut().benches.get_mut(&path).unwrap();
     tabs.insert_in_group(super::Tab::Image("never.png".into()), false, None);

@@ -5,7 +5,7 @@ use super::*;
 use crate::split::Split;
 use crate::theme::STATUS_BAR_HEIGHT;
 use crate::workbench::terminal_launch::tests::terminal;
-use egui::Pos2;
+use egui::{Event, Pos2};
 
 /// Holds what is at `from` over `to`, and gives what is marked there.
 fn hold(h: &mut Window, from: Pos2, to: Pos2) -> Option<Rect> {
@@ -166,8 +166,14 @@ fn the_mark_is_over_the_pane_and_covers_what_the_tab_takes() -> io::Result<()> {
     point(&mut h, area.lerp_inside(vec2(0.5, 0.9)), None);
     h.run_steps(2);
     near(marked(&h), area.with_min_y(area.center().y));
-    release(&mut h, area.center());
+    // Another window comes to the front, and a web page is in sight again.
+    h.input_mut().focused = false;
+    h.input_mut().events.push(Event::WindowFocused(false));
+    h.run_steps(2);
     assert_eq!(marked(&h), None);
+    #[cfg(target_os = "macos")]
+    assert!(!crate::browser::covered(&h.ctx, area));
+    release(&mut h, area.lerp_inside(vec2(0.5, 0.9)));
     assert!(h.state().benches[&path].group.is_none());
     Ok(())
 }
@@ -358,6 +364,57 @@ fn a_drag_that_is_given_up_or_ends_nowhere_changes_nothing() -> io::Result<()> {
     assert_eq!(marked(&h), None);
     release(&mut h, middle);
     assert_eq!(laid_out(&h, &path), (strips(["two", "six"], []), None));
+    Ok(())
+}
+
+#[test]
+fn a_release_changes_the_tabs_where_there_is_a_mark_and_nowhere_else() -> io::Result<()> {
+    // A tab of several beside the other group, and one alone below it, between whole pixels.
+    for (scale, down, name, second) in [
+        (1.25, false, "one.txt", 2..5),
+        (1.5, true, "five.txt", 4..5),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let (mut h, path) = split(temp.path(), down, false)?;
+        h.set_pixels_per_point(scale);
+        h.run_steps(2);
+        let all = Rect::from_min_max(pos2(area(&h).left(), 0.), area(&h).max);
+        let (seam, strip) = (all.center(), HEADER_HEIGHT);
+        let near = |at: f32| [-0.6, -0.2, 0., 0.2, 0.6].map(|by| at + by);
+        let xs = [all.left() + 1., seam.x, all.right() - 1.]
+            .map(near)
+            .concat();
+        let ys = [
+            strip,
+            strip + 18.,
+            seam.y,
+            seam.y + strip,
+            all.bottom() - 1.,
+        ];
+        let ys = ys.map(near).concat();
+        let across = xs.iter().flat_map(|x| [18., 300.].map(|y| pos2(*x, y)));
+        let along = ys
+            .iter()
+            .flat_map(|y| [0.1, 0.4, 0.9].map(|x| pos2(all.width() * x, *y)));
+        for to in across.chain(along) {
+            let files = ["one", "two", "three", "four", "five"];
+            let files = files.map(|file| Tab::File(format!("{file}.txt").into()));
+            let mut tabs = Tabs::new(files.into(), 0);
+            for at in second.clone() {
+                tabs.move_to_group(at, true, down, false);
+            }
+            h.state_mut().benches.insert(path.clone(), tabs);
+            h.run_steps(3);
+            let before = laid_out(&h, &path);
+            let from = tab(&h, name);
+            let mark = hold(&mut h, from, to);
+            release(&mut h, to);
+            let changed = laid_out(&h, &path) != before;
+            assert_eq!(changed, mark.is_some(), "{scale} {to} {mark:?}");
+            let lines = mark.is_none_or(|mark| mark.width() < 3. || mark.expand(1.).contains(to));
+            assert!(lines, "{scale} {to} {mark:?}");
+        }
+    }
     Ok(())
 }
 
@@ -573,5 +630,42 @@ fn a_pane_becomes_a_tab_of_the_strip_it_is_dropped_on() -> io::Result<()> {
     let (from, to) = (grip(&h, &path, a), after(&h, "one.txt"));
     drag(&mut h, from, to);
     assert_eq!((place(&h, a), place(&h, b)), ((false, 1), (false, 3)));
+    Ok(())
+}
+
+#[test]
+fn a_press_on_the_grip_of_a_lone_pane_leaves_its_tab() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = split(temp.path(), false, false)?;
+    let app = h.state_mut();
+    // Room above the text, and the grip is lower than the first points below the strip.
+    app.settings.terminal_padding_y = 16.;
+    let lone = terminal(app, &path)?;
+    let id = lone.id();
+    let tabs = app.benches.get_mut(&path).unwrap();
+    tabs.group = None;
+    tabs.insert_in_group(Tab::Terminal(Split::Leaf(lone)), false, None);
+    h.run_steps(4);
+    let before = laid_out(&h, &path);
+    // It shows under the pointer.
+    let grip = screen(&h, &path, id).left_top() + vec2(13., 13.);
+    assert!(grip.y > HEADER_HEIGHT + 18.);
+    point(&mut h, grip, None);
+    h.run_steps(2);
+    // Held as it is, and with a click that slips.
+    for slip in [vec2(0., 0.), vec2(9., 9.)] {
+        point(&mut h, grip, Some(true));
+        point(&mut h, grip + slip, None);
+        h.run_steps(2);
+        assert!(tab_drop::dragging(&h.ctx));
+        assert_eq!(marked(&h), None);
+        release(&mut h, grip + slip);
+        assert_eq!(laid_out(&h, &path), before);
+    }
+    let left = area(&h).lerp_inside(vec2(0.1, 0.5));
+    drag(&mut h, grip, left);
+    assert_eq!(laid_out(&h, &path).1, Some((false, true)));
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.group_indices(true), [tabs.front]);
     Ok(())
 }

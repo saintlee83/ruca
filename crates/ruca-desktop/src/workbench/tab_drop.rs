@@ -10,14 +10,16 @@ use egui::{Context, DragAndDrop, Id, Order, Pos2, StrokeKind};
 
 /// Orca's share of a group's width or height, from each side, that splits it.
 const EDGE: f32 = 0.2;
-/// Orca's points below its own strip where a tab does nothing yet.
+/// Orca's points below its own strip where a tab does nothing yet, and so far a pane has to go
+/// from its grip.
 const PULL_OUT: f32 = 18.0;
 
 /// What is dragged, by who it is: tabs close, move and change their places meanwhile.
 pub(crate) enum Drag {
     /// The workspace, and the key of its tab.
     Tab(PathBuf, String),
-    Pane(Uuid),
+    /// With the middle of its grip.
+    Pane(Uuid, Pos2),
 }
 
 /// Below rather than beside, and before rather than after.
@@ -247,7 +249,9 @@ impl Desktop {
         let (from, pane) = match &*drag {
             Drag::Tab(owner, key) if owner == workspace => (tabs.index_of(key), None),
             Drag::Tab(..) => return,
-            Drag::Pane(id) => (tabs.list.iter().position(|t| t.has_session(*id)), Some(*id)),
+            // The grip is held from the press on, and a click on it can slip.
+            Drag::Pane(_, grip) if grip.distance(at) < PULL_OUT => return,
+            Drag::Pane(id, _) => (tabs.list.iter().position(|t| t.has_session(*id)), Some(*id)),
         };
         let Some(from) = from else {
             return;

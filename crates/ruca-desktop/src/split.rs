@@ -1032,7 +1032,8 @@ fn header(
 fn drag_handle(ui: &mut Ui, terminal: &Terminal) {
     let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::DRAG);
     let handle = handle.on_hover_text("Drag to move the pane");
-    handle.dnd_set_drag_payload(crate::workbench::tab_drop::Drag::Pane(terminal.id()));
+    let dragged = crate::workbench::tab_drop::Drag::Pane(terminal.id(), rect.center());
+    handle.dnd_set_drag_payload(dragged);
     let ink = theme::palette(ui.ctx()).muted_foreground;
     crate::icons::paint(ui.painter(), rect, Icon::GripVertical, ink);
 }
