@@ -40,6 +40,7 @@ fn type_query(h: &mut Window, text: &str) {
     assert_eq!(h.state().plus_query, text);
     for _ in 0..150 {
         if h.state().plus_files.as_ref().is_some_and(|f| !f.loading()) {
+            crate::job::calm::settle(h);
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

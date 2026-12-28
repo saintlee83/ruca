@@ -9890,7 +9890,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        harness.run_steps(2);
+        crate::job::calm::settle(&mut harness);
         tree_read(&mut harness);
         harness.get_by_label("notes");
         harness.key_press(egui::Key::Enter);
@@ -10129,7 +10129,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        harness.run_steps(2);
+        crate::job::calm::settle(&mut harness);
         assert_eq!(harness.state().landing_query, "notes");
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);
