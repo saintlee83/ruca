@@ -2,9 +2,10 @@
 //! confirmation, and the deletions, one after another.
 use super::scan::Reads;
 use super::*;
-use crate::sidebar::along::{self, Agreed, Branch, Script, Watch};
-use ruca_workspace::lineage::branch::MergedBranch;
-use std::cell::Cell;
+use crate::sidebar::along::{self, Agreed, Branch, Offer, Script, Watch};
+use ruca_sessions::records::Records;
+use ruca_workspace::lineage::branch::Pull;
+use std::{cell::Cell, collections::BTreeSet, sync::Mutex};
 
 pub(super) struct Plan {
     /// The digest of all that was confirmed, compared again right before the deletion. Git's
@@ -14,11 +15,13 @@ pub(super) struct Plan {
     pub lost: Vec<String>,
     /// The build output that goes too.
     pub made: Option<String>,
+    /// The saved output of its terminals, which goes too.
+    pub records: Records,
     pub stays: Vec<String>,
     pub rescue: Option<String>,
     children: Vec<PathBuf>,
-    /// Its branch when nothing is lost with it, and whether it goes too: only once ticked.
-    pub branch: Option<MergedBranch>,
+    /// Its branch, and whether that goes too: only once ticked.
+    pub branch: Option<Offer>,
     pub also: Cell<bool>,
 }
 
@@ -52,12 +55,14 @@ pub(super) struct Confirm {
     pub scripts: Vec<(Project, Result<Script, String>)>,
     /// Back took the keyboard once.
     pub focused: Cell<bool>,
-    reads: Option<Reads<Read>>,
+    pub reads: Option<Reads<Read>>,
 }
 
-enum Read {
+pub(super) enum Read {
     Script(Project, Result<Script, String>),
-    Plan(usize, io::Result<Plan>),
+    Plan(usize, Box<io::Result<Plan>>),
+    /// What GitHub says of its branch. The confirmation does not wait for that.
+    Pull(usize, Pull),
 }
 
 pub(super) fn plan(
@@ -75,19 +80,27 @@ pub(super) fn plan(
     };
     let rescue = force_delete::rescue(&plan);
     let branch = plan.branch.as_deref();
-    let branch = along::merged(store, project, path, branch, Some(&plan.head));
+    let branch = Offer::find(store, project, path, branch, Some(&plan.head));
     let mut lost = force_delete::summary(&plan, &held);
     lost.extend(rescue.iter().map(|_| force_delete::loose(plan.only_here)));
     Ok(Plan {
         approval: plan.digest(),
         lost,
         made: force_delete::made(&plan),
+        records: Records::default(),
         stays: force_delete::stays(&plan),
         rescue,
         children: plan.children,
         branch,
         also: Cell::new(false),
     })
+}
+
+impl Plan {
+    /// Whether output goes with it, of a build or of its terminals.
+    pub fn loses_output(&self) -> bool {
+        self.made.is_some() || !self.records.ids.is_empty()
+    }
 }
 
 impl Confirm {
@@ -104,6 +117,7 @@ impl Confirm {
             projects.entry(&project.path).or_insert_with(known);
         }
         let projects: Vec<_> = projects.into_values().collect();
+        let finder = app.record_finder();
         Self {
             scripts: vec![],
             focused: Default::default(),
@@ -114,8 +128,32 @@ impl Confirm {
                         out.send(Read::Script(project, script));
                     }
                 }
+                let asked = Mutex::new(vec![]);
                 out.each(&todo, |(at, project, path, terminals)| {
-                    Read::Plan(*at, plan(&store, &sessions, project, path, terminals))
+                    let mut plan = plan(&store, &sessions, project, path, terminals);
+                    if let Ok(plan) = &mut plan {
+                        plan.records = finder.of(path);
+                    }
+                    let branch = plan.iter().find_map(|plan| plan.branch.as_ref()?.asks());
+                    if let Some(branch) = branch {
+                        let row = (*at, project.clone(), branch.clone());
+                        asked.lock().unwrap().push(row);
+                    }
+                    Read::Plan(*at, plan.into())
+                });
+                // One that is not answered about is not asked about again for each branch.
+                let silent = Mutex::new(BTreeSet::new());
+                out.each(&asked.into_inner().unwrap(), |(at, project, branch)| {
+                    let known = silent.lock().unwrap().contains(&project.path);
+                    let pull = if known {
+                        Pull::Unknown
+                    } else {
+                        branch.ask(project)
+                    };
+                    if pull == Pull::Unknown {
+                        silent.lock().unwrap().insert(project.path.clone());
+                    }
+                    Read::Pull(*at, pull)
                 });
             })),
             items: chosen.into_iter().map(|c| c.with(None)).collect(),
@@ -131,8 +169,9 @@ impl Confirm {
             match found {
                 Read::Script(project, script) => self.scripts.push((project, script)),
                 Read::Plan(at, plan) => {
-                    self.items[at].state = Some(plan.map_err(|e| e.to_string()));
+                    self.items[at].state = Some((*plan).map_err(|e| e.to_string()));
                 }
+                Read::Pull(at, pull) => self.answer(at, pull),
             }
         }
         if ended {
@@ -141,11 +180,34 @@ impl Confirm {
                 item.state
                     .get_or_insert_with(|| Err("It could not be checked".into()));
             }
+            // A worker that broke off leaves no question open.
+            for at in 0..self.items.len() {
+                if self.offer(at).is_some_and(|branch| branch.asks().is_some()) {
+                    self.answer(at, Pull::Unknown);
+                }
+            }
         }
     }
 
+    fn offer(&mut self, at: usize) -> Option<&mut Offer> {
+        self.items[at]
+            .state
+            .as_mut()?
+            .as_mut()
+            .ok()?
+            .branch
+            .as_mut()
+    }
+
+    pub fn answer(&mut self, at: usize, pull: Pull) {
+        if let Some(branch) = self.offer(at) {
+            branch.answer(pull);
+        }
+    }
+
+    /// Whether everything but GitHub answered. The scripts come before the first plan.
     pub fn ready(&self) -> bool {
-        self.reads.is_none()
+        self.reads.is_none() || self.items.iter().all(|item| item.state.is_some())
     }
 
     /// How many can go.
@@ -188,6 +250,8 @@ pub(super) struct Run {
     pub watch: Arc<Watch>,
     /// What became of the branches of those that are gone.
     pub branches: BTreeMap<PathBuf, Branch>,
+    /// What goes with each that goes.
+    pub records: records::Found,
 }
 
 pub(super) struct Counts {
@@ -239,6 +303,11 @@ impl Run {
     /// Parents before their children: a child that went first would change what was confirmed
     /// of its parent.
     pub fn new(confirm: Confirm) -> Self {
+        let plans = confirm.items.iter().filter_map(|item| {
+            let plan = item.state.as_ref()?.as_ref().ok()?;
+            Some((item.path.clone(), plan.records.clone()))
+        });
+        let records = plans.collect();
         let mut items: Vec<_> = confirm
             .items
             .into_iter()
@@ -268,6 +337,7 @@ impl Run {
         Self {
             items,
             scripts: scripts.filter_map(|(p, s)| Some((p, s.ok()?))).collect(),
+            records,
             ..Default::default()
         }
     }
@@ -354,6 +424,8 @@ impl Desktop {
             changed = true;
             if gone {
                 self.cleaned(&project, &path);
+                let records = self.cleanup.records();
+                self.delete_records(ctx, std::slice::from_ref(&path), records);
             }
             if let Some(why) = unrecorded {
                 self.error = Some(force_delete::unrecorded(&path, &why));

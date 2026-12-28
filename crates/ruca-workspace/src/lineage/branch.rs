@@ -1,9 +1,14 @@
-//! Deletes the branch of a worktree that is gone, as `git branch -d` does and never by force.
-//! Only one whose every commit is in the branch its project merges into. What was shown is the
-//! approval: all of it is read again right before.
+//! Deletes the branch of a worktree that is gone, as `git branch -d` does and never by force: one
+//! whose every commit is in the branch its project merges into. The others are in `unmerged`. What
+//! was shown is the approval: all of it is read again right before.
 use super::*;
 use crate::{comparison, index::activity, local_base};
 use std::{io::Write, process::Command};
+
+mod unmerged;
+pub use unmerged::{Pull, UnmergedBranch};
+
+const CHANGED: &str = "it was changed since it was shown, or is in use. Look at it in Git first";
 
 /// A branch whose every commit stays without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,7 +20,7 @@ pub struct MergedBranch {
     pub base: String,
     /// Commits that were in it before and that only its log still has. The log goes with it.
     pub logged: u64,
-    /// What Git still waits for before it deletes it, and what to do about that.
+    /// What has to happen before it can go.
     pub first: Option<String>,
 }
 
@@ -79,10 +84,96 @@ fn only_logged(log: (&Path, &str), repo: &Path, others: &[&str]) -> io::Result<u
     count.map_err(io::Error::other)
 }
 
+/// How many commits up to `head` the base does not have.
+fn beyond(repo: &Path, head: &str, target: &cleanup::Target) -> io::Result<u64> {
+    let range = format!("{}..{head}", target.commit);
+    let count = ask(repo, &["rev-list", "--count", &range])?.unwrap_or_default();
+    count.parse().map_err(io::Error::other)
+}
+
+fn commit(repo: &Path, name: &str) -> io::Result<Option<String>> {
+    ask(repo, &["rev-parse", "--verify", "--quiet", name])
+}
+
+/// Why a branch waits for `other`.
+fn based(other: &str) -> String {
+    format!("{other} is based on it. Delete that first, or give it another base")
+}
+
+/// The branches that never go: what each remote and the main checkout start from, and the base.
+fn mains(repo: &Path, target: &cleanup::Target) -> io::Result<impl Fn(&str) -> bool + use<>> {
+    let configured = ask(repo, &["config", "--get", "init.defaultBranch"])?;
+    // The default branch of each remote, and a branch that is only another name of this one.
+    let aliased = [
+        "for-each-ref",
+        "--format=%(symref)",
+        "refs/heads/",
+        "refs/remotes/",
+    ];
+    let mut references = ask(repo, &aliased)?.unwrap_or_default();
+    // The main checkout has it checked out. A bare repository only starts worktrees from it.
+    let main = ask(repo, &["symbolic-ref", "--quiet", "HEAD"])?;
+    for reference in main.iter().chain([&target.reference]) {
+        references += &format!("\n{reference}");
+    }
+    Ok(move |name: &str| {
+        let mut names = ["main", "master"].into_iter().chain(configured.as_deref());
+        let named = names.any(|main| main.eq_ignore_ascii_case(name));
+        named || references.lines().any(|reference| copies(reference, name))
+    })
+}
+
 impl Store {
+    /// The project's base, when the branch `name` at `head` may be deleted at all, and a branch
+    /// that follows it and so has to go first. None for the default branch, and for one in use,
+    /// except by the worktree `own`.
+    fn deletable(
+        &self,
+        p: &Project,
+        name: &str,
+        head: &str,
+        own: Option<&Path>,
+    ) -> io::Result<Option<(cleanup::Target, Option<String>)>> {
+        let (repo, full) = (&p.path, format!("refs/heads/{name}"));
+        let Some(target) = self.cleanup_target(p) else {
+            return Ok(None);
+        };
+        let free = match local_base::usage(repo, &full)? {
+            local_base::Use::Free => own.is_none(),
+            local_base::Use::CheckedOut(Some(owner)) => {
+                own.is_some_and(|own| crate::canonical_path(&owner).is_ok_and(|o| o == own))
+            }
+            _ => false,
+        };
+        if mains(repo, &target)?(name)
+            || !free
+            || local_base::symbolic(repo, &full) != Some(false)
+            || commit(repo, &full)?.as_deref() != Some(head)
+        {
+            return Ok(None);
+        }
+        let format = "--format=%(refname:lstrip=2) %(upstream)";
+        let branches = ask(repo, &["for-each-ref", format, "refs/heads/"])?.unwrap_or_default();
+        let mut branches = branches
+            .lines()
+            .map(|line| line.split_once(' ').unwrap_or((line, "")));
+        // A disk that ignores case finds it under other spellings, too, which Git's lists do not.
+        if !branches.clone().any(|(listed, _)| listed == name) {
+            return Ok(None);
+        }
+        // There, Git can keep both in one file once one of them is packed, and deletes both as one.
+        let folded = name.to_lowercase();
+        let twin = |other: &str| other != name && other.to_lowercase() == folded;
+        if branches.clone().any(|(listed, _)| twin(listed)) {
+            return Ok(None);
+        }
+        let first = branches.find(|(other, upstream)| *upstream == full && *other != name);
+        Ok(Some((target, first.map(|(other, _)| based(other)))))
+    }
+
     /// The branch `name` at `head`, when no commit is lost with it: the project's base has them
-    /// all. None for any other, for the default branch, for one whose remote state is not known,
-    /// and for one in use, except by the worktree `own`.
+    /// all. None for any other, for one that cannot go at all, and for one whose remote state is
+    /// not known. A worktree that has it checked out is `own`.
     pub fn merged_branch(
         &self,
         p: &Project,
@@ -91,46 +182,10 @@ impl Store {
         own: Option<&Path>,
     ) -> io::Result<Option<MergedBranch>> {
         let (repo, full) = (&p.path, format!("refs/heads/{name}"));
-        let Some(target) = self.cleanup_target(p) else {
+        let Some((target, follows)) = self.deletable(p, name, head, own)? else {
             return Ok(None);
         };
-        let configured = ask(repo, &["config", "--get", "init.defaultBranch"])?;
-        // The default branch of each remote, and a branch that is only another name of this one.
-        let aliased = [
-            "for-each-ref",
-            "--format=%(symref)",
-            "refs/heads/",
-            "refs/remotes/",
-        ];
-        let aliased = ask(repo, &aliased)?.unwrap_or_default();
-        // The main checkout has it checked out. A bare repository only starts worktrees from it.
-        let main = ask(repo, &["symbolic-ref", "--quiet", "HEAD"])?;
-        let default = ["main", "master"]
-            .into_iter()
-            .chain(configured.as_deref())
-            .any(|main| main.eq_ignore_ascii_case(name))
-            || aliased
-                .lines()
-                .chain([&*target.reference])
-                .chain(main.as_deref())
-                .any(|reference| copies(reference, name));
-        let free = match local_base::usage(repo, &full)? {
-            local_base::Use::Free => own.is_none(),
-            local_base::Use::CheckedOut(Some(owner)) => {
-                own.is_some_and(|own| crate::canonical_path(&owner).is_ok_and(|o| o == own))
-            }
-            _ => false,
-        };
-        let commit = |name: &str| ask(repo, &["rev-parse", "--verify", "--quiet", name]);
-        if default
-            || !free
-            || local_base::symbolic(repo, &full) != Some(false)
-            || commit(&full)?.as_deref() != Some(head)
-        {
-            return Ok(None);
-        }
-        let beyond = format!("{}..{head}", target.commit);
-        if ask(repo, &["rev-list", "--count", &beyond])?.as_deref() != Some("0") {
+        if beyond(repo, head, &target)? != 0 {
             return Ok(None);
         }
         let upstream = ["for-each-ref", "--format=%(upstream)", &full];
@@ -141,7 +196,7 @@ impl Store {
                 return Ok(None);
             }
             "" => None,
-            upstream => match commit(&format!("{upstream}^{{commit}}"))? {
+            upstream => match commit(repo, &format!("{upstream}^{{commit}}"))? {
                 // Deleted on the remote, as after a merged pull request.
                 None if !local_base::absent(repo, upstream) => return Ok(None),
                 tip => tip,
@@ -149,7 +204,9 @@ impl Store {
         };
         // What `git branch -d` itself asks.
         let judge = tip.as_deref().unwrap_or("HEAD");
-        let first = if local_base::ancestor(repo, head, judge).unwrap_or(false) {
+        let first = if follows.is_some() {
+            follows
+        } else if local_base::ancestor(repo, head, judge).unwrap_or(false) {
             None
         } else {
             let (lacks, way) = match upstream.strip_prefix("refs/remotes/") {
@@ -186,11 +243,7 @@ impl Store {
             _ if local_base::absent(&p.path, &format!("refs/heads/{}", shown.name)) => {
                 return Ok(());
             }
-            _ => {
-                return Err(invalid(
-                    "it was changed since it was shown, or is in use. Look at it in Git first",
-                ));
-            }
+            _ => return Err(invalid(CHANGED)),
         }
         #[cfg(test)]
         tests::BEFORE_DELETE.with_borrow(|race| race.iter().for_each(|race| race()));
