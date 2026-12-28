@@ -14,6 +14,7 @@ mod private;
 #[path = "../tests/fixtures/program.rs"]
 mod program;
 pub use private::approved_installation;
+pub mod records;
 pub mod resources;
 pub mod stop;
 mod terminal_chat;
@@ -423,10 +424,10 @@ impl Store {
     pub fn open(&self, id: Uuid) -> io::Result<Session> {
         let directory = self.root.join(id.to_string());
         // Never create directories while reading stale session IDs.
-        if !directory.try_exists()? {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "unknown session"));
-        }
-        private::directory(&directory)?;
+        private::existing_directory(&directory).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::new(e.kind(), "unknown session"),
+            _ => e,
+        })?;
         let db = connect(&directory.join("session.sqlite3"), false)?;
         Session::from_db(id, directory, db)
     }
@@ -474,6 +475,11 @@ impl Store {
             let read = self
                 .open(id)
                 .and_then(|session| Ok((session.info()?, session.desktop_workspace())));
+            // One deleted since the folder was listed is not unreadable, only gone.
+            let gone = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+            if read.is_err() && entry.path().symlink_metadata().is_err_and(gone) {
+                continue;
+            }
             let (info, owner) =
                 read.unwrap_or_else(|e| (Info::unreadable(id, &entry.path(), &e), Ok(None)));
             // Where the desktop shows it is no reason to call the session itself unreadable.
@@ -503,13 +509,17 @@ impl Store {
         !older(&lock.metadata(), START_WAIT) || lock.try_lock().is_err()
     }
 
-    /// Removes what stayed of session starts that were killed. The caller holds the reservation,
-    /// which every start holds while it has such a folder; the age is for clocks and strangers.
+    /// Removes what stayed of session starts that were killed, and of records whose deletion was.
+    /// The caller holds the reservation, which every start holds while it has such a folder; the
+    /// age is for clocks and strangers.
     fn clear_abandoned_starts(&self) -> io::Result<()> {
         for entry in self.root.read_dir()? {
             let entry = entry?;
             let name = entry.file_name();
-            let id = name.to_str().and_then(|name| name.strip_prefix(".new-"));
+            let id = name.to_str().and_then(|name| {
+                name.strip_prefix(".new-")
+                    .or_else(|| name.strip_prefix(records::GONE))
+            });
             if id.is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id))
                 && entry.file_type()?.is_dir()
                 && older(&entry.metadata(), Duration::from_secs(60 * 60))

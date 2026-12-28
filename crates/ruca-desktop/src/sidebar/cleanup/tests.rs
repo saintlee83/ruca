@@ -200,7 +200,7 @@ fn build_output_is_nothing_to_lose_and_reading_the_list_again_keeps_the_ticks() 
     for text in [
         "1 ignored file: .env",
         "Removed for good (1)",
-        "Only build output (1)",
+        "Only build or terminal output (1)",
     ] {
         assert!(says(&h, text), "{text}");
     }
@@ -332,6 +332,28 @@ fn the_confirmation_names_the_losses_and_only_a_click_on_it_deletes() -> io::Res
     );
     press(&mut h, "Done");
     assert!(!h.state().cleanup.open && h.state().cleanup.run.is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_output_of_terminals_is_named_and_goes_only_with_what_was_deleted() -> io::Result<()> {
+    use super::records::tests::Terminal;
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["late"])?;
+    let [own, late] = ["topic", "late"].map(|name| Terminal::start(&h, &at[name], false));
+    let (own, late) = (own?, late?);
+    review(&mut h);
+    confirm(&mut h, &["topic", "late"]);
+    let named = "The saved output of its terminals is deleted too: 1 terminal, less than 1 MB.";
+    assert_eq!(h.query_all_by_label_contains(named).count(), 2);
+    assert!(says(&h, "Only build or terminal output (2)") && !says(&h, "Nothing local"));
+    fs::write(at["late"].join("more"), "x")?;
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    until(&mut h, |h| h.state().record_deletions.is_empty());
+    assert!(matches!(state(&h, "late"), State::Kept(_)));
+    assert!(!own.kept() && late.kept());
     Ok(())
 }
 

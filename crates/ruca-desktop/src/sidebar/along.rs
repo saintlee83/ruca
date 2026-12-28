@@ -227,6 +227,8 @@ pub(crate) struct Along {
     /// These, if Delete all is offered, each before the one it is nested under. It takes no
     /// others.
     pub(super) below: Vec<Removal>,
+    /// The saved output of its terminals first, then of those below it.
+    pub(super) records: records::Found,
     script: Option<Script>,
     /// Why there may be one that is not shown.
     unread: Option<String>,
@@ -264,6 +266,7 @@ impl Along {
         Self {
             nested: 0,
             below: vec![],
+            records: vec![],
             script,
             unread,
             branch,
@@ -323,9 +326,17 @@ impl Along {
         let folders = self.below.iter().map(|w| w.workspace.path.display());
         let folders: Vec<_> = folders.map(|path| path.to_string()).collect();
         monospaced(ui, "below", &folders.join("\n"));
+        let records = self.records.iter().skip(1).map(|(_, records)| records);
+        if let Some(line) = records::named("their", records) {
+            quiet(ui, line);
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        let records = self.records.iter().take(1).map(|(_, records)| records);
+        if let Some(line) = records::named("its", records) {
+            quiet(ui, line);
+        }
         if let Some(why) = &self.unread {
             quiet(ui, why);
         }

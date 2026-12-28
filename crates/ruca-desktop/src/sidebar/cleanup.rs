@@ -264,6 +264,12 @@ impl Cleanup {
         self.run.as_ref()?.finish()
     }
 
+    /// The saved output of terminals that was confirmed to go with each workspace that goes.
+    pub(super) fn records(&self) -> records::Found {
+        let run = self.run.as_ref();
+        run.map_or_else(Vec::new, |run| run.records.clone())
+    }
+
     /// The titles chosen in the list and how many it has, once all was read.
     #[cfg(test)]
     pub(super) fn reviewed(&self) -> Option<(Vec<String>, usize)> {
@@ -904,16 +910,16 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                 confirm.items.iter().filter(move |item| of(&item.state))
             };
             let losing = part(|s| matches!(s, Some(Ok(plan)) if !plan.lost.is_empty()));
-            let built = part(
-                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_some()),
+            let output = part(
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.loses_output()),
             );
             let safe = part(
-                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_none()),
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && !plan.loses_output()),
             );
             let refused = part(|s| matches!(s, Some(Err(_))));
             for (title, items) in [
                 ("Removed for good", losing.collect::<Vec<_>>()),
-                ("Only build output", built.collect()),
+                ("Only build or terminal output", output.collect()),
                 ("Nothing local", safe.collect()),
                 ("Can't be deleted", refused.collect()),
             ] {
@@ -929,6 +935,10 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                                 ui.label(line.color(p.destructive));
                             }
                             if let Some(line) = &plan.made {
+                                quiet(ui, line);
+                            }
+                            let own = std::iter::once(&plan.records);
+                            if let Some(line) = records::named("its", own) {
                                 quiet(ui, line);
                             }
                             let mut also = plan.also.get();
