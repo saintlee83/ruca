@@ -519,11 +519,12 @@ impl Slot {
                 self.refused = Some(TOO_LARGE);
                 return;
             }
-            record.write(self.id.map(|id| Draft {
+            let draft = self.id.map(|id| Draft {
                 id,
                 text: body,
                 pieces: pieces.to_vec(),
-            }));
+            });
+            record.write_from(draft, std::mem::take(&mut self.moved));
         }
         self.leave_places();
     }

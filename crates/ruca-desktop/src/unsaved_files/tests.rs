@@ -159,6 +159,29 @@ fn text_is_written_once_it_is_still_and_comes_back_with_undo_to_the_disk() -> io
 }
 
 #[test]
+fn what_is_typed_in_the_frame_that_brings_a_text_back_is_written_too() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = open(root.path())?;
+    write(&mut h, "typed");
+    let app = h.state_mut();
+    let keeper = &mut app.unsaved_files;
+    let explorer = app.explorer.as_mut().unwrap();
+    let workspace = explorer.path.clone();
+    let doc = &mut explorer.documents[0];
+    // As it comes from the folder.
+    let name = keeper.open[&doc.id].name.clone();
+    doc.kept = doc.keep(&workspace, name, vec![]).map(Arc::new);
+    doc.text.push_str(" at once");
+    let now = Instant::now();
+    for after in [0, 10] {
+        keeper.sync(explorer, now + after * SECOND, false);
+    }
+    keeper.worker.settle();
+    assert_eq!(texts(root.path()), ["typed at once"]);
+    Ok(())
+}
+
+#[test]
 fn typing_without_a_pause_is_written_too_and_a_large_text_less_often() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = open(root.path())?;

@@ -180,6 +180,32 @@ fn what_has_no_room_or_is_private_is_left_out_and_said() {
 }
 
 #[test]
+fn words_that_move_take_their_pictures_along_and_leave_newer_ones_where_they_are() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::start(root.path(), true).unwrap();
+    let [one, two, three] = [1, 2, 3].map(|n| Key([n; 32]));
+    let big = MAX_ATTACHED as usize * 2 / 3;
+    let first = draft("text", &[piece("{}", Some(picture("one", big)))]);
+    let saved = db.change(one, None, first.as_ref()).unwrap();
+    // There is no room for a second copy.
+    let from = [(one, saved.version)];
+    let saved = db.change_from(two, None, first.as_ref(), &from).unwrap();
+    assert!(!saved.left_out);
+    assert_eq!(db.read(two).unwrap().draft, first);
+    assert_eq!(db.read(one).unwrap().draft, None);
+
+    // Another window has written there since.
+    let old = [(two, saved.version.clone())];
+    let newer = draft("newer", &first.as_ref().unwrap().pieces);
+    db.change(two, saved.version.as_deref(), newer.as_ref())
+        .unwrap();
+    let words = draft("text", &[]);
+    db.change_from(three, None, words.as_ref(), &old).unwrap();
+    assert_eq!(db.read(two).unwrap().draft, newer);
+    assert_eq!(db.read(three).unwrap().draft, words);
+}
+
+#[test]
 fn a_note_that_changes_does_not_write_the_picture_again() {
     let root = tempfile::tempdir().unwrap();
     let mut db = Database::start(root.path(), true).unwrap();

@@ -339,6 +339,15 @@ fn deleting_from_the_editor_keeps_typed_changes_until_the_bot_is_gone() -> io::R
 
 #[test]
 fn a_group_with_messages_goes_with_its_open_rooms() -> io::Result<()> {
+    group_goes(false)
+}
+
+#[test]
+fn a_group_goes_with_the_unsent_words_of_a_room_that_is_not_open() -> io::Result<()> {
+    group_goes(true)
+}
+
+fn group_goes(closed: bool) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, a, _, zebra, alpine) = setup(root.path())?;
     let chats = h.state().sessions.chats()?;
@@ -379,6 +388,14 @@ fn a_group_with_messages_goes_with_its_open_rooms() -> io::Result<()> {
     let words = egui::Event::Text("not posted yet".into());
     h.input_mut().events.push(words);
     wait(&mut h, |_| kept());
+    if closed {
+        // As after a start of Ruca, if its tab was closed before.
+        let app = h.state_mut();
+        app.bot_list.rooms.clear();
+        app.benches.get_mut(&a).unwrap().list.clear();
+        h.run_steps(3);
+        assert!(h.state().bot_list.rooms.is_empty());
+    }
     h.state_mut()
         .group_action(&ctx, crate::bots::groups::Ask::Delete(team));
     wait(&mut h, |h| {

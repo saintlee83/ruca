@@ -558,15 +558,25 @@ fn a_draft_that_moves_is_kept_in_the_new_place_before_the_old_one_lets_go() -> i
     window.sync(&Context::default(), root.path(), &mut true);
     let (chat, account) = (Some(Uuid::new_v4()), Some("work"));
     let mut slot = slot_with(&window, root.path(), chat).0;
-    slot.keep("words", &[], String::new);
+    // Two of these do not find room beside each other.
+    let picture = Piece {
+        id: Uuid::new_v4(),
+        about: "{}".into(),
+        bytes: Some(vec![0xff; 700_000].into()),
+    };
+    let pieces = [picture];
+    slot.keep("words", &pieces, String::new);
     slot.attach(window.host(None), root.path(), chat, account);
-    assert!(!slot.kept("words", &[]), "not before it is written there");
+    assert!(
+        !slot.kept("words", &pieces),
+        "not before it is written there"
+    );
     // Ruca could end here.
     assert_eq!(slot_with(&window, root.path(), chat).1, "words");
-    assert!(slot.take("words", &[]).is_none());
-    slot.keep("words", &[], String::new);
+    assert!(slot.take("words", &pieces).is_none());
+    slot.keep("words", &pieces, String::new);
     assert!(window.host(None).unwrap().client.flush(LONG));
-    assert!(slot.kept("words", &[]));
+    assert!(slot.kept("words", &pieces));
     assert_eq!(slot_with(&window, root.path(), chat).1, "");
     Ok(())
 }

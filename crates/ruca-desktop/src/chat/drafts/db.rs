@@ -281,6 +281,18 @@ impl Database {
         expected: Option<&str>,
         draft: Option<&Draft>,
     ) -> Result<Saved> {
+        self.change_from(key, expected, draft, &[])
+    }
+
+    /// The same for words that were kept in other places until now, each with its version. What is
+    /// attached comes along, so that it needs no room for a second copy.
+    pub fn change_from(
+        &mut self,
+        key: Key,
+        expected: Option<&str>,
+        draft: Option<&Draft>,
+        places: &[(Key, Option<String>)],
+    ) -> Result<Saved> {
         if draft.is_some_and(|draft| draft.text.len() > MAX_BYTES) {
             return Err(Error::Unavailable);
         }
@@ -300,6 +312,19 @@ impl Database {
             .optional()?;
         if there.is_some() && there.as_deref() != expected {
             return Err(Error::Changed);
+        }
+        for (from, version) in places {
+            let from = from.0.as_slice();
+            let own =
+                "SELECT count(*) FROM drafts WHERE scope=? AND version=? AND body IS NOT NULL";
+            if tx.query_row(own, params![from, version], |r| r.get::<_, i64>(0))? == 0 {
+                continue;
+            }
+            if draft.is_some() {
+                let along = "UPDATE OR IGNORE attached SET scope=? WHERE scope=?";
+                tx.execute(along, [scope, from])?;
+            }
+            tx.execute("DELETE FROM drafts WHERE scope=?", [from])?;
         }
         let Some(draft) = draft else {
             tx.execute("DELETE FROM drafts WHERE scope=?", [scope])?;

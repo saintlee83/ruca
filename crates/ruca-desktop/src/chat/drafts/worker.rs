@@ -48,13 +48,15 @@ struct Binding {
 struct Pending {
     binding: Arc<Binding>,
     draft: Option<Draft>,
+    /// Where these words were kept until now. They go from there as they are written here.
+    from: Vec<Arc<Binding>>,
     asked: u64,
     due: Instant,
 }
 
 enum Message {
     Load(Arc<Binding>),
-    Write(Arc<Binding>, Option<Draft>, u64),
+    Write(Pending),
     Forget(Key),
     Finish { erase: bool },
     Flush(Sender<()>),
@@ -191,6 +193,11 @@ impl Record {
     }
 
     pub fn write(&self, draft: Option<Draft>) {
+        self.write_from(draft, vec![]);
+    }
+
+    /// The same for words that were kept in other places until now.
+    pub fn write_from(&self, draft: Option<Draft>, from: Vec<Self>) {
         if self.client.status.stopped.load(Ordering::Acquire) {
             return;
         }
@@ -199,8 +206,14 @@ impl Record {
             head.asked += 1;
             head.asked
         };
-        let write = Message::Write(self.binding.clone(), draft, asked);
-        if self.client.tx.send(write).is_err() {
+        let write = Pending {
+            binding: self.binding.clone(),
+            draft,
+            from: from.into_iter().map(|record| record.binding).collect(),
+            asked,
+            due: Instant::now() + QUIET,
+        };
+        if self.client.tx.send(Message::Write(write)).is_err() {
             self.client.status.failed.store(true, Ordering::Release);
         }
     }
@@ -369,6 +382,10 @@ impl Writer {
 
     fn load(&mut self, binding: Arc<Binding>) {
         self.flush(binding.key);
+        for pending in self.pending.values_mut() {
+            // Words that could not leave this place yet are shown here again.
+            pending.from.retain(|from| from.key != binding.key);
+        }
         match self.read(binding.key) {
             Ok(snapshot) => {
                 let mut head = binding.head.lock().unwrap();
@@ -394,14 +411,17 @@ impl Writer {
         let Pending {
             binding,
             draft,
+            from,
             asked,
             ..
         } = pending;
         let key = binding.key;
-        let version = binding.head.lock().unwrap().version.clone();
+        let version = |binding: &Binding| binding.head.lock().unwrap().version.clone();
+        let (expected, places) = (version(&binding), from.iter());
+        let places: Vec<_> = places.map(|from| (from.key, version(from))).collect();
         let saved = self
             .db()
-            .and_then(|db| db.change(key, version.as_deref(), draft.as_ref()));
+            .and_then(|db| db.change_from(key, expected.as_deref(), draft.as_ref(), &places));
         match saved {
             Ok(saved) => {
                 let mut head = binding.head.lock().unwrap();
@@ -415,7 +435,9 @@ impl Writer {
                 head.done = asked;
                 drop(head);
                 self.status.failed.store(false, Ordering::Release);
-                self.tell(&binding);
+                for binding in from.iter().chain([&binding]) {
+                    self.tell(binding);
+                }
                 if self.renewed.elapsed() > RENEW {
                     self.renew();
                 }
@@ -427,6 +449,7 @@ impl Writer {
                     let again = Pending {
                         binding,
                         draft,
+                        from,
                         asked,
                         due,
                     };
@@ -482,28 +505,34 @@ impl Writer {
         }
     }
 
-    fn change(&mut self, binding: Arc<Binding>, draft: Option<Draft>, asked: u64) {
-        let key = binding.key;
+    fn change(&mut self, mut change: Pending) {
+        let key = change.binding.key;
         if self
             .pending
             .get(&key)
-            .is_some_and(|p| !Arc::ptr_eq(&p.binding, &binding))
+            .is_some_and(|p| !Arc::ptr_eq(&p.binding, &change.binding))
         {
             self.flush(key);
         }
-        if draft.is_none() {
+        if let Some(before) = self.pending.remove(&key)
+            && Arc::ptr_eq(&before.binding, &change.binding)
+        {
+            // It could not be written yet, so its words are still there.
+            change.from.extend(before.from);
+        }
+        for from in &change.from {
+            // What was typed there last is part of what is written now.
+            let same = |p: &Pending| Arc::ptr_eq(&p.binding, from);
+            if self.pending.get(&from.key).is_some_and(same) {
+                self.pending.remove(&from.key);
+            }
+        }
+        let now = change.draft.is_none() || !change.from.is_empty();
+        if change.draft.is_none() {
             // Not before the same words are kept elsewhere, if they moved.
-            self.pending.remove(&key);
             self.due(true);
         }
-        let now = draft.is_none();
-        let pending = Pending {
-            binding,
-            draft,
-            asked,
-            due: Instant::now() + QUIET,
-        };
-        self.pending.insert(key, pending);
+        self.pending.insert(key, change);
         if now {
             self.flush(key);
         }
@@ -528,7 +557,7 @@ impl Writer {
             };
             match message {
                 Message::Load(binding) => self.load(binding),
-                Message::Write(binding, draft, asked) => self.change(binding, draft, asked),
+                Message::Write(change) => self.change(change),
                 Message::Forget(key) => {
                     self.pending.remove(&key);
                     if let Err(err) = self.db().and_then(|db| db.forget(key)) {
