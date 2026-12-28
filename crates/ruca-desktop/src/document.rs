@@ -122,6 +122,8 @@ pub struct Document {
     pub(crate) kept: Option<Arc<kept::Kept>>,
     /// Its editor was not shown yet, and Undo there leads to what is on disk.
     pub(crate) undoes_to_disk: bool,
+    /// Its edits were given up, and nobody has looked since whether its file is another one.
+    pub(crate) given_up: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -278,6 +280,7 @@ impl Document {
             id: kept::id(),
             kept: None,
             undoes_to_disk: false,
+            given_up: false,
         })
     }
 
@@ -301,6 +304,7 @@ impl Document {
         if found.as_ref().is_err_and(crate::reach::cut_off) {
             return;
         }
+        let given_up = std::mem::take(&mut self.given_up);
         let same = found
             .as_ref()
             .is_ok_and(|fresh| self.read_only == fresh.read_only && self.same_disk(fresh));
@@ -317,6 +321,9 @@ impl Document {
                     // Another file with the same text, whose stamp others know it by.
                     std::mem::swap(&mut fresh.text, &mut self.text);
                     std::mem::swap(&mut fresh.saved, &mut self.saved);
+                } else {
+                    // Undo would bring what was given up over the newer text, without a question.
+                    fresh.undoes_to_disk = given_up;
                 }
                 *self = fresh;
             }

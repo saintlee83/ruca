@@ -33,7 +33,6 @@ mod window {
     use ruca_sessions::chat::Provider;
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
         path::Path,
         time::{Duration, Instant},
     };
@@ -55,7 +54,7 @@ mod window {
                  cat '{dir}/answer' || {{ echo 'usage limit reached' >&2; exit 1; }}\n"
             ),
         )?;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&script)?;
         let mut h = window(root)?;
         let app = h.state_mut();
         // A narrow strip would scroll the tab out of a click's reach.

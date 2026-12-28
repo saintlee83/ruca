@@ -13,7 +13,7 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
-use eframe::egui::{self, Key, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eframe::egui::{self, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -153,7 +153,13 @@ pub(super) fn show(
                 if heading(&ui, rect, &field.name, sorted.map(|(_, down)| *down)) {
                     turned = Some(field.key());
                 }
-                if let Some(width) = edge(&ui, rect, &field.name) {
+                if let Some(width) = controls::column_edge(
+                    &ui,
+                    rect,
+                    EDGE,
+                    &format!("Resize column {}", field.name),
+                    WIDTHS,
+                ) {
                     let width = width.clamp(*WIDTHS.start(), *WIDTHS.end());
                     let key = field.key().to_owned();
                     columns.widths.insert(key, width.round() as u16);
@@ -265,32 +271,6 @@ fn heading(ui: &Ui, rect: Rect, name: &str, sorted: Option<bool>) -> bool {
         icons::paint(ui.painter(), glyph, icon, ink);
     }
     button.on_hover_text(name).clicked()
-}
-
-/// The right edge of a header, which the pointer and the arrow keys move. Returns the width
-/// that is asked for.
-fn edge(ui: &Ui, rect: Rect, name: &str) -> Option<f32> {
-    let line = pos2(rect.right(), rect.center().y);
-    let gutter = Rect::from_center_size(line, vec2(EDGE * 2.0, rect.height()));
-    let handle = ui
-        .interact(gutter, ui.id().with("edge"), Sense::drag())
-        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
-    controls::gutter_handle(ui, &handle, gutter, false);
-    let label = format!("Resize column {name}");
-    let keys = [Key::ArrowLeft, Key::ArrowRight];
-    let width = rect.width();
-    let typed = controls::resize_key(ui.ctx(), &handle, &label, keys, width, [8.0, 40.0], WIDTHS);
-    if typed.is_some() || !handle.dragged_by(egui::PointerButton::Primary) {
-        return typed;
-    }
-    let pointer = handle.interact_pointer_pos()?.x;
-    // The edge keeps its distance to the pointer.
-    let grip = handle.id.with("grip");
-    if handle.drag_started() {
-        ui.data_mut(|d| d.insert_temp(grip, rect.right() - pointer));
-    }
-    let grip = ui.data(|d| d.get_temp::<f32>(grip)).unwrap_or_default();
-    Some(pointer + grip - rect.left())
 }
 
 /// Orca's Configure columns. Returns whether a column was shown or hidden.

@@ -2,6 +2,7 @@
 mod ci;
 mod formats;
 pub(crate) use formats::bounded_yaml;
+pub use formats::jsonc;
 #[cfg(test)]
 mod tests;
 mod tools;

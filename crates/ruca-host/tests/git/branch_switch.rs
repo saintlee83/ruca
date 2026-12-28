@@ -156,10 +156,9 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
         fs::remove_file(admin.join("MERGE_HEAD"))?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let hook = root.join(".git/hooks/post-checkout");
             fs::write(&hook, "#!/bin/sh\nprintf unexpected > ran-switch-hook\n")?;
-            fs::set_permissions(hook, fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(hook)?;
         }
         let ans = invoke(&link, &wt, "feature").await?;
         assert_eq!(

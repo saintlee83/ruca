@@ -102,7 +102,7 @@ if test -f wait-for-stop; then exec /bin/sleep 30; fi
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"done"}\n'
 "#,
     )?;
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&agent)?;
     Ok(worker)
 }
 

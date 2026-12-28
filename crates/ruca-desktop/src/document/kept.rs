@@ -135,6 +135,7 @@ impl Document {
                 id: id(),
                 kept: None,
                 undoes_to_disk: false,
+                given_up: false,
             },
         };
         doc.text = kept.text.clone();

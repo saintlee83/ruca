@@ -103,3 +103,86 @@ fn nothing_is_shown_out_of_order_while_comments_are_missing() {
     ui.run_steps(2);
     assert!(ui.query_by_label("@ada reopened this").is_none());
 }
+
+/// Sixty comments, of which only those near the view are laid out while nothing else needs them.
+fn long() -> Conversation {
+    let written = |id: u64| {
+        let at = format!("2026-01-01T08:{:02}:00Z", id - 1);
+        json!({"id":id,"body":format!("Text {id}"),"user":{"login":"bob"},"created_at":at})
+    };
+    Conversation {
+        comments: page((1..=60).map(written).collect()),
+        reviews: page(vec![]),
+        threads: page(vec![]),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_screen_reader_gets_every_comment_of_a_long_conversation() {
+    let mut ui = window(false);
+    *ui.state_mut() = long();
+    ui.run_steps(4);
+    for id in 1..=60 {
+        ui.get_by_label(&format!("Text {id}"));
+    }
+}
+
+#[test]
+fn the_tab_key_goes_through_the_comments_out_of_sight_and_back() {
+    let ctx = egui::Context::default();
+    crate::configure_style(&ctx);
+    let path = Path::new("missing-checkout");
+    let mut talk = long();
+    let mut laid_out = 0;
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut layer = None;
+        let _ = ctx.run(input, |ctx| {
+            crate::focus::begin(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                layer = Some(ui.layer_id());
+                talk.show(ui, path, &header(), None);
+            });
+            laid_out = ctx.viewport(|v| v.this_pass.widgets.get_layer(layer.unwrap()).count());
+            crate::focus::finish(ctx, false);
+        });
+        (ctx.memory(|m| m.focused()), laid_out)
+    };
+    let mut press = |modifiers| {
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let all = frame(vec![tab]).1;
+        // The keyboard has to stay there once the key is up, and nobody needs the others then.
+        let (focus, some) = (0..4).map(|_| frame(vec![])).last().unwrap();
+        assert!(some < all / 2, "{some} of {all}");
+        focus
+    };
+    press(egui::Modifiers::NONE);
+    let mut way = vec![];
+    loop {
+        let focus = press(egui::Modifiers::NONE).expect("the keyboard stays with a control");
+        if way.contains(&focus) || way.len() > 400 {
+            break;
+        }
+        way.push(focus);
+    }
+    // Each comment has a menu.
+    assert!((60..400).contains(&way.len()), "{}", way.len());
+    let back = |way: &[egui::Id], id| way.iter().position(|w| *w == id).unwrap();
+    for _ in 0..30 {
+        press(egui::Modifiers::NONE);
+    }
+    let from = press(egui::Modifiers::SHIFT).unwrap();
+    let to = press(egui::Modifiers::SHIFT).unwrap();
+    assert_eq!(back(&way, to) + 1, back(&way, from));
+}
