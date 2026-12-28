@@ -1,6 +1,6 @@
 //! The tabs of one workspace, in strip order.
 
-use crate::split::{Ratio, Split};
+use crate::split::{Goal, Move, Ratio, Split};
 use crate::terminal::Terminal;
 use ruca_sessions::Uuid;
 use std::collections::{HashMap, HashSet};
@@ -1163,14 +1163,36 @@ impl Tabs {
         }
     }
 
-    /// Puts a pane at this side of another one of its tab.
-    pub fn move_pane(&mut self, index: usize, pane: Uuid, to: Uuid, side: (bool, bool)) {
+    /// Does what a pane's menu asks for: the pane keeps the keyboard.
+    pub fn move_by_menu(&mut self, index: usize, pane: Uuid, to: Move) {
+        match to {
+            Move::To(goal, side) => self.move_pane(index, pane, goal, side),
+            Move::Out => {
+                let second = self.in_group(index);
+                let strip = self.group_indices(second);
+                let own = strip.iter().position(|i| *i == index);
+                self.detach_pane(index, pane, second, own.map_or(strip.len(), |own| own + 1));
+            }
+        }
+        for split in self.terminals_mut() {
+            if let Some(moved) = split.leaves_mut().into_iter().find(|t| t.id() == pane) {
+                moved.grab_focus();
+            }
+        }
+    }
+
+    /// Puts a pane at this side of another one of its tab, or of all the others.
+    pub fn move_pane(&mut self, index: usize, pane: Uuid, to: Goal, side: (bool, bool)) {
         let Some(tab @ Tab::Terminal(_)) = self.list.get_mut(index) else {
             return;
         };
         let old = tab.key();
         if let Tab::Terminal(split) = std::mem::replace(tab, Tab::NewSession) {
-            *tab = Tab::Terminal(split.place(&|t| t.id() == pane, &|t| t.id() == to, side));
+            let moved = |t: &Terminal| t.id() == pane;
+            *tab = Tab::Terminal(match to {
+                Goal::Pane(to) => split.place(&moved, &|t| t.id() == to, side),
+                Goal::Rest => split.at_edge(&moved, side),
+            });
         }
         let new = tab.key();
         self.remap_key(&old, &new);

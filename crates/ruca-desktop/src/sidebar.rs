@@ -32,6 +32,7 @@ pub(crate) mod marks;
 mod missing;
 mod naming_mark;
 pub(crate) mod project_badges;
+mod project_steps;
 mod recent_tabs;
 pub(crate) mod saves;
 pub(crate) mod sleeping;
@@ -827,6 +828,11 @@ enum ProjectAction {
     Hide,
     Remove,
     Group(GroupChange),
+    /// Past this other project, which is above it or below it.
+    Step {
+        over: PathBuf,
+        up: bool,
+    },
 }
 
 /// Orca's project menu, in its order: settings, hide, the group, where it lives, remove.
@@ -834,6 +840,7 @@ fn project_menu(
     ui: &mut Ui,
     project: &Project,
     groups: &[ruca_workspace::groups::Group],
+    beside: Option<[Option<PathBuf>; 2]>,
 ) -> Option<ProjectAction> {
     let mut chosen = None;
     if ui.button("Project Settings").clicked() {
@@ -846,6 +853,9 @@ fn project_menu(
         chosen = Some(ProjectAction::Hide);
     }
     ui.separator();
+    if let Some(beside) = beside {
+        chosen = project_steps::items(ui, beside).or(chosen);
+    }
     if let Some(change) = group_items(ui, project, groups) {
         chosen = Some(ProjectAction::Group(change));
     }
@@ -2683,7 +2693,9 @@ impl Desktop {
         let (mut request_prompt, mut new_subgroup, mut refresh) = (None, None, false);
         let mut delete_group = None;
         let parents = card_drop::parents(&self.metadata);
-        for section in self.card_sections(rows, &excluded) {
+        let sections = self.card_sections(rows, &excluded);
+        let drawn = project_steps::drawn(&sections);
+        for section in sections {
             let (lane, mut cards) = match section {
                 Section::Group(group) => {
                     let group = &self.groups[group];
@@ -2887,7 +2899,8 @@ impl Desktop {
                     toggle = Some(project.path.clone());
                 }
                 let mut items = |ui: &mut Ui| {
-                    if let Some(action) = project_menu(ui, project, &self.groups) {
+                    let beside = self.projects_beside(&drawn, index);
+                    if let Some(action) = project_menu(ui, project, &self.groups, beside) {
                         project_action = Some((project.clone(), action));
                         ui.close();
                     }
@@ -3672,6 +3685,11 @@ impl Desktop {
                     .hidden_projects
                     .push(project.path.to_string_lossy().into_owned()),
                 ProjectAction::Group(change) => group_change = Some(change),
+                ProjectAction::Step { over, up } => {
+                    if let Err(e) = self.step_project(&project.path, &over, up) {
+                        self.error = Some(e.to_string());
+                    }
+                }
             }
         }
         match request {

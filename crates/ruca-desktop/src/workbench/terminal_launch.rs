@@ -502,6 +502,7 @@ pub(super) mod tests {
     mod close_focus;
     mod divider_state;
     mod explorer_shell;
+    mod move_pane;
     mod pane_details;
     mod preview;
     mod shortcut_notices;
