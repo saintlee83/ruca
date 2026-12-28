@@ -67,9 +67,51 @@ pub(crate) fn wait<S>(h: &mut Harness<'_, S>, label: &str) {
     h.run_steps(2);
 }
 
+/// Waits until no frame asks for another one at once.
+#[track_caller]
+pub(crate) fn rests<S>(h: &mut Harness<'_, S>) {
+    let until = Instant::now() + Duration::from_secs(60);
+    let at_once = Duration::from_millis(200);
+    while h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay < at_once {
+        assert!(Instant::now() < until, "{:?}", h.ctx.repaint_causes());
+        h.run_steps(1);
+    }
+}
+
+/// A window with the review of the repository in front.
+pub(crate) fn window(root: &Path, repo: &Path) -> Harness<'static, Desktop> {
+    let store = Store::new(root.join("state"));
+    store.add(repo).unwrap();
+    let mut app = Desktop::new(store).unwrap();
+    (app.sidebar_open, app.right_sidebar_open) = (false, false);
+    app.settings.autosave = false;
+    let tabs = crate::tabs::Tabs::new(vec![Tab::Chat, Tab::Conflicts], 1);
+    app.benches.insert(repo.to_owned(), tabs);
+    let h = Harness::builder()
+        .with_size(egui::vec2(1100., 800.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    h
+}
+
+/// The text of a file as it is edited in the window.
+pub(crate) fn text<'a>(h: &'a Harness<'_, Desktop>, file: &str) -> &'a str {
+    let documents = &h.state().explorer.as_ref().unwrap().documents;
+    let doc = documents.iter().find(|doc| doc.path == Path::new(file));
+    &doc.unwrap_or_else(|| panic!("{file} is not open")).text
+}
+
+/// The conflicts of a file that can be settled.
+fn found(shown: &Shown) -> Vec<Region> {
+    let text = shown.text.as_ref().unwrap();
+    let found = shown.rule.as_ref().and_then(|rule| rule.find(text));
+    found.unwrap_or_default()
+}
+
 pub(super) struct Page {
     pub review: ConflictReview,
     store: Store,
+    explorer: Explorer,
     /// Raised for a change in the worktree.
     pub state: u64,
     asked: Vec<Ask>,
@@ -81,13 +123,14 @@ pub(super) fn page(root: &Path, repo: &Path) -> Harness<'static, Page> {
         .build_state(
             |ctx, page: &mut Page| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let ask = page.review.show(ui, &page.store, page.state);
+                    let ask = (page.review).show(ui, &page.store, &mut page.explorer, page.state);
                     page.asked.extend(ask);
                 });
             },
             Page {
                 review: ConflictReview::open(repo),
                 store: Store::new(root.join("state")),
+                explorer: Explorer::open(repo).unwrap(),
                 state: 0,
                 asked: vec![],
             },
@@ -99,18 +142,50 @@ pub(super) fn page(root: &Path, repo: &Path) -> Harness<'static, Page> {
 const MARKERS: &[u8] = b"<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b\n";
 
 #[test]
+fn refresh_goes_on_in_another_row_where_the_bar_is_narrow() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"12", Some(b"text\n"))]);
+    let mut h = page(root.path(), &repo);
+    wait(&mut h, "Keep deleted");
+    let bar = |h: &Harness<'_, Page>| {
+        let count = h.get_by_label("1 unresolved conflicts").rect();
+        let taken = h.get_by_label_contains("Snapshot captured").rect();
+        (count, taken, h.get_by_label("Refresh").rect())
+    };
+    let whole = bar(&h).2.size();
+    for wide in (240..=830).step_by(10) {
+        h.set_size(egui::vec2(wide as f32, 420.));
+        h.run_steps(5);
+        let (count, taken, refresh) = bar(&h);
+        assert!(
+            h.ctx.screen_rect().contains_rect(refresh),
+            "{wide}: {refresh:?}"
+        );
+        assert_eq!(refresh.size(), whole, "{wide}");
+        for text in [count, taken] {
+            // A text that goes on in the next row reaches over the whole width.
+            let beside = text.intersect(refresh);
+            assert!(
+                beside.width() < 1. || beside.height() < 1. || text.bottom() - text.top() > 40.,
+                "{wide}: {text:?} and {refresh:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn what_git_says_is_shown_and_what_was_listed_stays() {
     let root = tempfile::tempdir().unwrap();
-    let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+    let repo = repository(root.path(), &[("file", b"12", Some(b"text\n"))]);
     let mut h = page(root.path(), &repo);
-    wait(&mut h, "Accept Current");
+    wait(&mut h, "Keep deleted");
     let index = fs::read(repo.join(".git/index")).unwrap();
     fs::write(repo.join(".git/index"), "not an index").unwrap();
     h.state_mut().state += 1;
     wait(&mut h, "Could not read the conflicts");
     h.get_by_label_contains("index file");
     h.get_by_label("1 unresolved conflicts");
-    h.get_by_label("file  ·  Both modified");
+    h.get_by_label("file  ·  Deleted by the incoming side");
     // Nothing is known of a worktree that was never read.
     let mut fresh = page(root.path(), &repo);
     wait(&mut fresh, "Could not read the conflicts");
@@ -118,17 +193,17 @@ fn what_git_says_is_shown_and_what_was_listed_stays() {
         assert!(h.query_by_label("All conflicts resolved").is_none());
     }
     // An act fails with the reason too, and the next look can go well again.
-    h.get_by_label("Accept Current").click();
+    h.get_by_label("Keep deleted").click();
     h.run_steps(2);
     // An act that still ran would go well once the index is back.
     while h.state().review.acting {
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(1);
     }
-    assert_eq!(fs::read(repo.join("file")).unwrap(), MARKERS);
+    assert_eq!(fs::read(repo.join("file")).unwrap(), b"text\n");
     fs::write(repo.join(".git/index"), index).unwrap();
     fresh.get_by_label("Refresh").click();
-    wait(&mut fresh, "Accept Current");
+    wait(&mut fresh, "Keep deleted");
     assert!(fresh.query_by_label_contains("Could not read").is_none());
 }
 
@@ -136,15 +211,16 @@ fn what_git_says_is_shown_and_what_was_listed_stays() {
 fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
     let root = tempfile::tempdir().unwrap();
     let files: &[File<'_>] = &[
-        ("one", b"123", Some(MARKERS)),
-        ("two", b"123", Some(MARKERS)),
+        ("one", b"12", Some(b"one\n")),
+        ("two", b"12", Some(b"two\n")),
     ];
     let repo = repository(root.path(), files);
     let mut h = page(root.path(), &repo);
-    wait(&mut h, "Accept Current");
+    wait(&mut h, "Keep deleted");
     let empty = || Look {
         now: BTreeMap::new(),
         shown: None,
+        document: None,
     };
     // A look that ends after a newer one began says nothing any more.
     let (late, held) = std::sync::mpsc::channel::<()>();
@@ -153,10 +229,11 @@ fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
         let _ = held.recv();
         Ok((None, Ok(empty())))
     }));
-    h.get_by_label("two  ·  Both modified").click();
+    h.get_by_label("two  ·  Deleted by the incoming side")
+        .click();
     h.run_steps(2);
     drop(late);
-    wait(&mut h, "Accept Current");
+    wait(&mut h, "Keep deleted");
     h.get_by_label("2 unresolved conflicts");
     // While an act runs, neither a press nor a refresh takes its place.
     let (end, held) = std::sync::mpsc::channel::<()>();
@@ -167,13 +244,12 @@ fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
         Ok((Some(Err(io::Error::other("the first act"))), Ok(empty())))
     }));
     h.run_steps(2);
-    h.get_by_label("Accept Current").click();
+    h.get_by_label("Keep deleted").click();
     h.get_by_label("Refresh").click();
     h.run_steps(3);
     let store = Store::new(root.path().join("state"));
-    let act = Act::Resolve(Resolution::MarkResolved);
-    h.state_mut().review.act(&ctx, &store, act);
-    assert_eq!(fs::read(repo.join("two")).unwrap(), MARKERS);
+    (h.state_mut().review).act(&ctx, &store, Resolution::KeepDeletion);
+    assert_eq!(fs::read(repo.join("two")).unwrap(), b"two\n");
     drop(end);
     wait(&mut h, "the first act");
     // What changed meanwhile was read after it.
@@ -248,13 +324,13 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
     let now = unmerged(&repo).unwrap();
     assert_eq!(now.len(), files.len());
     for (path, _, _, choices, hint) in cases {
-        let shown = Shown::read(&repo, path, now.get(path)).unwrap();
+        let shown = Shown::read(&repo, path, now.get(path)).unwrap().0;
         let offered: Vec<_> = shown.choices().map(|(label, _)| label).collect();
         assert_eq!(offered, choices, "{path}");
         assert!(shown.hint().starts_with(hint), "{path}: {}", shown.hint());
     }
-    let read = |path: &str| Shown::read(&repo, path, now.get(path)).unwrap();
-    assert_eq!(read(spaced).text.unwrap().1.len(), 1);
+    let read = |path: &str| Shown::read(&repo, path, now.get(path)).unwrap().0;
+    assert_eq!(found(&read(spaced)).len(), 1);
     assert!(read("latin").marked);
     assert!(read("gone").text.unwrap_err().contains("git rm"));
     // Each choice does what it says.
@@ -262,7 +338,7 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
     for path in ["deleted-by-them", "both-deleted", "binary"] {
         let shown = read(path);
         let (_, last) = shown.choices().last().unwrap();
-        Act::Resolve(last).run(&store, &repo, &shown).unwrap();
+        run(&store, &repo, &shown, last).unwrap();
     }
     let left = unmerged(&repo).unwrap();
     assert_eq!(left.len(), files.len() - 3);
@@ -289,22 +365,20 @@ fn a_submodule_in_conflict_says_how_it_is_settled() {
 #[test]
 fn a_file_that_changed_since_it_was_shown_is_left_alone() {
     let root = tempfile::tempdir().unwrap();
-    let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+    let repo = repository(root.path(), &[("file", b"12", Some(b"text\n"))]);
     let store = Store::new(root.path().join("state"));
-    let shown = Shown::read(&repo, "file", unmerged(&repo).unwrap().get("file")).unwrap();
-    let region = shown.text.as_ref().unwrap().1[0].clone();
-    let edited = [MARKERS, b"more\n"].concat();
-    fs::write(repo.join("file"), &edited).unwrap();
-    let act = Act::Settle(region.clone(), Take::Current);
-    let refused = act.run(&store, &repo, &shown).unwrap_err().to_string();
+    let shown = Shown::read(&repo, "file", unmerged(&repo).unwrap().get("file"));
+    let shown = shown.unwrap().0;
+    let settle = || run(&store, &repo, &shown, Resolution::KeepDeletion);
+    fs::write(repo.join("file"), "text\nmore\n").unwrap();
+    let refused = settle().unwrap_err().to_string();
     assert!(refused.contains("Nothing was done"), "{refused}");
-    assert_eq!(fs::read(repo.join("file")).unwrap(), edited);
+    assert_eq!(fs::read(repo.join("file")).unwrap(), b"text\nmore\n");
     // Neither is one whose merge ended meanwhile, however its text looks.
-    fs::write(repo.join("file"), MARKERS).unwrap();
+    fs::write(repo.join("file"), "text\n").unwrap();
     git(&repo, &["read-tree", "--empty"], "");
-    let act = Act::Settle(region, Take::Current);
-    assert!(act.run(&store, &repo, &shown).is_err());
-    assert_eq!(fs::read(repo.join("file")).unwrap(), MARKERS);
+    assert!(settle().is_err());
+    assert_eq!(fs::read(repo.join("file")).unwrap(), b"text\n");
 }
 
 #[test]
@@ -366,6 +440,13 @@ fn a_long_list_of_files_scrolls() {
     assert!(place(&h).bottom() < 420.);
 }
 
+pub(super) fn settled(text: &str, region: &Region, take: Take) -> String {
+    let (place, kept) = settle(text, region, take);
+    let mut text = text.to_owned();
+    text.replace_range(place, &kept);
+    text
+}
+
 #[test]
 fn a_conflict_is_read_and_settled_with_either_side_or_both() {
     let text = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feature\nz\n";
@@ -374,18 +455,24 @@ fn a_conflict_is_read_and_settled_with_either_side_or_both() {
         found,
         [Region {
             start: 1,
+            base: None,
+            middle: 3,
             end: 5,
-            current: "mine\n".into(),
-            incoming: "theirs\n".into(),
             names: ["HEAD".into(), "feature".into()],
         }]
     );
-    assert_eq!(settle(text, &found[0], Take::Current), "a\nmine\nz\n");
-    assert_eq!(settle(text, &found[0], Take::Incoming), "a\ntheirs\nz\n");
-    assert_eq!(settle(text, &found[0], Take::Both), "a\nmine\ntheirs\nz\n");
+    assert_eq!(settled(text, &found[0], Take::Current), "a\nmine\nz\n");
+    assert_eq!(settled(text, &found[0], Take::Incoming), "a\ntheirs\nz\n");
+    assert_eq!(settled(text, &found[0], Take::Both), "a\nmine\ntheirs\nz\n");
     // A diff3 base is left out of both sides.
-    let base = "<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> x\n";
-    assert_eq!(split(base, WIDTH).found[0].current, "mine\n");
+    let base = "<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> x";
+    let region = &split(base, WIDTH).found[0];
+    assert_eq!(region.base, Some(2));
+    assert_eq!(settled(base, region, Take::Both), "mine\ntheirs\n");
+    // An empty side leaves nothing.
+    let none = "a\n<<<<<<< x\n=======\ntheirs\n>>>>>>> y\nz";
+    let region = &split(none, WIDTH).found[0];
+    assert_eq!(settled(none, region, Take::Current), "a\nz");
 }
 
 #[test]
@@ -408,16 +495,15 @@ fn in_a_rebase_your_own_commit_has_the_name_of_your_branch() {
     let mut rebase = Command::new("git");
     rebase.current_dir(&repo).args(["rebase", "main", "topic"]);
     assert!(!rebase.output().unwrap().status.success());
-    let mut h = page(root.path(), &repo);
+    let mut h = window(root.path(), &repo);
     // Git calls these HEAD, which is not what was checked out, and the commit.
     wait(&mut h, "Accept Current: main");
     h.get_by_label("Current: main");
     h.get_by_label("Incoming: topic");
     h.get_by_label_contains("Incoming is topic, your commit that is moved:");
     h.get_by_label("Accept Incoming: topic").click();
-    wait(&mut h, "Mark resolved");
-    let kept = fs::read_to_string(repo.join("file")).unwrap();
-    assert_eq!(kept, "my work\n");
+    wait(&mut h, "Save and mark as resolved");
+    assert_eq!(text(&h, "file"), "my work\n");
 }
 
 /// Gives a conflicted file other sides than [`repository`] does.
@@ -431,9 +517,10 @@ fn set_sides(repo: &Path, path: &str, sides: &[(u8, &str)]) {
 }
 
 fn look(repo: &Path, path: &str) -> (usize, Vec<&'static str>) {
-    let shown = Shown::read(repo, path, unmerged(repo).unwrap().get(path)).unwrap();
+    let shown = Shown::read(repo, path, unmerged(repo).unwrap().get(path));
+    let shown = shown.unwrap().0;
     let offered = shown.choices().map(|(label, _)| label).collect();
-    (shown.text.unwrap().1.len(), offered)
+    (found(&shown).len(), offered)
 }
 
 #[test]
@@ -458,7 +545,7 @@ fn a_file_that_can_be_split_in_two_ways_is_left_to_an_editor() {
     }
     // The editor still finds the place.
     assert_eq!(split(headings, WIDTH).found.len(), 1);
-    let mut h = page(root.path(), &repo);
+    let mut h = window(root.path(), &repo);
     wait(&mut h, "cannot be sure where");
     h.get_by_label("Open file");
     for label in ["Accept Current", "Accept Both", "Mark resolved"] {
@@ -489,16 +576,16 @@ fn markers_have_the_width_the_project_gives_them() {
     assert!(
         Shown::read(&repo, "latin", latin.get("latin"))
             .unwrap()
+            .0
             .marked
     );
     // The example is text of the file, and stays without being in the way.
-    let store = Store::new(root.path().join("state"));
-    let shown = Shown::read(&repo, "wide", unmerged(&repo).unwrap().get("wide")).unwrap();
-    let region = shown.text.as_ref().unwrap().1[0].clone();
-    let act = Act::Settle(region, Take::Both);
-    act.run(&store, &repo, &shown).unwrap();
-    let settled = fs::read_to_string(repo.join("wide")).unwrap();
-    assert_eq!(settled, format!("{example}mine\ntheirs\n"));
+    let shown = Shown::read(&repo, "wide", unmerged(&repo).unwrap().get("wide"));
+    let shown = shown.unwrap().0;
+    let done = settled(&wide, &found(&shown)[0], Take::Both);
+    assert_eq!(done, format!("{example}mine\ntheirs\n"));
+    assert_eq!(shown.rule.unwrap().find(&done), Some(vec![]));
+    fs::write(repo.join("wide"), done).unwrap();
     assert_eq!(look(&repo, "wide"), (0, vec!["Mark resolved"]));
     // A size that came with the merge is not the one Git wrote its markers in.
     set_sides(&repo, "wide", &sides.map(|(side, _)| (side, "a side\n")));
@@ -510,10 +597,11 @@ fn bytes_that_are_not_shown_are_not_deleted_once_they_changed() {
     let root = tempfile::tempdir().unwrap();
     let repo = repository(root.path(), &[("picture", b"12", Some(b"\0old\xff"))]);
     let store = Store::new(root.path().join("state"));
-    let shown = Shown::read(&repo, "picture", unmerged(&repo).unwrap().get("picture")).unwrap();
+    let shown = Shown::read(&repo, "picture", unmerged(&repo).unwrap().get("picture"));
+    let shown = shown.unwrap().0;
     fs::write(repo.join("picture"), b"\0newer\xff").unwrap();
-    let act = Act::Resolve(Resolution::KeepDeletion);
-    let refused = act.run(&store, &repo, &shown).unwrap_err().to_string();
+    let refused = run(&store, &repo, &shown, Resolution::KeepDeletion);
+    let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("Nothing was done"), "{refused}");
     assert_eq!(fs::read(repo.join("picture")).unwrap(), b"\0newer\xff");
 }
@@ -523,18 +611,25 @@ fn the_keyboard_stays_on_a_button_through_a_press() {
     let root = tempfile::tempdir().unwrap();
     let twice = [MARKERS, MARKERS].concat();
     let repo = repository(root.path(), &[("file", b"123", Some(&twice))]);
-    let mut h = page(root.path(), &repo);
+    let mut h = window(root.path(), &repo);
     wait(&mut h, "Conflict 2 of 2");
     h.get_all_by_label("Accept Current").next().unwrap().focus();
     h.run_steps(2);
     let focused = h.ctx.memory(|m| m.focused());
     assert!(focused.is_some());
-    for left in ["Conflict 1 of 1", "Mark resolved"] {
+    for left in ["Conflict 1 of 1", "Save and mark as resolved"] {
         assert_eq!(h.ctx.memory(|m| m.focused()), focused);
         h.key_press(egui::Key::Enter);
         wait(&mut h, left);
     }
-    assert_eq!(fs::read(repo.join("file")).unwrap(), b"mine\nmine\n");
+    assert_eq!(text(&h, "file"), "mine\nmine\n");
+    // Nor has the text to be clicked for the keys that take it back.
+    for left in ["Conflict 1 of 1", "Conflict 2 of 2"] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        wait(&mut h, left);
+    }
+    assert_eq!(text(&h, "file").as_bytes(), twice);
+    assert_eq!(fs::read(repo.join("file")).unwrap(), twice);
 }
 
 /// A window with a review whose act takes a while, and then writes the file.
@@ -576,4 +671,124 @@ fn opening_the_conflicts_again_keeps_what_is_being_settled() -> io::Result<()> {
     app.open_conflicts(&workspace);
     assert!(app.conflict_reviews.is_empty());
     Ok(())
+}
+
+#[test]
+fn a_tab_that_has_not_opened_its_file_yet_and_the_review_have_one_text() {
+    // The first time no other file could be opened, and the second time the tab could not open
+    // this one, because it was away.
+    for away in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+        let mut explorer = Explorer::open(&repo).unwrap();
+        let file = Path::new("file");
+        if away {
+            fs::remove_file(repo.join(file)).unwrap();
+        }
+        explorer.expect(file.into());
+        if !away {
+            for other in 1..crate::explorer::MAX_DOCUMENTS {
+                explorer.expect(format!("other-{other}").into());
+            }
+            assert!(explorer.full());
+        } else {
+            explorer.open_expected(file);
+            assert!(explorer.why_not_open(file).is_some());
+            fs::write(repo.join(file), MARKERS).unwrap();
+        }
+        let look = Look::take(&repo, None).unwrap();
+        let mut review = ConflictReview::open(&repo);
+        review.shown = look.shown;
+        review.take_in(&mut explorer, look.document);
+        assert_eq!(review.file.as_deref(), Some(file));
+        // The tab comes into view.
+        assert!(!explorer.expects(file));
+        explorer.open_expected(file);
+        let open: Vec<_> = explorer.documents.iter().map(|doc| &doc.path).collect();
+        assert_eq!(open, [file], "away: {away}");
+    }
+}
+
+/// Puts another text into the first file that is open, as an edit does.
+fn write(h: &mut Harness<'_, Desktop>, text: &str) {
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents[0].text = text.into();
+    h.run_steps(4);
+}
+
+#[test]
+fn a_line_that_is_left_from_between_the_sides_is_no_end_of_a_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    for left in ["=======", "||||||| base"] {
+        write(&mut h, &format!("mine\n{left}\ntheirs\n"));
+        h.get_by_label_contains("cannot be sure where");
+        for label in ["No conflict markers are left", "Save and mark as resolved"] {
+            assert!(
+                h.query_by_label_contains(label).is_none(),
+                "{left}: {label}"
+            );
+        }
+        write(&mut h, "mine\ntheirs\n");
+        h.get_by_label("Save and mark as resolved");
+    }
+    // A heading of a side is one of the file's own lines, and only as often as the side has it.
+    let title = "Welcome\n=======\n";
+    set_sides(&repo, "file", &[(b'2', title), (b'3', "theirs\n")]);
+    write(&mut h, title);
+    h.state_mut().review.invalidate();
+    wait(&mut h, "Save and mark as resolved");
+    write(&mut h, &title.repeat(2));
+    h.get_by_label_contains("cannot be sure where");
+}
+
+#[test]
+fn nothing_is_said_of_conflicts_in_a_file_that_cannot_be_read_any_more() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"123", Some(MARKERS))]);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    let edited = format!("{}more\n", String::from_utf8_lossy(MARKERS));
+    write(&mut h, &edited);
+    fs::write(repo.join("file"), b"\0\xff").unwrap();
+    h.state_mut().review.invalidate();
+    wait(
+        &mut h,
+        "This file changed on disk while you have unsaved edits",
+    );
+    for label in ["No conflict markers are left", "Save and mark as resolved"] {
+        assert!(h.query_by_label_contains(label).is_none(), "{label}");
+    }
+    assert_eq!(text(&h, "file"), edited);
+}
+
+#[test]
+fn the_conflicts_of_another_merge_begin_at_its_first_file() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("one", b"123", Some(MARKERS))]);
+    let mut h = window(root.path(), &repo);
+    wait(&mut h, "Conflict 1 of 1");
+    h.get_by_label("Accept Current").click();
+    wait(&mut h, "Save and mark as resolved");
+    h.get_by_label("Save and mark as resolved").click();
+    wait(&mut h, "All conflicts resolved");
+    fs::write(repo.join("two"), MARKERS).unwrap();
+    let sides = [b'1', b'2', b'3'].map(|side| (side, "a side\n"));
+    set_sides(&repo, "two", &sides);
+    let selected = |h: &Harness<'_, Desktop>| h.state().conflict_reviews[&repo].selected.clone();
+    h.state_mut().open_conflicts(&repo);
+    wait(&mut h, "Conflict 1 of 1");
+    assert_eq!(selected(&h).as_deref(), Some("two"));
+    assert!(h.query_by_label("one  ·  Both modified").is_none());
+    // With edits the page stays.
+    fs::write(repo.join("a third"), MARKERS).unwrap();
+    set_sides(&repo, "a third", &sides);
+    h.get_by_label("Accept Incoming").click();
+    wait(&mut h, "Save and mark as resolved");
+    h.state_mut().open_conflicts(&repo);
+    wait(&mut h, "a third  ·  Both modified");
+    assert_eq!(selected(&h).as_deref(), Some("two"));
+    assert_eq!(text(&h, "two"), "theirs\n");
 }

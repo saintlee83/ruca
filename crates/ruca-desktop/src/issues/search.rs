@@ -148,13 +148,31 @@ impl Search {
     /// Return true only when explicitly submitting a query or choosing a filter. `paths` are the
     /// checkouts whose `remote` is searched.
     pub fn field(&mut self, ui: &mut Ui, paths: &[&Path], remote: Remote, enabled: bool) -> bool {
-        let pr = self.applied.kind() == Kind::PullRequest;
-        let hint = if pr {
-            "Search GitHub PRs"
-        } else {
-            "Search GitHub issues"
+        let hint = match self.applied.kind() {
+            Kind::PullRequest => "Search GitHub PRs",
+            Kind::Issue => "Search GitHub issues",
         };
-        let width = (ui.available_width() - 166.0).clamp(50.0, 340.0);
+        // The field's margins, Search, Filters and the Refresh that follows them.
+        let gap = ui.spacing().item_spacing.x;
+        let rest = 8.0 + controls::button_width(ui, "Filters") + 3.0 * gap + 2.0 * 24.0;
+        controls::row_for(ui, 140.0 + rest);
+        ui.push_id(("issue-search", remote), |ui| {
+            self.controls(ui, paths, remote, enabled, hint, rest)
+        })
+        .inner
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        paths: &[&Path],
+        remote: Remote,
+        enabled: bool,
+        hint: &str,
+        rest: f32,
+    ) -> bool {
+        let pr = self.applied.kind() == Kind::PullRequest;
+        let width = (ui.available_width() - rest).clamp(50.0, 340.0);
         let search = ui
             .add(
                 egui::TextEdit::singleline(&mut self.draft)

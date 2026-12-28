@@ -79,7 +79,7 @@ impl Explorer {
     }
 
     /// Whether it was expected.
-    pub(super) fn expect_no_more(&mut self, gone: impl Fn(&Path) -> bool) -> bool {
+    pub(crate) fn expect_no_more(&mut self, gone: impl Fn(&Path) -> bool) -> bool {
         let before = self.expected.files.len();
         self.expected.files.retain(|file| !gone(&file.path));
         before != self.expected.files.len()

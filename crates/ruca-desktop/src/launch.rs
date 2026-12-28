@@ -178,6 +178,7 @@ impl Desktop {
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 controls::dialog_width(ui, 460.0);
+                controls::dialog_page(ui, launch.chosen);
                 let ink = ui.visuals().widgets.inactive.fg_stroke.color;
                 // What stands above the part that scrolls in a low window.
                 let mut above = 0.0;
@@ -347,19 +348,20 @@ impl Desktop {
                     return;
                 }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if provider.is_some() {
                         let surfaces = [(false, "Open as terminal"), (true, "Open as chat")];
                         if let Some(chat) = controls::segmented(ui, launch.chat, &surfaces) {
                             launch.chat = chat;
                         }
                     }
+                    let label = if launch.chat {
+                        "Launch chat"
+                    } else {
+                        "Launch terminal"
+                    };
+                    controls::row_for(ui, controls::button_width(ui, label));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if launch.chat {
-                            "Launch chat"
-                        } else {
-                            "Launch terminal"
-                        };
                         if controls::primary_button(ui, !launch.stale_checkout, label).clicked() {
                             go = Some(Go::Agent(id));
                         }

@@ -652,6 +652,9 @@ mod tests {
             let p = Palette::resolve(dark, None);
             let ratio = contrast(p.divider(p.worktree_sidebar_accent), p.worktree_sidebar);
             assert!(ratio >= 3.0, "selected card, dark {dark}: {ratio:.2}");
+            // `controls::marked_edge`, whose fill the light theme hardly shows.
+            let ratio = contrast(p.ring, p.popover);
+            assert!(ratio >= 3.0, "marked row, dark {dark}: {ratio:.2}");
         }
     }
 

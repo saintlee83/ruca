@@ -87,6 +87,7 @@ impl Picker {
         self.frame = frame;
         let owns = ui.memory(|m| m.has_focus(field) || m.focused().is_none());
         let composing = ime_navigation(ui, &mut self.composing, owns);
+        let before = (self.inside, self.marked);
         let enter = !composing && self.keys(ui);
         // Taken here, it closes nothing that is under the picker.
         let close = !composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -132,7 +133,8 @@ impl Picker {
         let mut picked = None;
         self.grid.clear();
         ui.set_max_width(270.0);
-        ui.horizontal_wrapped(|ui| {
+        let moved = before != (self.inside, self.marked) || search.changed();
+        let shown = |ui: &mut Ui| {
             for (at, emoji) in found.into_iter().enumerate() {
                 let marked = marks && at == self.marked;
                 let behind = ui.painter().add(Shape::Noop);
@@ -147,6 +149,10 @@ impl Picker {
                 if marked {
                     let mark = Shape::rect_filled(pick.rect.expand(2.), 4, accent);
                     ui.painter().set(behind, mark);
+                    super::marked_edge(ui, pick.rect.expand(2.));
+                    if moved {
+                        pick.scroll_to_me(None);
+                    }
                 }
                 pick.widget_info(|| {
                     WidgetInfo::selected(WidgetType::Button, true, marked, emoji.name())
@@ -156,7 +162,9 @@ impl Picker {
                     picked = Some(emoji.as_str());
                 }
             }
-        });
+        };
+        // Under the search.
+        super::menu_entries(ui, 80.0, |ui| ui.horizontal_wrapped(shown));
         picked
     }
 }

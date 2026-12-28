@@ -330,6 +330,13 @@ impl Links {
         self.action(row, url, button.clicked())
     }
 
+    /// Goes on in the next row of a bar where its button and `icons` do not fit in this one.
+    pub(crate) fn row_for(&self, ui: &mut Ui, url: Option<&str>, icons: usize) {
+        let label = format!("{} workspace", self.label(url));
+        let icons = icons as f32 * (24.0 + ui.spacing().item_spacing.x);
+        controls::row_for(ui, controls::button_width(ui, &label) + icons);
+    }
+
     pub(crate) fn button(&mut self, ui: &mut Ui, url: Option<&str>, enabled: bool) -> bool {
         let button =
             controls::primary_button(ui, enabled, &format!("{} workspace", self.label(url)));

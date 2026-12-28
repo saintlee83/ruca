@@ -175,6 +175,9 @@ fn list(ui: &mut Ui, rows: &[&super::Family], draft: &mut Draft) -> Option<usize
             let family = rows[at];
             let marked = draft.marked == Some(at);
             let (rect, row) = controls::row(ui, ROW, marked, true, fill, &words(family));
+            if marked {
+                controls::marked_edge(ui, rect);
+            }
             let from = rect.left_center() + vec2(8., 0.);
             let most = rect.width() - 16.;
             let used = controls::text(ui, from, most, &family.name, theme::sans(13.), p.foreground);

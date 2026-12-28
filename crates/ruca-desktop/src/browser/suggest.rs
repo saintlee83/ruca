@@ -539,6 +539,7 @@ impl Suggest {
             });
             if here == Some(at) {
                 ui.painter().rect_filled(rect, 6, p.accent);
+                controls::marked_edge(ui, rect);
                 if moved {
                     hit.scroll_to_me(None);
                 }

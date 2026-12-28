@@ -49,6 +49,8 @@ mod lucide;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 mod markdown;
+#[cfg(test)]
+mod narrow_tests;
 use ruca_workspace::file_metadata;
 mod motion;
 mod navigation;
@@ -4077,6 +4079,8 @@ impl Desktop {
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
+        let front = ctx.memory(|m| m.top_modal_layer());
+        let quiet = quiet || front.is_some_and(|front| front.id == "unsaved-changes".into());
         toast::show(ctx, &mut self.error, quiet);
         chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
@@ -7580,11 +7584,14 @@ mod tests {
             .or_default()
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
+        let before = std::fs::read(repo.join("file"))?;
         harness.get_by_label("Accept Incoming: feature").click();
-        conflicts::tests::wait(&mut harness, "Mark resolved");
-        assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
-        harness.get_by_label("Mark resolved").click();
+        conflicts::tests::wait(&mut harness, "Save and mark as resolved");
+        // Nothing is written before that.
+        assert_eq!(std::fs::read(repo.join("file"))?, before);
+        harness.get_by_label("Save and mark as resolved").click();
         conflicts::tests::wait(&mut harness, "All conflicts resolved");
+        assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
         assert_eq!(git(&repo, &["diff", "--name-only", "--diff-filter=U"])?, "");
         Ok(())
     }
