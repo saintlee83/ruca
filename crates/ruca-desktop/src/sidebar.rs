@@ -440,7 +440,13 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         ui.close();
     }
     ui.separator();
-    for (name, tool) in editors() {
+    // As long as the menu is open its rows stay, or a click that began on one could end on another.
+    let (pass, kept) = (ui.ctx().cumulative_pass_nr(), ui.id().with("editors"));
+    let shown = ui.data(|d| d.get_temp::<(u64, Editors)>(kept));
+    let shown = shown.filter(|(last, _)| pass <= last + 1);
+    let shown = shown.map_or_else(editors, |(_, shown)| shown);
+    ui.data_mut(|d| d.insert_temp(kept, (pass, shown.clone())));
+    for (name, tool) in shown {
         if apps.hidden.iter().any(|h| h == name) {
             continue;
         }
@@ -499,7 +505,7 @@ pub(crate) struct Listing {
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
-    failed: Option<String>,
+    pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
 }
 
@@ -3603,6 +3609,7 @@ impl Desktop {
                 let project = &self.projects[index];
                 self.sidebar_extras(ui, p, fill, project, &mut archive_change);
                 self.missing_rows(ui, p, fill, project, &mut forget);
+                self.unasked_pulls(ui, project);
             }
         }
         if self.settings.view.group != Group::Project
@@ -3615,6 +3622,7 @@ impl Desktop {
             for project in &self.projects {
                 if !excluded.iter().any(|path| Path::new(path) == project.path) {
                     self.missing_rows(ui, p, fill, project, &mut forget);
+                    self.unasked_pulls(ui, project);
                     // Its workspaces can be missing here, and no header says why.
                     let text = format!("The disk of {} does not answer", project.name);
                     if self.readings.silent(&project.path).is_some()

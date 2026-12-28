@@ -333,8 +333,8 @@ fn notes_wait_in_the_chat_s_composer_with_as_many_pictures_as_it_takes() -> io::
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
     click(&mut h, "Annotate, grab or draw");
-    for text in ["One", "Two", "Three", "Four", "Five"] {
-        note(&mut h, &tx, &path, id, text);
+    for n in 1..=11 {
+        note(&mut h, &tx, &path, id, &format!("Note {n}"));
     }
     saved(&mut h, &path, id);
     // A terminal that is gone gets nothing, and the notes stay unsent.
@@ -349,10 +349,12 @@ fn notes_wait_in_the_chat_s_composer_with_as_many_pictures_as_it_takes() -> io::
     assert!(matches!(h.state().front_tab(), Some(Tab::Chat)));
     let chat = &h.state().chat_panes[&path];
     let text = chat.composer();
-    assert!(text.contains("4. button \"Four\""), "{text}");
-    assert!(text.contains("Picture: attached image 4\n   Comment: Four"));
-    assert!(text.contains("5. button \"Five\"\n   Selector: main > button\n   Comment: Five"));
-    assert_eq!(chat.pictures_held(), (4, 4));
+    assert!(text.contains("10. button \"Note 10\""), "{text}");
+    assert!(text.contains("Picture: attached image 10\n   Comment: Note 10"));
+    assert!(
+        text.contains("11. button \"Note 11\"\n   Selector: main > button\n   Comment: Note 11")
+    );
+    assert_eq!(chat.pictures_held(), (10, 10));
     // Nothing was sent: no conversation exists.
     assert!(!chat.submitting() && chat.conversation().is_none());
 

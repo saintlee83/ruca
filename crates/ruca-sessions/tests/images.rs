@@ -77,14 +77,14 @@ fn older_chat_schema_accepts_images_and_invalid_selections_never_create_a_turn()
         (chat, vec![tampered], "integrity check"),
         (
             chat,
-            (0..5).map(|_| Uuid::new_v4()).collect(),
-            "four different image attachments",
+            (0..11).map(|_| Uuid::new_v4()).collect(),
+            "10 different image attachments",
         ),
         (chat, vec![fake], "Choose a PNG or JPEG"),
         (
             chat,
             vec![selected, selected],
-            "four different image attachments",
+            "10 different image attachments",
         ),
     ] {
         let error = chats
@@ -367,7 +367,10 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
                 "provider copy survived completion: {path:?}"
             );
         }
-        let turn: Value = serde_json::from_str(&send("again", &[&second], true)).unwrap();
+        // As many as a message takes.
+        let more: Vec<_> = (1..10).map(|_| upload("misnamed.file")).collect();
+        let ten: Vec<_> = [&second].into_iter().chain(&more).map(|id| &**id).collect();
+        let turn: Value = serde_json::from_str(&send("again", &ten, true)).unwrap();
         assert_eq!(turn["state"], "completed");
         let record: Value = serde_json::from_str(
             fs::read_to_string(&records)
@@ -379,7 +382,9 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
         .unwrap();
         assert_eq!(record["resumed"], true);
         assert_eq!(turn["answer"], "fixture reply");
-        assert_eq!(record["sha"], json!([digest(&jpeg)]));
+        let mut shown = vec![digest(&png); 10];
+        shown[0] = digest(&jpeg);
+        assert_eq!(record["sha"], json!(shown));
         // A queue entry keeps its selected order across an edit and
         // a process restart. Only the current revision may be admitted.
         let queued: Value = serde_json::from_str(&call(

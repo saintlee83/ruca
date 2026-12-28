@@ -1,7 +1,7 @@
 //! The message box of a chat with what is attached to it: handed to its draft, and taken back.
 
 use super::{Back, Piece, blank};
-use crate::chat::{Chat, Uuid, documents::Destination, egui};
+use crate::chat::{Chat, Uuid, choice::Choice, documents::Destination, egui};
 use egui::{Event, Id, Key, Ui, text::CCursor};
 use ruca_sessions::chat::mentions;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ pub(in crate::chat) enum About {
     Stored { chat: Uuid, id: Uuid, name: String },
     /// The bot that a new chat is for, whose ID is that of the piece.
     Bot,
+    /// How a new chat is set up otherwise. The ID of the piece is nil.
+    Choice(Choice),
 }
 
 impl About {
@@ -74,16 +76,18 @@ pub(in crate::chat) fn still(ui: &Ui) -> bool {
 
 impl Chat {
     /// What is attached to the unsent message of `chat`, which is the one shown if it is `here`.
-    fn pieces(&self, chat: Option<Uuid>, here: bool) -> Vec<Piece> {
+    pub(in crate::chat) fn pieces(&self, chat: Option<Uuid>, here: bool) -> Vec<Piece> {
         let mut pieces = self.pictures.pieces(chat, here);
         pieces.extend(self.documents.pieces(chat, here));
-        if let Some(bot) = self.bot.filter(|_| chat.is_none()) {
+        if chat.is_none() {
             let text = match here {
                 true => &self.prompt,
                 false => self.drafts.get(&None).map_or("", |(text, _)| text),
             };
-            if !blank(text, &pieces) {
-                pieces.push(About::Bot.piece(bot, None));
+            if !blank(text, &pieces) || self.setup.stands_alone() && self.pending.is_none() {
+                pieces.extend(self.bot.map(|bot| About::Bot.piece(bot, None)));
+                let choice = self.choice_of_new_chat(here);
+                pieces.push(About::Choice(choice).piece(Uuid::nil(), None));
             }
         }
         pieces
@@ -99,6 +103,10 @@ impl Chat {
     pub(in crate::chat) fn keep_draft(&mut self, chat: Option<Uuid>) {
         if self.on_its_way(chat) {
             return;
+        }
+        if chat.is_none() {
+            let attached = !self.pictures.is_empty() || !self.documents.is_empty();
+            (self.setup).goes_with(attached || !self.prompt.trim().is_empty());
         }
         let pieces = self.pieces(chat, true);
         let named = || mentions::notes(&self.mentions.named(chat, &self.prompt));
@@ -137,6 +145,8 @@ impl Chat {
             above,
             first,
         } = back;
+        // A file was chosen for the agent that was shown then.
+        let ours = above && (self.setup.picked || !self.documents.is_empty());
         let typed = std::mem::take(&mut self.prompt);
         let beside = if above { typed.as_str() } else { "" };
         let text = self.mentions.restore(self.current, beside, &text);
@@ -146,13 +156,8 @@ impl Chat {
         }
         self.pictures.restore(ui.ctx(), &pieces, above);
         self.documents.restore(to.workspace.cwd, &pieces, above);
-        let bot = (pieces.iter()).find(|piece| matches!(piece.read(), Some(About::Bot)));
-        if let Some(bot) = bot.filter(|_| self.bot.is_none() && !above) {
-            // Written for this bot, it must not go to the agent a new chat starts with.
-            self.bot = Some(bot.id);
-            self.model = None;
-            self.reasoning = Default::default();
-            self.documents.moves_to(to.id.with(bot.id));
+        if self.current.is_none() {
+            self.set_up_again(ui.ctx(), to, &pieces, ours);
         }
         let pieces = self.pieces(self.current, true);
         self.recovery.holds(&self.prompt, &pieces, above);
@@ -184,7 +189,9 @@ impl Chat {
 
     /// Nobody wrote the `prompt` that this chat started with: it is kept once it is changed.
     pub(crate) fn generated(&mut self, prompt: &str) {
-        self.recovery.starts(prompt);
+        if !prompt.is_empty() {
+            self.recovery.starts(prompt);
+        }
     }
 
     /// Whether something was written or attached here that would be gone if Ruca ended now.

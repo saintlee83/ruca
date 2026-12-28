@@ -1,6 +1,6 @@
 //! What the dialog to add a project has to know of a folder, looked up beside the window's thread:
 //! a folder that is typed or picked can be on a disk that does not answer.
-use super::is_repository;
+use super::asks_about;
 use crate::{AddStep, Desktop, Form, job::Job, reach::glance};
 use eframe::egui;
 use std::{
@@ -30,7 +30,7 @@ impl Desktop {
         let at = folder.clone();
         self.folder_look = Some(FolderLook {
             typed: path.clone(),
-            job: Job::on(ctx, &folder, move || Ok(!is_repository(&at) && at.is_dir())),
+            job: Job::on(ctx, &folder, move || Ok(asks_about(&at) && at.is_dir())),
             folder,
         });
         self.looked_at(glance())

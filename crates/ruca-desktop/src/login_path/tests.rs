@@ -108,13 +108,26 @@ fn a_formatter_is_run_by_the_program_that_only_the_login_shell_finds() -> io::Re
     let config = Formatter::selected(&pretty, vec![], vec!["*.txt".into()])?;
     let workspace = alone.root.join("project");
     shell_env::read(|| {});
-    let run = std::thread::spawn(move || {
-        crate::format::format(&config, &workspace, Path::new("a.txt"), "hello\n")
-    });
+    let run = || {
+        let (config, workspace) = (config.clone(), workspace.clone());
+        std::thread::spawn(move || {
+            crate::format::format(&config, &workspace, Path::new("a.txt"), "hello\n")
+        })
+    };
+    let first = run();
     std::thread::sleep(Duration::from_millis(500));
-    assert!(!run.is_finished(), "it waits for the login shell");
+    assert!(!first.is_finished(), "it waits for the login shell");
     alone.open_gate()?;
-    assert_eq!(run.join().unwrap()?.as_deref(), Some("HELLO\n"));
+    assert_eq!(first.join().unwrap()?.as_deref(), Some("HELLO\n"));
+    // One that is replaced while it waits is not run.
+    fs::remove_file(alone.root.join("gate"))?;
+    shell_env::read(|| {});
+    let second = run();
+    std::thread::sleep(Duration::from_millis(500));
+    alone.program("pretty", "#!/bin/sh\ncat\n")?;
+    alone.open_gate()?;
+    let why = second.join().unwrap().unwrap_err().to_string();
+    assert!(why.contains("not the program that was chosen"), "{why}");
     alone.nothing_planted_ran();
     Ok(())
 }

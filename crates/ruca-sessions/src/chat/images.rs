@@ -97,8 +97,12 @@ pub(super) fn shown(db: &Connection, chat: Uuid, files: &[Attached]) -> io::Resu
 }
 
 pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<()> {
-    if ids.len() > 4 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-        return Err(invalid("Choose up to four different image attachments"));
+    if ids.len() > attachments::MAX_IMAGES || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+    {
+        return Err(invalid(&format!(
+            "Choose up to {} different image attachments",
+            attachments::MAX_IMAGES
+        )));
     }
     let mut remaining = IMAGE_BYTES;
     for &id in ids {

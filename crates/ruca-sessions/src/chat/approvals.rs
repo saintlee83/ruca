@@ -126,7 +126,7 @@ impl Chats {
                 "SELECT EXISTS(
                 SELECT 1 FROM turns WHERE chat=?1 AND session=?2 AND state=?3
                   AND number=(SELECT max(number) FROM turns WHERE chat=?1)
-                  AND json_array_length(image_ids) BETWEEN 1 AND 4)
+                  AND json_array_length(image_ids) BETWEEN 1 AND ?4)
              AND NOT EXISTS(
                 SELECT 1 FROM bot_work WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_threads WHERE chat=?1
@@ -134,7 +134,12 @@ impl Chats {
                 UNION ALL SELECT 1 FROM run_workers WHERE chat=?1
                 UNION ALL SELECT 1 FROM scheduled_work WHERE chat=?1
                 UNION ALL SELECT 1 FROM chat_provider_accounts WHERE chat=?1)",
-                params![chat.to_string(), sid.to_string(), state],
+                params![
+                    chat.to_string(),
+                    sid.to_string(),
+                    state,
+                    super::attachments::MAX_IMAGES as i64
+                ],
                 |r| r.get(0),
             )
             .map_err(db_err)?;

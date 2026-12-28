@@ -30,6 +30,7 @@ pub(super) fn read(
     if token.is_none() || branches.is_empty() && linked.is_empty() {
         return Ok(found);
     }
+    found.unasked = branches.len().saturating_sub(MOST);
     let split = |repo: &str| {
         let (owner, name) = repo.split_once('/')?;
         Some((owner.to_owned(), name.to_owned()))

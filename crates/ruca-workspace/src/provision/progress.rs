@@ -1,8 +1,13 @@
 //! How far Git says it is. And a clone that says so, and why it failed without the login in its
 //! address.
-use super::watch;
+use super::{uninterrupted, watch};
 use crate::git;
-use std::{ffi::OsStr, io, path::Path, sync::atomic::AtomicBool};
+use std::{
+    ffi::OsStr,
+    io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 /// How far a clone or a checkout is, as Git counts it: each phase from the start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +36,8 @@ pub(super) fn clone(
     progress: &mut dyn FnMut(CloneProgress),
 ) -> io::Result<()> {
     let mut shown = None;
+    let _ = git::await_shell(|| stop.load(Ordering::Relaxed));
+    uninterrupted(stop)?;
     let mut git = git::git(parent);
     git::lend_what_the_shell_says(&mut git, parent);
     let output = watch(

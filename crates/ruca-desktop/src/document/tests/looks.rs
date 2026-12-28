@@ -146,3 +146,20 @@ fn a_file_written_to_while_it_was_read_is_read_again() -> io::Result<()> {
     assert_eq!(docs[0].text, "half and the rest");
     Ok(())
 }
+
+#[test]
+fn a_read_that_macos_refuses_does_not_tell_that_the_file_changed() -> io::Result<()> {
+    use crate::refused_folder::{explain, stand_in};
+    let (tmp, root) = folder()?;
+    fs::write(tmp.path().join("file"), "text")?;
+    let mut doc = Document::open(&root, "file".into())?;
+    doc.text = "typed".into();
+    stand_in::refuse(tmp.path());
+    let refused = explain(tmp.path(), io::Error::other("no"));
+    doc.take_in(Some(Err(refused)));
+    assert!(!doc.stale && *doc.text == *"typed");
+    // As the system says it itself. Elsewhere the number means something else.
+    doc.take_in(Some(Err(io::Error::from_raw_os_error(1))));
+    assert_eq!(doc.stale, !cfg!(target_os = "macos"));
+    Ok(())
+}

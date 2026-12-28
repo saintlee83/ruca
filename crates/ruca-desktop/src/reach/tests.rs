@@ -38,6 +38,11 @@ impl Away {
         {
             pipe.write_all(&self.was)?;
         }
+        // One of several that wait can sleep on when a pipe closes at once: seen on macOS.
+        let until = Instant::now() + Duration::from_secs(60);
+        while open.open(&pipe).is_ok() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         fs::remove_file(pipe)
     }
 }

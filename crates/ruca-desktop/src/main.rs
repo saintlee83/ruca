@@ -70,6 +70,7 @@ mod pulls;
 mod rail;
 mod reach;
 mod recipes;
+mod refused_folder;
 mod regions;
 mod remote;
 mod review;
@@ -1249,8 +1250,8 @@ struct Desktop {
     /// macOS's caffeinate while it holds system sleep off, and whether the screen's too.
     awake: Option<(std::process::Child, bool)>,
     /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
-    tools_run: Option<[bool; 2]>,
-    trying_tools: Option<job::Job<[bool; 2]>>,
+    tools_run: Option<[Option<workbench::tools::Trouble>; 2]>,
+    trying_tools: Option<job::Job<[Option<workbench::tools::Trouble>; 2]>>,
     git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
@@ -1753,7 +1754,7 @@ impl Desktop {
         match known.map_or_else(|| self.store.partition_workspaces(project), Ok) {
             Ok(rows) => (self.workspaces, self.archived) = rows,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(refused_folder::explain(&project.path, e).to_string());
                 return;
             }
         }
@@ -1833,6 +1834,7 @@ impl Desktop {
                 Some(explorer)
             }
             Err(e) => {
+                let e = refused_folder::explain(&path, e);
                 self.error = Some(format!("{} — {e}", path.display()));
                 None
             }
@@ -2561,7 +2563,9 @@ impl Desktop {
         self.installed_agents = installed();
         self.agents = offered(&self.installed_agents, &self.agent_preferences);
         let chats = self.chat_panes.values_mut();
-        for chat in chats.chain(self.conversations.values_mut()) {
+        let chats = chats.chain(self.conversations.values_mut());
+        let new = self.benches.values_mut();
+        for chat in chats.chain(new.flat_map(|tabs| tabs.chat_drafts.values_mut())) {
             chat.providers = None;
         }
     }
@@ -3919,6 +3923,7 @@ impl Desktop {
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);
         self.sync_chat_drafts(ctx);
+        self.offer_chat_agents(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
         }
@@ -3950,7 +3955,7 @@ impl Desktop {
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
             sidebar::look_for_editors_again();
-            self.tools_run = None;
+            self.try_tools_again(ctx);
             // Git may have failed for the lack of a helper that it finds now.
             self.read_again(ctx);
         }

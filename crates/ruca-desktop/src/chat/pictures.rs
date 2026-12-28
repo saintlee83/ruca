@@ -25,7 +25,11 @@ use std::{
 use viewer::{Gallery, Origin, Viewer};
 
 pub(super) use data::{BYTES, alone, attach, deliver, prepare, without_notes};
-pub(super) const MAX: usize = 4;
+pub(super) const MAX: usize = attachments::MAX_IMAGES;
+
+pub(super) fn too_many() -> io::Error {
+    io::Error::other(format!("A message can include at most {MAX} images."))
+}
 
 /// A picture from the clipboard as a PNG or JPEG, with a name for it.
 pub(crate) fn pasted_picture(bytes: Vec<u8>) -> io::Result<(String, Vec<u8>)> {
@@ -224,9 +228,7 @@ impl Pictures {
     ) -> io::Result<()> {
         for path in paths {
             if self.draft.len() >= MAX {
-                return Err(io::Error::other(
-                    "A message can include at most four images.",
-                ));
+                return Err(too_many());
             }
             let draw = ctx.clone();
             let job = Job::start(ctx, move || {

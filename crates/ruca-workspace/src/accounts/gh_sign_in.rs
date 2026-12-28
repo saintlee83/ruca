@@ -39,7 +39,7 @@ pub(crate) fn await_shell() {
 }
 
 /// A variable of this process, else the login shell's: an app started from the Dock has few.
-pub(super) fn variable(name: &str) -> Option<OsString> {
+pub(crate) fn variable(name: &str) -> Option<OsString> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .or_else(|| shell(name))

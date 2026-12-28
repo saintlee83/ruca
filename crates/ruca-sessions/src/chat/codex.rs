@@ -47,7 +47,7 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub(super) fn validate(&self, provider: Provider) -> io::Result<()> {
+    pub fn validate(&self, provider: Provider) -> io::Result<()> {
         let model = self.model.as_deref();
         if let Some(effort) = self.effort.as_deref() {
             let (known, why) = match provider {
