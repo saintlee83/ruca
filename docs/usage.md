@@ -1024,7 +1024,9 @@ Ruca moves less if the system asks for that: with **Reduce motion** in the acces
 
 ### Agent history and handoff
 
-Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. Search uses titles when indexing is off. Enable message indexing to sort matches by relevance or newest activity. Use **Show more sessions** or **Load more matches** for the next 25 results.
+Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. **Search sessions** finds sessions by their titles. Choose **Enable** below the field, or **Search inside Ruca's chats** in Settings, to search what was said in Ruca's chats and imported archives too; matches are then sorted by relevance or newest activity, and sessions with a matching title follow. What was said in sessions from outside Ruca is not searched. Use **Show more sessions** or **Load more matches** for the next 25 results.
+
+With **All**, the list shows the newest 2,000 chats, and of the sessions from outside Ruca it reads the newest 2,000 files of each agent. If there are more, a line at the end of the list says so. Type a title to find an older one: Ruca then looks through all chats, and reads the older files once while the list fills up. Of an agent with more than 100,000 files and folders some sessions stay unlisted, and the list says that too.
 
 The list also has the sessions of Claude, Codex, Gemini, Copilot and OpenCode that you started outside Ruca's chats, for example in a terminal. Ruca only reads the agents' own files, and never changes them. Click a session to resume it in a terminal. For one of Claude or Codex, the row menu also has **Resume in New Chat**:
 
@@ -1047,7 +1049,7 @@ If a terminal has the session, a click goes there, in whatever workspace, tab or
 - If an agent of the same kind runs in the folder of the session and Ruca cannot tell which session it has open, a dialog lists those terminals. Go to one of them to look, or choose **Resume Anyway**.
 - Ruca does not know of an agent that runs outside its own terminals, which includes one in `tmux` or on another computer through `ssh`.
 
-In **Search inside sessions**, the up and down arrows go through the rows while you keep typing, and Enter opens the marked one. At first that is the first row.
+In **Search sessions**, the up and down arrows go through the rows while you keep typing, and Enter opens the marked one. At first that is the first row.
 
 **Open Log** in the row menu shows the file the agent keeps the session in, to read and copy from. Of a file larger than 16 MiB it shows the end, and of a packed one the start. Hidden characters are shown as their codes. OpenCode keeps all its sessions in one database, so its rows do not have the command.
 

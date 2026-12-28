@@ -1,5 +1,5 @@
 //! The sessions in OpenCode's own SQLite database, read without writing anything beside it.
-use super::{File, MAX_FILES, home_folder, parse};
+use super::{File, home_folder, parse};
 use ruca_sessions::chat::{
     import::opencode_text,
     opencode_store::{Database, beside},
@@ -115,8 +115,11 @@ fn number(row: &Row, column: usize) -> u64 {
         .unwrap_or_default()
 }
 
-/// Every session ID the database holds, and its newest sessions that OpenCode lists itself.
-pub(super) fn sessions(path: &Path) -> io::Result<(HashSet<String>, Vec<File>)> {
+/// Every session ID the database holds, and its newest sessions that OpenCode lists itself: one
+/// more than the `limit` when there are more.
+pub(super) fn sessions(path: &Path, limit: usize) -> io::Result<(HashSet<String>, Vec<File>)> {
+    // SQLite takes a negative number for no limit.
+    let limit = i64::try_from(limit).map_or(-1, |limit| limit.saturating_add(1));
     let database = Rc::new(Database::open(path)?);
     let read = || -> rusqlite::Result<_> {
         let mut held = HashSet::new();
@@ -159,7 +162,7 @@ pub(super) fn sessions(path: &Path) -> io::Result<(HashSet<String>, Vec<File>)> 
                 "SELECT id, directory, title, {model}, time_created, time_updated,
                     (SELECT count(*) FROM {count} session_id = s.id)
                 FROM {table} s WHERE parent_id IS NULL AND time_archived IS NULL {left}
-                ORDER BY time_updated DESC LIMIT {MAX_FILES}"
+                ORDER BY time_updated DESC LIMIT {limit}"
             ))?;
             let mut rows = list.query([])?;
             while let Some(row) = rows.next()? {

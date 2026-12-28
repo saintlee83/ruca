@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DEBOUNCE: Duration = Duration::from_millis(125);
+pub(super) const DEBOUNCE: Duration = Duration::from_millis(125);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Query {
@@ -87,7 +87,7 @@ impl Query {
                 Some("unavailable") if status["reason"] == "disabled" => {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
-                        "Search inside sessions is off.",
+                        "Search inside Ruca's chats is off.",
                     ));
                 }
                 _ => return Err(io::Error::other("Session search is unavailable.")),

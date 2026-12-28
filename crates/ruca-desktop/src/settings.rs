@@ -209,7 +209,7 @@ impl Pane {
                 crate::status_bar::SCREEN,
                 "Cache timer",
                 "Timer duration",
-                "Search inside sessions",
+                crate::agent_list::INSIDE,
                 "Clear search data",
             ],
             Self::Chat => &[
@@ -1859,7 +1859,7 @@ impl Desktop {
         }
         let (mut on, messages) = self.agent_list.search.unwrap_or((false, 0));
         group(ui, "Session Search", |ui| {
-            if controls::switch_row(ui, &mut on, "Search inside sessions").changed() {
+            if controls::switch_row(ui, &mut on, crate::agent_list::INSIDE).changed() {
                 match self
                     .sessions
                     .chats()
@@ -1870,6 +1870,10 @@ impl Desktop {
                 }
             }
             quiet(ui, &format!("This computer · {messages} msgs indexed"));
+            quiet(
+                ui,
+                "Sessions from outside Ruca, for example from a terminal, are found by their titles only.",
+            );
             controls::rule(ui);
             if ui.button("Clear search data").clicked() {
                 self.clearing_search = true;

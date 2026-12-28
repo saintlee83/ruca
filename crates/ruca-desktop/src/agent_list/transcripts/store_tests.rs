@@ -309,7 +309,7 @@ fn a_database_that_cannot_be_read_costs_only_what_is_new() {
     assert_eq!(cache.scan(&roots, PASS).0.len(), 2);
 
     // Changed under a read that took it for a file at rest.
-    let (_, sessions) = opencode::sessions(&path).unwrap();
+    let (_, sessions) = opencode::sessions(&path, 9).unwrap();
     let listed = sessions[0].stored.as_ref().unwrap();
     assert!(listed.said(false).is_ok());
     let writer = Connection::open(&path).unwrap();
@@ -332,6 +332,28 @@ fn a_database_that_cannot_be_read_costs_only_what_is_new() {
     assert_eq!(titles(&scan(&roots)), ["Packed by Codex"]);
     fs::remove_file(&path).unwrap();
     assert_eq!(titles(&cache.scan(&roots, PASS).0), ["Packed by Codex"]);
+}
+
+#[test]
+fn sessions_of_the_database_beyond_the_limit_are_told_of() {
+    let temp = tempfile::tempdir().unwrap();
+    let (path, writer) = store(temp.path());
+    for (n, title) in ["Oldest", "Older", "New"].iter().enumerate() {
+        session(&writer, &format!("ses_{n}"), title, 2000 + n as i64);
+    }
+    drop(writer);
+    let roots = [("opencode", path)];
+    let mut cache = Cache {
+        limit: 2,
+        ..Default::default()
+    };
+    assert_eq!(titles(&cache.scan(&roots, PASS).0), ["New", "Older"]);
+    assert_eq!(cache.left.older, ["opencode"]);
+    for limit in [3, usize::MAX] {
+        cache.limit = limit;
+        assert_eq!(cache.scan(&roots, PASS).0.len(), 3);
+        assert!(cache.left.older.is_empty());
+    }
 }
 
 fn packed() -> Vec<u8> {

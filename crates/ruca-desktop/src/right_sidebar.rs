@@ -1298,9 +1298,11 @@ impl Desktop {
                 match self.agent_list.search {
                     Some((true, messages)) => {
                         ui.label(
-                            egui::RichText::new(format!("Indexed history · {messages} msgs"))
-                                .size(11.5)
-                                .color(p.muted_foreground),
+                            egui::RichText::new(format!(
+                                "Titles, and inside Ruca's chats · {messages} msgs"
+                            ))
+                            .size(11.5)
+                            .color(p.muted_foreground),
                         );
                     }
                     Some((false, _)) => {
@@ -1333,6 +1335,7 @@ impl Desktop {
         let view = &self.settings.agent_history;
         let indexed =
             self.agent_list.search.is_some_and(|s| s.0) && query.chars().any(char::is_alphanumeric);
+        self.agent_list.look_for(ui.ctx(), &self.sessions, query);
         let results = &mut self.agent_list.results;
         results.update(
             ui.ctx(),
@@ -1348,6 +1351,12 @@ impl Desktop {
                 results.load(ui.ctx(), &self.sessions);
             }
         }
+        if let Some(message) = &self.agent_list.older.error {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+            if ui.small_button("Look for older chats again").clicked() {
+                self.agent_list.older.retry();
+            }
+        }
         if view.empty() {
             self.agent_list.keys.finish(ui.ctx(), vec![]);
             controls::empty_state(ui, "Select an agent in View options.");
@@ -1356,26 +1365,43 @@ impl Desktop {
         // Keep matching titles visible during the indexed lookup and
         // after an empty reply. A hit replaces its title-only fallback.
         let indexed = indexed && !self.agent_list.results.rows.is_empty();
-        // The index holds only the store's sessions. The others follow by their titles.
-        let mut logs = 0;
+        // The index holds what was said in the store's sessions. Those with the words in their title,
+        // and the others, follow.
+        let hits: HashSet<_> = (self.agent_list.results.rows.iter().filter(|_| indexed))
+            .map(|row| row.chat)
+            .collect();
+        // A row an arrow went to stays listed when others come in before it.
+        let chosen = self.agent_list.keys.chosen();
+        let page = |rows: &[&crate::agent_list::Row]| {
+            let at = rows.iter().position(|row| Some(row.chat) == chosen);
+            at.map_or(0, |at| at + 1).max(self.agent_list.shown)
+        };
+        let mut others = 0;
         let rows = if indexed {
             let mut rows = self.agent_list.results.rows.iter().collect::<Vec<_>>();
             let mut titled = self.agent_list.sorted(view, query);
-            titled.retain(|row| row.log.is_some());
-            logs = titled.len();
-            rows.extend(titled.into_iter().take(self.agent_list.shown));
+            titled.retain(|row| !hits.contains(&row.chat));
+            others = titled.len();
+            let page = page(&titled);
+            rows.extend(titled.into_iter().take(page));
             rows
         } else {
             self.agent_list.sorted(view, query)
         };
+        let left_out = self.agent_list.left_out(!query.is_empty());
         if rows.is_empty() {
-            if !self.agent_list.loading() && self.agent_list.results.error.is_none() {
+            let failed =
+                self.agent_list.results.error.is_some() || self.agent_list.older.error.is_some();
+            if !self.agent_list.loading() && !failed {
                 let message = if query.is_empty() && self.agent_list.rows.is_empty() {
                     "No agent sessions in this workspace yet."
                 } else {
                     "No matching sessions to show."
                 };
                 controls::empty_state(ui, message);
+                for line in left_out {
+                    ui.weak(line);
+                }
             }
             self.agent_list.keys.finish(ui.ctx(), vec![]);
             return;
@@ -1394,7 +1420,7 @@ impl Desktop {
         let shown = if indexed {
             total
         } else {
-            self.agent_list.shown.min(total)
+            page(&rows).min(total)
         };
         let sections = if indexed || !query.is_empty() {
             Vec::new()
@@ -1418,7 +1444,7 @@ impl Desktop {
                     .show(ui, |ui| {
                         let mut render = |ui: &mut Ui, row: &crate::agent_list::Row| {
                             let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
-                            let snippet = (indexed && row.log.is_none())
+                            let snippet = (hits.contains(&row.chat))
                                 .then(|| row.preview.first())
                                 .flatten();
                             let height = if snippet.is_some() { 46. } else { 28. };
@@ -1647,7 +1673,8 @@ impl Desktop {
                         }
                         ui.add_space(4.0);
                         if indexed {
-                            if (self.agent_list.results.has_more() || logs > self.agent_list.shown)
+                            if (self.agent_list.results.has_more()
+                                || others > self.agent_list.shown)
                                 && !self.agent_list.results.loading()
                                 && ui.small_button("Load more matches").clicked()
                             {
@@ -1666,6 +1693,12 @@ impl Desktop {
                                 }
                             });
                         }
+                        if !query.is_empty() && self.agent_list.looks_further() {
+                            ui.weak("Looking through older sessions…");
+                        }
+                        for line in left_out {
+                            ui.weak(line);
+                        }
                     });
             });
         if more {
@@ -1675,7 +1708,9 @@ impl Desktop {
             self.agent_list.shown += crate::agent_list::PAGE;
         }
         if let Some(id) = self.agent_list.keys.finish(ui.ctx(), drawn) {
-            let mut rows = (self.agent_list.rows.iter()).chain(&self.agent_list.results.rows);
+            let mut rows = (self.agent_list.rows.iter())
+                .chain(&self.agent_list.older.rows)
+                .chain(&self.agent_list.results.rows);
             if let Some(row) = rows.find(|row| row.chat == id) {
                 let held = marks.of(row).is_some_and(|mark| mark.terminal);
                 asked = Some(SessionAsk::Open(Box::new(row.clone()), held));
