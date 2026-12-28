@@ -120,7 +120,7 @@ pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
             images,
             files,
         } => {
-            let prompt = read_prompt(prompt)? + &chats.stored_file_notes(chat, &files)?;
+            let prompt = chats.with_stored_files(chat, &read_prompt(prompt)?, &files)?;
             json!(chats.queue_add_with_images(chat, prompt, &images)?)
         }
         Action::List { chat } => json!(chats.queue_list(chat)?),
