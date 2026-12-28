@@ -116,6 +116,18 @@ impl Failure {
     pub(super) fn no_branch(&self) -> bool {
         self.reason == Some(Reason::NoBranch)
     }
+
+    /// The repository or its branch is not there, at least not for this user.
+    pub(crate) fn missing(&self) -> bool {
+        use Reason::*;
+        matches!(self.reason, Some(Access | NoRepository | NoBranch))
+    }
+
+    /// The server does not let this user push.
+    pub(crate) fn refused(&self) -> bool {
+        use Reason::*;
+        matches!(self.reason, Some(Access | NoRepository | Refused))
+    }
 }
 
 impl fmt::Display for Failure {

@@ -13,8 +13,9 @@ use super::{
     online::{Heard, Patience},
     repository,
 };
-use crate::{git, invalid};
+use crate::{git, github::pull_fork, invalid};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Seek},
     path::Path,
@@ -38,7 +39,7 @@ pub(crate) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
         .map_err(|_| invalid("Expected UTF-8 Git metadata"))
 }
 
-fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
+pub(crate) fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
     let out = git::git(path).args(["config", "--get", key]).output()?;
     match out.status.code() {
         Some(1) => Ok(None),
@@ -51,7 +52,7 @@ fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
     }
 }
 
-pub(super) fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     name.len() <= 100
         && name.split('/').all(|part| {
             part.as_bytes()
@@ -437,7 +438,6 @@ pub fn review_head(
     number: std::num::NonZeroU32,
     online: &Online,
 ) -> io::Result<(String, String)> {
-    use sha2::{Digest, Sha256};
     let collection = match kind {
         "pr" => "pull",
         "mr" => "merge-requests",
@@ -630,30 +630,82 @@ pub(crate) fn push_target(path: &Path) -> io::Result<(String, String, String)> {
     Ok((current, remote, dest))
 }
 
+/// The setting of a branch with the place that the user agreed to.
+pub(crate) const AGREED: &str = "rucaPushTo";
+
 /// Where a push of the checked-out branch goes, for [`transfer`] to be told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub branch: String,
     pub remote: String,
     pub target: String,
-    /// That is not the usual place, so the user is to be asked first.
+    /// The repository on GitHub.com that takes the push, as `owner/name`.
+    pub repository: Option<String>,
+    /// The pull request that Ruca made the remote for, as `owner/name#7`.
+    pub pull: Option<String>,
+    /// That is not the usual place, so the user [is to be asked](Self::asks) first.
     pub elsewhere: bool,
+    /// The user's answer goes for later pushes too.
+    pub once: bool,
+    /// Stands for the address, which can hold a password, the branch there and the pull request.
+    place: String,
+}
+
+impl Destination {
+    fn agreed(&self) -> String {
+        format!("branch.{}.{AGREED}", self.branch)
+    }
+
+    /// Whether the user has to agree to the place before the push.
+    pub fn asks(&self, path: &Path) -> bool {
+        let agreed = || matches!(config(path, &self.agreed()), Ok(Some(to)) if to == self.place);
+        self.elsewhere && !(self.once && agreed())
+    }
+
+    /// Notes that the user agreed. If that fails, the next push asks again.
+    pub fn agree(&self, path: &Path) {
+        if self.elsewhere && self.once {
+            let key = self.agreed();
+            let _ = lines(
+                path,
+                &["config", "--local", "--replace-all", &key, &self.place],
+            );
+            if self.pull.is_some() {
+                pull_fork::agreed(path, &self.branch, &self.remote, &self.target);
+            }
+        }
+    }
 }
 
 /// The usual place is a branch of the same name: in origin, in the remote that the user set for
 /// pushes, or where the branch was published before. That is not the project a fork comes from,
-/// nor the default branch of another remote than origin, which a branch often only follows.
+/// nor the default branch of another remote than origin, which a branch often only follows, nor
+/// where a pull request comes from. The first two are asked about at each push.
 pub fn push_destination(path: &Path) -> io::Result<Destination> {
     let (branch, remote, target) = push_target(path)?;
     let chosen = config(path, &format!("branch.{branch}.pushRemote"))?
         .or(config(path, "remote.pushDefault")?)
         .is_some();
+    let shared = remote == "upstream" || force::known_default(path, &remote, &target);
     let others = remote != "origin"
         && !chosen
         && lines(path, &["remote"])?.lines().any(|r| r == "origin")
-        && (remote == "upstream" || force::known_default(path, &remote, &target));
+        && shared;
+    let address = lines(
+        path,
+        &["remote", "get-url", "--push", "--all", "--", &remote],
+    );
+    let address = address.unwrap_or_default();
+    let pull = pull_fork::pull_of(path, &remote)?;
     Ok(Destination {
-        elsewhere: target != branch || others,
+        elsewhere: target != branch || others || pull.is_some(),
+        once: pull.is_some() || !shared,
+        repository: crate::github::repository_name(&address),
+        place: format!(
+            "{:x}",
+            Sha256::digest(format!("{address}\0{target}\0{pull:?}").as_bytes())
+        ),
+        pull,
         branch,
         remote,
         target,
@@ -742,7 +794,8 @@ pub fn transfer_online(
         run_online(
             &args,
             "The fetch was stopped. Your files and local branches are as they were.",
-        )?;
+        )
+        .map_err(|error| pull_fork::not_fetched(path, remote, error))?;
         return Ok(Target {
             remote: remote.into(),
             branch: None,
@@ -771,8 +824,10 @@ pub fn transfer_online(
             {
                 args.push("--no-rebase");
             }
-            args.extend(["--", remote, dest]);
-            run(path, &args)?;
+            // By its whole name: a branch can start with a plus, and a tag can be called the same.
+            let source = format!("refs/heads/{dest}");
+            args.extend(["--", remote, &source]);
+            run(path, &args).map_err(|error| pull_fork::not_fetched(path, remote, error))?;
         }
         Operation::Update(how) => {
             let refmap = tracking_refspec(path, remote)?.map(|spec| format!("--refmap={spec}"));
@@ -784,10 +839,12 @@ pub fn transfer_online(
             run_online(
                 &args,
                 "The pull was stopped while it was fetching. Your files and local branches are as they were.",
-            )?;
+            )
+            .map_err(|error| pull_fork::not_fetched(path, remote, error))?;
             update::bring_in(path, &current, (remote, dest), how, online)?;
         }
         Operation::Push { force_with_lease } => {
+            pull_fork::check(path, remote, dest)?;
             let destination = format!("refs/heads/{dest}");
             let refspec = format!("HEAD:{destination}");
             let mut args = vec![
@@ -812,7 +869,8 @@ pub fn transfer_online(
                 args.push(&lease);
             }
             args.extend(["--", remote, &refspec]);
-            run_online(&args, &push_stopped(dest, remote))?;
+            run_online(&args, &push_stopped(dest, remote))
+                .map_err(|error| pull_fork::not_pushed(path, remote, error))?;
         }
         Operation::Fetch => unreachable!(),
     }

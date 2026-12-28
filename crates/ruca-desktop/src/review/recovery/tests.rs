@@ -1,7 +1,13 @@
 use super::*;
 use crate::review::Review;
 use egui_kittest::{Harness, kittest::Queryable};
-use ruca_workspace::Store;
+use ruca_workspace::{
+    Store,
+    github::{
+        pull_details::{Header, Revision},
+        pull_fork::Fork,
+    },
+};
 use std::{
     fs, io,
     path::PathBuf,
@@ -50,6 +56,7 @@ fn settle(h: &mut Window) {
             && r.counts_job.is_none()
             && r.commits_job.is_none()
             && r.sequence.is_none()
+            && !r.place.busy()
     });
 }
 
@@ -620,6 +627,21 @@ fn a_cherry_pick_of_the_history_is_stopped_from_source_control() -> io::Result<(
     Ok(())
 }
 
+fn push_anyway(h: &mut Window) {
+    let at = h.get_by_label("Push anyway").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+    settle(h);
+}
+
 #[test]
 fn a_push_into_the_original_project_is_asked_about_and_the_usual_one_is_not() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -665,18 +687,7 @@ fn a_push_into_the_original_project_is_asked_about_and_the_usual_one_is_not() ->
     );
 
     start(&mut h, Op::CommitThen(push()));
-    let at = h.get_by_label("Push anyway").rect().center();
-    h.input_mut().events.push(egui::Event::PointerMoved(at));
-    for pressed in [true, false] {
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        });
-        h.run_steps(1);
-    }
-    settle(&mut h);
+    push_anyway(&mut h);
     assert_eq!(
         (tip("origin"), tip("upstream")),
         ("base".into(), "for my fork".into())
@@ -688,6 +699,65 @@ fn a_push_into_the_original_project_is_asked_about_and_the_usual_one_is_not() ->
     start(&mut h, Op::Remote(push()));
     assert!(h.query_by_label("Push anyway").is_none());
     assert_eq!(tip("origin"), "for my fork");
+    Ok(())
+}
+
+/// Ada's pull request 7 as GitHub describes it, for the commit `head`.
+pub(crate) fn from_a_fork(path: &Path, head: &str) -> io::Result<Option<Fork>> {
+    let item = serde_json::json!({"id": 42, "number": 7, "state": "open", "maintainer_can_modify": true,
+        "head": {"ref": "patch-1", "sha": head, "repo": {"full_name": "ada/app",
+            "clone_url": "https://github.com/ada/app.git",
+            "ssh_url": "git@github.com:ada/app.git"}},
+        "base": {"ref": "main", "sha": head, "repo": {"full_name": "team/app"}}});
+    let header = Header {
+        revision: Revision::from_item("team/app", 7, &item)?,
+        item,
+        access: None,
+    };
+    Fork::of(path, &header)
+}
+
+/// GitHub cannot be reached here, so the push itself ends with that.
+#[test]
+fn a_contributors_branch_is_named_beside_the_button_and_asked_about_once() -> io::Result<()> {
+    let name = "a_contributors_branch_is_named_beside_the_button_and_asked_about_once";
+    if !crate::pulls::offline(&format!("review::recovery::tests::{name}")) {
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    git(&path, &["branch", "-qm", "pr-7-fix"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let fork = from_a_fork(&path, &head)?.unwrap();
+    fork.connect(&root.path().join("state"), &path, "pr-7-fix")?;
+    let start = |h: &mut Window| {
+        let (store, ctx) = (h.state().store.clone(), h.ctx.clone());
+        let target = crate::review::PanelTarget::Direct(&path);
+        let op = Op::Remote(vec![super::super::remote_actions::PUSH]);
+        h.state_mut().review.start(&ctx, target, &store, op);
+        settle(h);
+        h.run_steps(3);
+    };
+    h.state_mut().review.invalidate();
+    start(&mut h);
+    h.get_by_label("Pushes to ada/app, branch patch-1");
+    h.get_by_label("Push to the branch of a pull request?");
+    h.get_by_label("Remote: pr-7-ada (ada/app on GitHub). Branch there: patch-1.");
+    h.get_by_label("Pull request team/app#7 comes from there and gets your commits.");
+    push_anyway(&mut h);
+    let failed = "Ruca could not ask GitHub whether pull request team/app#7 still takes commits";
+    h.get_by_label_contains(failed);
+    // Agreed, for later pushes too.
+    start(&mut h);
+    assert!(h.query_by_label("Push anyway").is_none());
+    h.get_by_label_contains(failed);
+    // Until it is another place.
+    git(
+        &path,
+        &["config", "branch.pr-7-fix.merge", "refs/heads/other"],
+    );
+    start(&mut h);
+    h.get_by_label("Remote: pr-7-ada (ada/app on GitHub). Branch there: other.");
     Ok(())
 }
 

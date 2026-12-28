@@ -29,6 +29,8 @@ pub(crate) use base_ref::Selection;
 use base_ref::Target;
 pub(crate) use branch_list::{Branch, branches};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
+#[cfg(test)]
+pub(crate) use recovery::tests::from_a_fork;
 pub(crate) use recovery::{at_work, clean, said};
 use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
@@ -1158,6 +1160,7 @@ pub struct Review {
     leaving: Option<(Leave, force_push::Asked<Plan>)>,
     settling: Option<settling::Settling>,
     pushing: Option<push_to::Asking>,
+    place: push_to::Place,
     /// Orca's Filter files.
     filter: String,
     /// A discard waiting for the user to confirm it.
@@ -1307,6 +1310,7 @@ impl Default for Review {
             leaving: None,
             settling: None,
             pushing: None,
+            place: Default::default(),
             tree: Default::default(),
             branch_query: String::new(),
             commits: vec![],
@@ -1543,11 +1547,12 @@ impl Review {
         let job = Job::start(ctx, move || {
             let path = resolve(&store)?;
             let to = push_to::of(&path, &op);
-            if let Some(to) = to
-                .clone()
-                .filter(|to| to.elsewhere && agreed.as_ref() != Some(to))
-            {
-                return Ok(recovery::Outcome::AsksPush(Box::new(op), to));
+            if let Some(to) = &to {
+                if agreed.as_ref() == Some(to) {
+                    to.agree(&path);
+                } else if to.asks(&path) {
+                    return Ok(recovery::Outcome::AsksPush(Box::new(op), to.clone()));
+                }
             }
             let online = &*online;
             let branch = |action| change_branch_online(&path, action, Some(online));
@@ -2037,6 +2042,9 @@ impl Review {
                         }
                     });
                 });
+                if let Some((generation, status)) = &self.parsed {
+                    self.place.show(ui, worktree, (*generation, status));
+                }
                 recovery::ways_out(ui, worktree);
                 ask_pull = self.pull_offer(ui, worktree, !working);
                 match self.operation_row(ui, worktree, working) {

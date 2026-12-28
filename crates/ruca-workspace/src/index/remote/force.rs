@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     git,
+    github::pull_fork,
     index::activity,
     invalid,
     lineage::branch::{ask, plain},
@@ -20,6 +21,8 @@ pub struct Plan {
     pub branch: String,
     pub remote: String,
     pub target: String,
+    /// The repository on GitHub.com that takes the push, as `owner/name`.
+    pub repository: Option<String>,
     /// The target is the remote's default branch.
     pub default: bool,
     /// How many commits on the remote are not in the branch, and the latest of them.
@@ -215,6 +218,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
             "{there} has not been fetched. Choose Fetch, or Push for a new branch."
         ))
     })?;
+    pull_fork::check(path, &remote, &target)?;
     let destination = format!("refs/heads/{target}");
     let args = ["ls-remote", "--symref", "--", whom, "HEAD", &destination];
     online.await_shell()?;
@@ -285,6 +289,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
         default,
         replaced,
         latest: latest.lines().map(str::to_owned).collect(),
+        repository: crate::github::repository_name(&address),
         address,
         seen,
         head,
@@ -324,6 +329,7 @@ impl Plan {
         let _mutation = activity::begin(path)?;
         activity::no_am(path, "pushing")?;
         self.check_address(path)?;
+        pull_fork::check(path, &self.remote, &self.target)?;
         let ours = commit(path, &format!("refs/heads/{}", self.branch))?;
         // Then it replaces no commit that was not counted.
         if history(path, &["merge-base", "--is-ancestor", &self.head, &ours]).is_err() {
@@ -353,7 +359,7 @@ impl Plan {
             kind @ io::ErrorKind::Interrupted => {
                 io::Error::new(kind, push_stopped(&self.target, &self.remote))
             }
-            _ => error,
+            _ => pull_fork::not_pushed(path, &self.remote, error),
         })?;
         set_upstream(path, &self.branch, &self.remote, &destination);
         Ok(())
