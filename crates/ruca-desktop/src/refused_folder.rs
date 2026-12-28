@@ -90,20 +90,24 @@ pub(crate) mod stand_in {
 
     static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 
+    /// The Mac's folder for temporary files is behind a link.
+    fn real(folder: &Path) -> PathBuf {
+        ruca_workspace::canonical_path(folder).unwrap_or_else(|_| folder.to_owned())
+    }
+
     pub(crate) fn refuse(folder: &Path) {
-        REFUSED.lock().unwrap().push(folder.to_owned());
+        REFUSED.lock().unwrap().push(real(folder));
     }
 
     pub(crate) fn allow(folder: &Path) {
-        REFUSED.lock().unwrap().retain(|refused| refused != folder);
+        let folder = real(folder);
+        REFUSED.lock().unwrap().retain(|refused| *refused != folder);
     }
 
     pub(super) fn has(folder: &Path) -> bool {
-        let real = ruca_workspace::canonical_path(folder).unwrap_or_else(|_| folder.to_owned());
+        let folder = real(folder);
         let refused = REFUSED.lock().unwrap();
-        refused
-            .iter()
-            .any(|r| folder.starts_with(r) || real.starts_with(r))
+        refused.iter().any(|refused| folder.starts_with(refused))
     }
 }
 
