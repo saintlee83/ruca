@@ -66,6 +66,7 @@ mod pulls;
 mod rail;
 mod reach;
 mod recipes;
+mod refused_folder;
 mod regions;
 mod remote;
 mod review;
@@ -1738,7 +1739,7 @@ impl Desktop {
         match known.map_or_else(|| self.store.partition_workspaces(project), Ok) {
             Ok(rows) => (self.workspaces, self.archived) = rows,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(refused_folder::explain(&project.path, e).to_string());
                 return;
             }
         }
@@ -1818,6 +1819,7 @@ impl Desktop {
                 Some(explorer)
             }
             Err(e) => {
+                let e = refused_folder::explain(&path, e);
                 self.error = Some(format!("{} — {e}", path.display()));
                 None
             }
@@ -2748,7 +2750,7 @@ impl Desktop {
             {
                 *path = folder.display().to_string();
                 if *step == AddStep::Start {
-                    if provision::is_repository(&folder) {
+                    if !provision::asks_about(&folder) {
                         add = Some(folder);
                     } else {
                         *step = AddStep::Folder;
@@ -3504,7 +3506,7 @@ impl Desktop {
                                             // A folder without Git is asked about first.
                                             Ok(folder)
                                                 if *step == AddStep::Start
-                                                    && !provision::is_repository(&folder)
+                                                    && provision::asks_about(&folder)
                                                     && folder.is_dir() =>
                                             {
                                                 *step = AddStep::Folder;

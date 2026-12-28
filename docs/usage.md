@@ -177,6 +177,10 @@ If Ruca cannot read the worktrees of a project, a warning sign follows the proje
 - **Archive Worktree** in a card's menu takes the worktree off the list and keeps its files. To bring it back, choose it under **Archived** in its project.
 - **Hand to bot…** in a card's menu gives the workspace to a bot in a new chat. Agents that are open in the workspace go on.
 
+#### A folder that macOS refuses
+
+macOS asks before an app reads your Documents, Desktop or Downloads folder, a removable disk or a network volume. After **Don't Allow**, Ruca cannot read a project there, and says so when you add it, on its card, in the file tree and when you open or save a file. Allow the folder for Ruca in **System Settings → Privacy & Security → Files and Folders**, then try again.
+
 #### A project whose disk does not answer
 
 A project can be on a network share that is gone or on a disk that sleeps. Ruca starts all the same and lists the other projects.

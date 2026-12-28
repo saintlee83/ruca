@@ -49,6 +49,7 @@ impl Reader {
                 break;
             }
             let folder = self.read(&directory);
+            let folder = folder.map_err(|e| crate::refused_folder::explain(&self.path, e));
             listed.push((directory, folder));
         }
         if self.hide_ignored {

@@ -5,6 +5,7 @@ use super::{Explorer, MAX_DOCUMENTS, moved};
 use crate::{
     document::{Document, MAX_BYTES, kept::Kept},
     job::Job,
+    refused_folder::explain,
 };
 use std::{
     io::{self, ErrorKind},
@@ -151,6 +152,7 @@ impl Explorer {
             return;
         }
         let root = Arc::downgrade(&self.root);
+        let workspace = self.path.clone();
         self.expected.reading = Some(Job::on(ctx, &self.path, move || {
             let mut bytes = 0;
             let read = due.into_iter().map(|path| {
@@ -159,7 +161,7 @@ impl Explorer {
                 if let Some(Ok(doc)) = &doc {
                     bytes += doc.text.len();
                 }
-                (path, doc)
+                (path, doc.map(|doc| doc.map_err(|e| explain(&workspace, e))))
             });
             Ok(read.collect())
         }));
