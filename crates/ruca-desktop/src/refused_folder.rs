@@ -27,9 +27,8 @@ pub(crate) fn check(folder: &Path) -> io::Result<()> {
     }
     let looked = folder.to_owned();
     let refused = reach::within(folder, move || {
-        let home = std::env::home_dir()?;
-        let real = ruca_workspace::canonical_path(&looked).ok();
-        let place = place(&looked, &home).or_else(|| place(&real?, &home))?;
+        // macOS goes by where a folder really is, whatever links lead there.
+        let place = place(&real(&looked), &real(&std::env::home_dir()?))?;
         let read = looked.read_dir().map(drop);
         read.is_err_and(|e| is(&e)).then_some(place)
     });
@@ -65,6 +64,10 @@ fn refusal(place: &str) -> io::Result<()> {
     Err(io::Error::new(ErrorKind::PermissionDenied, Refusal(why)))
 }
 
+fn real(folder: &Path) -> PathBuf {
+    ruca_workspace::canonical_path(folder).unwrap_or_else(|_| folder.to_owned())
+}
+
 /// The place with a switch of its own there that `folder` is in. Other folders are refused for
 /// reasons that Files & Folders does not change.
 fn place(folder: &Path, home: &Path) -> Option<String> {
@@ -89,11 +92,6 @@ pub(crate) mod stand_in {
     use std::sync::Mutex;
 
     static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
-
-    /// The Mac's folder for temporary files is behind a link.
-    fn real(folder: &Path) -> PathBuf {
-        ruca_workspace::canonical_path(folder).unwrap_or_else(|_| folder.to_owned())
-    }
 
     pub(crate) fn refuse(folder: &Path) {
         REFUSED.lock().unwrap().push(real(folder));

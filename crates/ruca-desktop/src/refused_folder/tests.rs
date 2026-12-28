@@ -22,6 +22,31 @@ fn only_places_with_a_switch_of_their_own_are_named() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_place_is_known_by_where_it_really_is() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let (home, link) = (root.path().join("me"), root.path().join("home"));
+    fs::create_dir_all(home.join("Documents/project"))?;
+    symlink(&home, &link)?;
+    symlink(home.join("Documents/project"), home.join("work"))?;
+    fs::create_dir(home.join("elsewhere"))?;
+    symlink(home.join("elsewhere"), home.join("Desktop"))?;
+    for (folder, named) in [
+        ("Documents/project", Some("your Documents folder")),
+        ("work", Some("your Documents folder")),
+        // It only has the name.
+        ("Desktop", None),
+    ] {
+        for (folder, home) in [(home.join(folder), &link), (link.join(folder), &home)] {
+            let place = place(&real(&folder), &real(home));
+            assert_eq!(place.as_deref(), named, "{}", folder.display());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn an_error_of_another_kind_stays_as_it_is() -> io::Result<()> {
     let root = tempfile::tempdir()?;
