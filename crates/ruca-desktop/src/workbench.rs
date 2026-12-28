@@ -1171,9 +1171,16 @@ impl Desktop {
         }
         // The login shell first says where to look, and then repaints.
         if self.tools_run.is_none() && self.trying_tools.is_none() && status() != Status::Reading {
-            self.trying_tools = Some(Job::start(ctx, || Ok(["git", "gh"].map(tools::trouble))));
+            self.trying_tools = Some(Job::start(ctx, || Ok(tools::both())));
         }
         self.tools_run.clone().unwrap_or_default()
+    }
+
+    /// The login shell was read again: what is known, or still asked, is from the folders before.
+    pub(crate) fn try_tools_again(&mut self, ctx: &egui::Context) {
+        if self.tools_run.is_some() || self.trying_tools.is_some() {
+            self.trying_tools = Some(Job::start(ctx, || Ok(tools::both())));
+        }
     }
 
     /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
@@ -4996,6 +5003,8 @@ mod tests {
             app.trying_tools.take().is_some(),
             "it looks in the background"
         );
+        app.try_tools_again(&egui::Context::default());
+        assert!(app.trying_tools.is_none(), "nobody asked yet");
         app.tools_run = Some([None, Some(tools::Trouble::Missing)]);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
@@ -5051,6 +5060,20 @@ mod tests {
             h.query_by_label("Git is installed but does not run")
                 .is_none()
         );
+        // The login shell is read again while an earlier look goes on.
+        let ctx = h.ctx.clone();
+        let earlier = || Ok([Some(tools::Trouble::Missing), None]);
+        h.state_mut().trying_tools = Some(Job::start(&ctx, earlier));
+        h.state_mut().try_tools_again(&ctx);
+        assert!(h.state().tools_run.is_some(), "the cards stay");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.state().trying_tools.is_some() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        let [git, _] = h.state().tools_run.clone().unwrap();
+        assert_ne!(git, Some(tools::Trouble::Missing), "it is the later answer");
         Ok(())
     }
 

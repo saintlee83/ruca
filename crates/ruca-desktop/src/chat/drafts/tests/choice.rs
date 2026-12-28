@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     chat::{
         Pending,
-        choice::{AGENT_GONE, UNREAD},
+        choice::{AGENT_GONE, FOR_ANOTHER, UNREAD},
     },
     job::Job,
 };
@@ -424,6 +424,59 @@ fn a_choice_that_comes_late_still_limits_what_was_chosen_meanwhile() -> io::Resu
     assert!(chat.provider == Provider::Codex && chat.goal_mode);
     assert_eq!(chat.permission.as_deref(), Some(MODE));
     assert!(chat.plan.new_chat);
+    Ok(())
+}
+
+#[test]
+fn what_comes_late_and_is_not_known_or_was_for_another_agent_still_asks_first() -> io::Result<()> {
+    let unread = |pieces: &mut Vec<Piece>| {
+        *pieces = vec![Piece {
+            id: Uuid::nil(),
+            about: r#"{"later":{"permission":"ask"}}"#.into(),
+            bytes: None,
+        }];
+    };
+    let deleted_bot = |pieces: &mut Vec<Piece>| {
+        *pieces = vec![About::Bot.piece(Uuid::new_v4(), None)];
+    };
+    let own_settings = |_: &mut Vec<Piece>| {};
+    type Change = fn(&mut Vec<Piece>);
+    let cases: [(Change, &str); 3] = [
+        (unread, UNREAD),
+        (deleted_bot, FOR_ANOTHER),
+        (own_settings, FOR_ANOTHER),
+    ];
+    for (change, note) in cases {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let id = set_up(&mut h, Provider::Claude, "sonnet", "high", |chat, _| {
+            chat.permission = None;
+        })?;
+        type_text(&mut h, "kept");
+        flush(&mut h);
+        let mut h = rewritten(h, id, change)?;
+        for chosen in [None, Some("full-access")] {
+            let cwd = path(&h);
+            let tabs = h.state_mut().benches.get_mut(&cwd).unwrap();
+            let chat = tabs.chat_drafts.get_mut(&id).unwrap();
+            chat.recovery = Slot::default();
+            chat.prompt.clear();
+            match chosen {
+                None => chat.start_new(Provider::Codex),
+                Some(mode) => {
+                    chat.start_with(Provider::Codex, None, Some(mode.into()), String::new());
+                }
+            }
+            known(&mut h);
+            flush(&mut h);
+            h.run_steps(3);
+            let chat = current(&h);
+            assert_eq!(chat.composer(), "kept", "{note}");
+            assert_eq!(chat.provider, Provider::Codex);
+            assert_eq!(chat.permission.as_deref(), chosen.or(Some("ask")), "{note}");
+            assert_eq!(h.query_by_label(note).is_some(), chosen.is_none(), "{note}");
+        }
+    }
     Ok(())
 }
 
