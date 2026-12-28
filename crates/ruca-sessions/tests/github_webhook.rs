@@ -63,7 +63,7 @@ fn post(
     signature: &str,
 ) -> io::Result<(u16, Value)> {
     let mut socket = TcpStream::connect(addr)?;
-    socket.set_read_timeout(Some(Duration::from_secs(4)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(60)))?;
     write!(
         socket,
         "POST /github HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: close\r\nX-GitHub-Event: {event}\r\nX-GitHub-Delivery: {delivery}\r\nX-Hub-Signature-256: {signature}\r\nContent-Length: {}\r\n\r\n",

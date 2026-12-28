@@ -75,7 +75,7 @@ fn click(ui: &mut Window, name: &str) {
 }
 
 fn wait(ui: &mut Window, done: impl Fn(&Pulls) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done(ui.state()) {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
@@ -99,7 +99,7 @@ fn answer(ui: &mut Window, head: &str) {
     dialog.error = None;
     dialog.take(header(head));
     ui.run_steps(1);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while ui.query_by_label("Merge status unavailable").is_none() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));

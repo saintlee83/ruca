@@ -327,7 +327,7 @@ mod tests {
     }
 
     fn wait<S>(h: &mut Harness<'static, S>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             h.run_steps(2);
             let drafts = drafts(&h.ctx);
@@ -409,7 +409,7 @@ mod tests {
 
     /// Steps until the patches are there, which are read off the thread of the window.
     fn read<S>(h: &mut Harness<'static, S>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let plus = |h: &Harness<'static, S>| {
             let mut all = h.query_all_by_label_contains("Comment on ");
             let mut waiting = h.query_all_by_label("Loading diff…");

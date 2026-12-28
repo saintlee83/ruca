@@ -311,11 +311,9 @@ fn a_worker_counts_as_alive_for_as_long_as_it_holds_its_lock() -> io::Result<()>
     let busy = |path: &Path| crate::activity::checkout_busy(&f.profile, path);
     assert!(busy(&folder)? && !busy(&f.project)?);
     drop(lock);
-    // Nobody recorded its end. A program that another test starts can hold the lock for a moment
-    // more, between its fork and its exec.
-    let interrupted = || outcome(&chats, &job, run).0 == "interrupted";
-    wait("it still counts as alive", interrupted);
-    wait("it was not settled", || !chats.precheck_pending().unwrap());
+    // Nobody recorded its end.
+    assert_eq!(outcome(&chats, &job, run).0, "interrupted");
+    assert!(!chats.precheck_pending()?);
     assert_eq!(outcome(&chats, &job, run), is("failed", CUT_SHORT));
     assert!(!chats.prior_job_active(&id, now())?);
     assert!(!chats.sets_up_in(&folder)? && !busy(&folder)?);

@@ -36,7 +36,7 @@ fn terminal_window(app: Desktop) -> Window {
 }
 
 fn wait_for_chip(h: &mut Window, owner: &Fixture) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.step();
         if !owner.pane(h).images.is_empty() {

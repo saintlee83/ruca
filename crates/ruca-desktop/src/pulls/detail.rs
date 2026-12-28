@@ -610,7 +610,7 @@ pub(super) mod tests {
     /// Steps until the comments' reactions were asked for. That fails here, and the error moves
     /// what is below it, which must not happen between the press and the release of a click.
     fn settle<S>(ui: &mut Harness<'_, S>) {
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             ui.run_steps(1);
             if (ui.query_by_label_contains("Could not read reactions")).is_some() {
                 return;

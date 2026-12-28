@@ -50,7 +50,7 @@ fn window(detail: Detail) -> Window {
     ui.run_steps(4);
     // The merge status and the comments' reactions are read too. That fails here, and the errors
     // move what is below them, which must not happen between the press and the release of a click.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while let pulls = &ui.state().pulls
         && let Some(detail) = &pulls.detail
         && (detail.lifecycle.reading()

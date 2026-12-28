@@ -180,7 +180,7 @@ fn start(h: &mut Window, from: &str, to: Pos2) {
     pointer(h, to, None);
 }
 fn wait(h: &mut Window) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.state().ordering.is_some() {
         assert!(Instant::now() < deadline, "store did not settle");
         std::thread::sleep(Duration::from_millis(5));

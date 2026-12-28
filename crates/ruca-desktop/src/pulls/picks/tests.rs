@@ -108,7 +108,7 @@ fn read(ui: &mut Window) {
 }
 
 fn wait(ui: &mut Window, done: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done(ui) {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));

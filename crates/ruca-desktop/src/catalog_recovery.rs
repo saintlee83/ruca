@@ -213,7 +213,8 @@ mod tests {
     }
 
     fn click(h: &mut Window, label: &str) {
-        wait(h, |h| h.query_by_label(label).is_some());
+        // The buttons wait for the look at the list.
+        crate::job::calm::settle(h);
         let at = h.get_by_label(label).rect().center();
         h.input_mut().events.push(egui::Event::PointerMoved(at));
         h.run_steps(1);

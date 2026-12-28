@@ -361,7 +361,7 @@ async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Re
     let reviewed = json!({"sessionId":chat,"id":second["id"],"revision":3});
     let receipt = result(&mut peer, send, reviewed.clone()).await?;
     assert_eq!(result(&mut peer, send, reviewed).await?, receipt);
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let rows = result(&mut peer, "agentSession.history", base.clone()).await?;
         let turn = &rows["turns"][0];

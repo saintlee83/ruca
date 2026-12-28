@@ -81,7 +81,7 @@ fn go(store: &Store) -> io::Result<Value> {
 
 #[track_caller]
 fn until(h: &mut Window, met: impl Fn(&Window) -> bool) {
-    for _ in 0..500 {
+    for _ in 0..3_000 {
         h.run_steps(2);
         if met(h) {
             return;

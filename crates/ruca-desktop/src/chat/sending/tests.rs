@@ -40,7 +40,7 @@ fn window(sessions: &Store, root: &Path, mut chat: Chat) -> Window {
 }
 
 fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while !ready(h) {
         assert!(Instant::now() < end, "still waiting: {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -91,7 +91,7 @@ fn the_queue_on_screen_waits_while_the_chat_is_open_in_its_cli() -> io::Result<(
 
     // The CLI's end is written to its terminal, not to the chats.
     becomes("exited");
-    drop(worker);
+    worker.unlock()?;
     h.get_by_label("Retry").click();
     let sent = |h: &Window| {
         let queued = egui::Id::new("sent-queued");

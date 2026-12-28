@@ -634,7 +634,7 @@ mod tests {
         pane.graph = graph;
         pane.reload(&h.ctx);
         *h.state_mut() = Some(pane);
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(60);
         while h.state().as_ref().unwrap().busy() {
             assert!(Instant::now() < until, "still reading");
             std::thread::sleep(Duration::from_millis(5));

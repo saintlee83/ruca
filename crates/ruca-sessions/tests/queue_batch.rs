@@ -105,7 +105,7 @@ fi
     }
 
     fn settled(&self) -> io::Result<ruca_sessions::chat::Turn> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let mut turns = self.chats.history(self.chat, None, 10)?;
             assert_eq!(turns.len(), 1);

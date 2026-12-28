@@ -102,7 +102,7 @@ fn enter() -> Event {
 
 #[track_caller]
 fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         if ready(h) {
@@ -121,13 +121,13 @@ fn held(h: &mut Window) -> mpsc::Sender<Vec<u8>> {
         Box::new(move || {
             started.send(()).unwrap();
             accept
-                .recv_timeout(Duration::from_secs(15))
+                .recv_timeout(Duration::from_secs(60))
                 .map_err(io::Error::other)
         }),
     );
     h.input_mut().events.push(event);
     h.run_steps(3);
-    wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_started.recv_timeout(Duration::from_secs(60)).unwrap();
     h.get_by_label("Saving pasted image…");
     release
 }

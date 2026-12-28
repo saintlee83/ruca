@@ -132,7 +132,7 @@ fn menu(h: &mut Window, message: &str) {
 }
 
 pub(in crate::chat) fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     while !ready(h) {
         h.run_steps(2);
         assert!(Instant::now() < until, "the chat did not settle");

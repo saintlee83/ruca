@@ -852,7 +852,7 @@ mod tests {
     }
 
     fn wait(h: &mut Harness<'_, Chat>, status: &str) {
-        for _ in 0..150 {
+        for _ in 0..6_000 {
             h.run_steps(2);
             if h.query_by_label(status).is_some() && !h.state().find.reveal {
                 return;

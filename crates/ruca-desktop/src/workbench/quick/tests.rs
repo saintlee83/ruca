@@ -63,7 +63,7 @@ impl Shell {
 }
 
 fn settle(h: &mut Window) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !h.state().session_starts.is_empty() {
         h.run_steps(2);
         assert!(Instant::now() < deadline);

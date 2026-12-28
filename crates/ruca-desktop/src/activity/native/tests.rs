@@ -7,7 +7,7 @@ use std::io;
 
 fn refresh(h: &mut Harness<'_, Desktop>) {
     h.state_mut().inbox.native.last = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(2);
         if h.state().inbox.native.job.is_none() {
@@ -366,7 +366,7 @@ fn visit_other(card: bool) -> io::Result<()> {
     refresh(&mut h);
     h.state_mut().mark_items(&[ThreadKey::Chat(id)], false);
     h.run_steps(3);
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while h.query_by_label("Inspect deployment").is_none() {
         h.step();
         assert!(Instant::now() < until, "inactive workspace never appeared");

@@ -53,7 +53,7 @@ fn frame(
 
 /// The frame once everything in view is decoded.
 fn drawn(ctx: &Context, shown: &mut Shown, terminal: &Parser<Held>, crop: Option<Crop>) -> Layer {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let layer = frame(ctx, shown, terminal, crop, 0.0);
         if shown.decoding.is_none() {

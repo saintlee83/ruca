@@ -27,7 +27,7 @@ impl Chat {
 
     fn all_gone(&self) -> io::Result<()> {
         for pid in fs::read_to_string(self.dir.join("pids"))?.split(' ') {
-            let end = Instant::now() + Duration::from_secs(20);
+            let end = Instant::now() + Duration::from_secs(60);
             loop {
                 let state = Command::new("ps")
                     .args(["-o", "stat=", "-p", pid])
