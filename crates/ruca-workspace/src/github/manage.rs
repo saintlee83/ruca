@@ -1,8 +1,8 @@
 //! GitHub.com pull-request review management. Numeric selectors are scoped to the checkout.
 //! GraphQL node selectors are resolved against that pull request before a thread or reaction write.
 use super::{
-    MergeStrategy, PullAction, STACK_AUTO_MERGE, check_commit, check_no_stack, invalid, read_json,
-    repository_url, request, token,
+    MergeStrategy, PullAction, STACK_AUTO_MERGE, check_commit, check_no_stack, invalid, needed,
+    read_json, repository_url, request, token,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -176,10 +176,7 @@ pub(super) fn graph_request(
     token: Option<&str>,
 ) -> io::Result<reqwest::blocking::Response> {
     if token.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Configure a token for the selected GitHub account to use GraphQL",
-        ));
+        return Err(needed("load or change this"));
     }
     let url = graph_url(base)?;
     request(

@@ -15,8 +15,8 @@ pub struct LinkEdits {
     pub add: Vec<(Reference, String)>,
     /// The keys of the links to remove.
     pub remove: Vec<String>,
-    /// The workspace shows no pull request. The first one added from its origin becomes the one
-    /// whose checks it shows.
+    /// The workspace shows no pull request. The first one added from its origin or upstream
+    /// becomes the one whose checks it shows.
     pub adopt_pull: bool,
 }
 
@@ -48,8 +48,9 @@ impl Store {
         patch.validate()?;
         // Git is asked before the catalog is locked.
         let mut pulls = links.add.iter().filter_map(|(link, _)| PullLink::of(link));
-        let pull = pulls
-            .find(|pull| links.adopt_pull && github::origin_matches(&project.path, &pull.repo));
+        let pull = pulls.find(|pull| {
+            links.adopt_pull && github::remote_of(&project.path, &pull.repo).is_some()
+        });
         let missing = |error: io::Error| match error.kind() {
             io::ErrorKind::NotFound => gone(),
             _ => error,
@@ -379,13 +380,24 @@ mod tests {
             f.store
                 .link_created_task(&f.project, &ws, url, &checkout, adopt)?;
             assert_eq!(f.links(&ws)?, [(url.to_owned(), true)]);
-            Ok(f.pull(&ws)?.and_then(|pull| pull.linked(Some("team/app"))))
+            Ok(f.pull(&ws)?.map(|pull| (pull.repo, pull.number)))
         };
-        assert_eq!(made(PULL, true)?, Some(9));
+        assert_eq!(made(PULL, true)?, Some(("Team/App".into(), 9)));
         // Its branch has one of its own, and the others are not one of the origin.
         assert_eq!(made(PULL, false)?, None);
         assert_eq!(made(ISSUE, true)?, None);
-        assert_eq!(made("https://github.com/fork/app/pull/9", true)?, None);
+        let other = "https://github.com/fork/app/pull/9";
+        assert_eq!(made(other, true)?, None);
+        // Unless that is the project this one is a fork of.
+        let address = "git@github.com:fork/app.git";
+        git(&f.project.path, &["remote", "add", "upstream", address]);
+        let there = Some(("fork/app".to_owned(), 9));
+        assert_eq!(made(other, true)?, there);
+        f.save(&f.topic, Patch::default(), &adding(&[other]))?;
+        assert_eq!(
+            f.pull(&f.topic)?.map(|pull| (pull.repo, pull.number)),
+            there
+        );
         Ok(())
     }
 

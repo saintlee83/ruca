@@ -56,7 +56,7 @@ impl Destination {
                 .workspaces(&self.project, false)
                 .is_ok_and(|rows| rows.contains(&self.workspace))
             && Checkout::read(&self.project.path, path).as_ref().ok() == Some(&self.checkout)
-            && github::origin_matches(path, &self.repo)
+            && github::remote_of(path, &self.repo).is_some()
     }
 }
 
@@ -276,7 +276,7 @@ impl Desktop {
         &mut self,
         ctx: &egui::Context,
         project: Project,
-        request: Request,
+        mut request: Request,
     ) {
         if self.agent_launch.is_some() || self.form.is_some() || self.creation.is_some() {
             if self.creation.is_some() {
@@ -285,14 +285,15 @@ impl Desktop {
             }
             return;
         }
+        request.review.remote = github::remote_of(&project.path, &request.review.repo);
         if !self
             .store
             .get(&project.path)
             .is_ok_and(|p| p.path == project.path && p.kind == project.kind)
-            || !github::origin_matches(&project.path, &request.review.repo)
+            || request.review.remote.is_none()
         {
             self.error =
-                Some("The project or GitHub origin changed. Refresh the pull request.".into());
+                Some("The project or its GitHub remotes changed. Refresh the pull request.".into());
             return;
         }
         let (prompt, removed) = chat::hidden::strip(&request.message(), None, None);
@@ -699,7 +700,8 @@ mod tests {
         let (mut app, project, head) = setup(tmp.path())?;
         let recipe = "Merge carefully. {basePrompt}".to_owned();
         app.settings.action_recipes.insert(CONFLICTS.into(), recipe);
-        let prompt = crate::recipes::resolve_pull_conflicts("main", &["src/lib.rs".into()], 0);
+        let prompt =
+            crate::recipes::resolve_pull_conflicts("origin", "main", &["src/lib.rs".into()], 0);
         let request = Request::conflicts(LINK, 64, &head, "review", "Review", prompt).unwrap();
         app.offer_review_help(&egui::Context::default(), project, request);
         let prompt = app.agent_launch_prompt().unwrap();

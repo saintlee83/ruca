@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Stands in for `https://api.github.com`.
 pub(super) static SERVER: OnceLock<String> = OnceLock::new();
 /// Only the form has this. The list has a button named like the form's title.
 const FORM: &str = "Open as a draft";
@@ -25,12 +26,17 @@ const ISOLATED: &str = "RUCA_PUSH_CREATE_TEST";
 /// Runs the named test again in a process with its own profile and no way to reach GitHub.
 /// True inside that process.
 fn isolated(name: &str) -> bool {
+    offline(&format!("pulls::create::tests::{name}"))
+}
+
+/// The same for the whole name of any test.
+pub(crate) fn offline(test: &str) -> bool {
     if std::env::var_os(ISOLATED).is_some() {
         return true;
     }
     let profile = tempfile::tempdir().unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
-        .args([&format!("pulls::create::tests::{name}"), "--exact"])
+        .args([test, "--exact"])
         .env(ISOLATED, "1")
         .env("RUCA_HOME", profile.path())
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
@@ -89,6 +95,10 @@ struct GitHub {
     stacking: Vec<Value>,
     stack: Vec<u64>,
     refuse_stack: Option<(u16, Value)>,
+    /// The method and target of every request.
+    asked: Vec<String>,
+    /// The sign-in may not see `team/app`.
+    hidden: bool,
 }
 
 /// The commit of a branch of the bare repository, empty without one.
@@ -121,14 +131,13 @@ impl GitHub {
     }
 }
 
-/// Answers for `acme/app` from the branches of the bare repository.
+/// Answers for `acme/app` from the branches of the bare repository. In `team/app`, which it can
+/// be a fork of, the default branch is `trunk`.
 fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
     let state = Arc::new(Mutex::new(GitHub::default()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    SERVER
-        .set(format!("http://{address}/repos/acme/app"))
-        .unwrap();
+    SERVER.set(format!("http://{address}")).unwrap();
     let shared = state.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -146,7 +155,12 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
             reader.read_exact(&mut body).unwrap();
             let target = first.split(' ').nth(1).unwrap();
             let mut github = shared.lock().unwrap();
-            let (status, reply) = if first.starts_with("POST") && target.contains("/stacks") {
+            let line = first.rsplit_once(' ').unwrap().0;
+            github.asked.push(line.to_owned());
+            let original = target.starts_with("/repos/team/app");
+            let (status, reply) = if original && github.hidden {
+                (404, json!({"message": "Not Found"}))
+            } else if first.starts_with("POST") && target.contains("/stacks") {
                 let asked: Value = serde_json::from_slice(&body).unwrap();
                 github.stacking.push(asked.clone());
                 if let Some(refusal) = github.refuse_stack.take() {
@@ -201,9 +215,10 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
                     (200, json!({"ref": name, "object": {"sha": sha}}))
                 }
             } else {
+                let trunk = if original { "trunk" } else { "main" };
                 (
                     200,
-                    json!({"default_branch": "main", "id": 1, "full_name": "acme/app"}),
+                    json!({"default_branch": trunk, "id": 1, "full_name": "acme/app"}),
                 )
             };
             drop(github);
@@ -301,6 +316,33 @@ impl Fixture {
         };
         fixture.commit("Count to two");
         fixture
+    }
+
+    /// `acme/app` is a fork of `team/app`, which is the remote `upstream`.
+    fn fork() -> Self {
+        let f = Self::new();
+        let original = f.original();
+        let original = original.to_str().unwrap();
+        let address = "https://github.com/team/app";
+        git(&f.repo, &["init", "-q", "--bare", original]);
+        git(&f.repo, &["remote", "add", "upstream", address]);
+        git(&f.repo, &["config", "remote.upstream.pushurl", original]);
+        f
+    }
+
+    /// What a push to `upstream` would change.
+    fn original(&self) -> PathBuf {
+        self.bare.with_file_name("original.git")
+    }
+
+    /// The branch is in the fork, nothing in the original, and only `repo` got a pull request.
+    fn sent_only_to(&self, repo: &str) {
+        assert_eq!(self.remote_head(), self.head());
+        assert_eq!(git(&self.original(), &["for-each-ref"]), "");
+        let github = self.github.lock().unwrap();
+        let posts = github.asked.iter().filter(|line| line.starts_with("POST"));
+        let posts: Vec<_> = posts.collect();
+        assert_eq!(posts, [&format!("POST /repos/{repo}/pulls")]);
     }
 
     fn commit(&mut self, message: &str) {
@@ -450,6 +492,193 @@ fn an_unpublished_branch_is_pushed_and_created_once_on_a_double_click() {
         json!({"head": "feature", "base": "main", "title": "Count to two by hand",
                "body": "Because.", "draft": false})
     );
+}
+
+#[test]
+fn a_forks_branch_goes_to_upstream_which_the_form_names_and_is_never_pushed_there() {
+    if !isolated("a_forks_branch_goes_to_upstream_which_the_form_names_and_is_never_pushed_there") {
+        return;
+    }
+    let mut f = Fixture::fork();
+    f.compose(PUSH);
+    for text in [
+        "Pushes feature to origin (acme/app), then creates a pull request in team/app.",
+        "#12 here is an issue or pull request of team/app.",
+    ] {
+        f.window.get_by_label(text);
+    }
+    let on = |f: &Fixture, label: &str| {
+        let radio = f.window.get_by_label(label).accesskit_node();
+        radio.toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(on(&f, "team/app (upstream)") && !on(&f, "acme/app (origin)"));
+    assert_eq!(crate::focus::tests::nameless(&f.window), [""; 0]);
+    f.confirm("Push & Create PR in team/app", 2);
+    f.wait_created();
+    f.sent_only_to("team/app");
+    assert_eq!(
+        f.sent(),
+        [
+            json!({"head": "acme:feature", "base": "trunk", "title": "Count to two by hand",
+               "body": "Because.", "draft": false})
+        ]
+    );
+    // No stack is offered to a fork's branch, so nothing is asked for one.
+    let github = f.github.lock().unwrap();
+    let lists = github.asked.iter().filter(|line| line.contains("/pulls?"));
+    assert!(
+        lists
+            .into_iter()
+            .all(|line| line.contains("head=acme%3Afeature"))
+    );
+}
+
+#[test]
+fn the_form_can_go_to_the_fork_instead_and_keeps_its_texts() {
+    if !isolated("the_form_can_go_to_the_fork_instead_and_keeps_its_texts") {
+        return;
+    }
+    let mut f = Fixture::fork();
+    f.compose(PUSH);
+    f.window.get_by_label("acme/app (origin)").focus();
+    f.window.run_steps(2);
+    f.window.key_press(egui::Key::Space);
+    f.wait("Pushes feature to origin, then creates a pull request in acme/app.");
+    f.window.run_steps(2);
+    // The keyboard is where it was.
+    assert!(f.window.get_by_label("acme/app (origin)").is_focused());
+    assert!(f.window.query_by_label_contains("#12 here").is_none());
+    f.confirm("Push & Create PR in acme/app", 1);
+    f.wait_created();
+    f.sent_only_to("acme/app");
+    assert_eq!(
+        f.sent(),
+        [
+            json!({"head": "feature", "base": "main", "title": "Count to two by hand",
+               "body": "Because.", "draft": false})
+        ]
+    );
+}
+
+#[test]
+fn an_upstream_gone_before_confirming_gets_nothing_and_neither_does_the_fork() {
+    if !isolated("an_upstream_gone_before_confirming_gets_nothing_and_neither_does_the_fork") {
+        return;
+    }
+    let mut f = Fixture::fork();
+    f.compose(PUSH);
+    git(&f.repo, &["remote", "remove", "upstream"]);
+    f.confirm("Push & Create PR in team/app", 1);
+    f.wait("team/app is not upstream of this project now. Nothing was sent.");
+    assert!(f.sent().is_empty() && f.remote_head().is_empty());
+    // Now the form names the only one that is left.
+    f.window
+        .get_by_label("Pushes feature to origin, then creates a pull request in acme/app.");
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    f.sent_only_to("acme/app");
+    assert_eq!(f.sent()[0]["base"], "main");
+}
+
+#[test]
+fn another_fork_as_origin_is_named_among_the_choices_before_it_gets_anything() {
+    if !isolated("another_fork_as_origin_is_named_among_the_choices_before_it_gets_anything") {
+        return;
+    }
+    let mut f = Fixture::fork();
+    f.compose(PUSH);
+    let other = "https://github.com/acme/other.git";
+    git(&f.repo, &["remote", "set-url", "origin", other]);
+    f.confirm("Push & Create PR in team/app", 1);
+    f.wait("feature or its origin changed. Nothing was sent.");
+    assert!(f.sent().is_empty() && f.remote_head().is_empty());
+    f.window
+        .get_by_label_contains("Pushes feature to origin (acme/other)");
+    f.window.get_by_label("team/app (upstream)");
+    assert!(f.window.query_by_label("acme/app (origin)").is_none());
+    f.window.get_by_label("acme/other (origin)").click();
+    f.wait("then creates a pull request in acme/other.");
+}
+
+#[test]
+fn an_upstream_that_cannot_be_read_is_told_in_the_form_for_origin() {
+    if !isolated("an_upstream_that_cannot_be_read_is_told_in_the_form_for_origin") {
+        return;
+    }
+    let mut f = Fixture::fork();
+    f.github.lock().unwrap().hidden = true;
+    f.compose(PUSH);
+    f.window
+        .get_by_label_contains("team/app could not be read.");
+    f.window
+        .get_by_label("Pushes feature to origin, then creates a pull request in acme/app.");
+    assert!(f.window.query_by_label_contains("(origin)").is_none());
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    f.sent_only_to("acme/app");
+}
+
+#[test]
+fn the_list_of_a_fork_has_the_same_form() {
+    if !isolated("the_list_of_a_fork_has_the_same_form") {
+        return;
+    }
+    let f = Fixture::fork();
+    let mut list = Harness::builder()
+        .with_size(egui::vec2(700.0, 900.0))
+        .build_ui_state(
+            |ui, pane: &mut Pulls| {
+                pane.show(ui, false, None);
+            },
+            Pulls::unloaded_tasks(&f.repo),
+        );
+    let wait = |list: &mut Harness<'static, Pulls>, done: fn(&Pulls) -> bool| {
+        let until = Instant::now() + LIMIT;
+        while !done(list.state()) {
+            assert!(Instant::now() < until);
+            list.run_steps(2);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        list.run_steps(2);
+    };
+    list.get_by_label("New pull request").click();
+    list.run_steps(2);
+    wait(&mut list, |pane| pane.draft.is_some());
+    list.get_by_label(
+        "Pushes feature to origin (acme/app), then creates a pull request in team/app.",
+    );
+    let button = "Push & Create PR in team/app";
+    // The longest name a button takes still fits a narrow window.
+    let long = format!("team/{}", "a".repeat(35));
+    let plan = |pane: &mut Pulls, repo: &str| {
+        let pushed = pane.draft.as_mut().unwrap().pushed.as_mut().unwrap();
+        repo.clone_into(&mut pushed.plan.repo);
+        repo.clone_into(&mut pushed.choices[0]);
+    };
+    plan(list.state_mut(), &long);
+    list.set_size(egui::vec2(300.0, 900.0));
+    list.run_steps(3);
+    for label in [
+        format!("Push & Create PR in {long}"),
+        format!("{long} (upstream)"),
+        "Cancel".into(),
+    ] {
+        let rect = list.get_by_label(&label).rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= 300.0,
+            "{label} {rect}"
+        );
+    }
+    plan(list.state_mut(), "team/app");
+    list.set_size(egui::vec2(700.0, 900.0));
+    list.run_steps(3);
+    list.get_by_label(button).click();
+    list.run_steps(2);
+    // Nobody but the page itself takes the answer.
+    wait(&mut list, |pane| pane.draft.is_none());
+    assert!(list.state().list_stale);
+    assert_eq!(list.state().expected.as_deref(), Some("team/app"));
+    f.sent_only_to("team/app");
 }
 
 #[test]

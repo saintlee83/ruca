@@ -1,6 +1,7 @@
 //! Variables of the user's login shell for chat agents: an app started from the Finder or a
 //! launcher lacks what the shell profile exports. Only a process that calls `read` has them, and
 //! their values stay in memory and in the environment of the turns and terminal runs it starts.
+//! The window signs in to GitHub with one that names a token, as `gh` would.
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -165,6 +166,12 @@ pub fn status() -> Status {
 /// Whether the shell sets this variable. Its value is not for display.
 pub fn is_set(name: &str) -> bool {
     shell().variables.contains_key(name)
+}
+
+/// The value of one variable, for this process itself. Waits for a reading that still runs, so not
+/// on the thread that draws. None in a process that never read the shell.
+pub fn variable(name: &str) -> Option<OsString> {
+    settled().variables.get(name).cloned()
 }
 
 /// What an agent gets besides PATH. `shared` is false for a chat with an account of its own and

@@ -630,6 +630,7 @@ fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io:
     row.pulls = Reviews {
         badges: Default::default(),
         repo: None,
+        upstream: None,
         seen: Default::default(),
         open: vec![pull("review", 1, false), pull("side", 2, true)],
         finished: vec![

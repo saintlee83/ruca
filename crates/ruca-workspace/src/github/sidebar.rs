@@ -1,9 +1,11 @@
 //! Compact review data for the workspace list. A closed PR is evidence for
 //! this checkout only while the local branch still points at its exact tip.
+mod upstream;
+
 use super::{
     ApiPull, PullRequest, api_pulls, open_pulls,
     pull_details::{Header, lifecycle::Standing},
-    repository, token,
+    repository_url, token, upstream_url,
 };
 use std::{io, path::Path};
 
@@ -16,6 +18,16 @@ pub struct Reviews {
     pub seen: Seen,
     /// Pull requests asked for by number that `open` does not list, such as a fork's.
     pub linked: Vec<Linked>,
+    /// The same of `upstream` when this repository is a fork of it, about its own branches and the
+    /// linked ones. Empty but for its name if it could not be read.
+    pub upstream: Option<Box<Reviews>>,
+}
+
+impl Reviews {
+    /// One for each repository. Upstream's go first, for that is where a fork's work goes.
+    pub fn each(&self) -> impl Iterator<Item = &Self> {
+        self.upstream.as_deref().into_iter().chain([self])
+    }
 }
 
 /// Every pull request the same reads returned, forks included.
@@ -38,19 +50,60 @@ pub struct Finished {
     pub merged: bool,
 }
 
+/// `linked` are pull requests to read whatever their branch is, each with its repository.
 pub fn reviews(
     path: &Path,
     include_finished: bool,
     branches: &[String],
-    linked: &[u64],
+    linked: &[(String, u64)],
 ) -> io::Result<Reviews> {
-    read(
-        &repository(path)?,
+    // An upstream that is not on GitHub has no pull requests to show.
+    let upstream = upstream_url(path).ok().flatten();
+    read_both(
+        &repository_url(path)?,
+        upstream.as_deref(),
         token(path)?.as_deref(),
         include_finished,
         branches,
         linked,
     )
+}
+
+fn name(base: &str) -> &str {
+    base.rsplit_once("/repos/").map_or("", |(_, name)| name)
+}
+
+fn read_both(
+    origin: &str,
+    upstream: Option<&str>,
+    token: Option<&str>,
+    include_finished: bool,
+    branches: &[String],
+    linked: &[(String, u64)],
+) -> io::Result<Reviews> {
+    let linked = |base: &str| -> Vec<u64> {
+        let of = |(repo, _): &&(String, u64)| repo.eq_ignore_ascii_case(name(base));
+        linked
+            .iter()
+            .filter(of)
+            .map(|(_, number)| *number)
+            .collect()
+    };
+    let pulls = format!("{origin}/pulls");
+    let own = read(&pulls, token, include_finished, branches, &linked(origin));
+    let Some(base) = upstream else {
+        return own;
+    };
+    // Either one is shown without the other, and always under its name.
+    let named = |base: &str| Reviews {
+        repo: Some(name(base).to_owned()),
+        ..Default::default()
+    };
+    let there = upstream::read(base, name(origin), branches, &linked(base), token);
+    Ok(Reviews {
+        upstream: Some(Box::new(there.unwrap_or_else(|_| named(base)))),
+        ..own.unwrap_or_else(|_| named(origin))
+    })
 }
 
 pub(super) fn same_repository(pull: &ApiPull) -> bool {

@@ -1,6 +1,6 @@
 //! What a form offers to a branch that builds on one with an open pull request: that branch as
 //! the base, and a place above its pull request in a GitHub stack. Nothing is chosen for the user.
-use super::{Draft, Pushed, repository};
+use super::{Draft, Pushed, origin};
 use crate::{controls, job::Job, theme};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::push_create::{self, Parents};
@@ -29,10 +29,18 @@ impl Draft {
     /// Reads the open pull requests behind the form, which is complete without them.
     pub(in crate::pulls) fn look(&mut self, path: &Path, ctx: &egui::Context) {
         self.offer.parents.moved();
+        // A stack has only branches of its own repository, and these are a fork's.
+        if self
+            .pushed
+            .as_ref()
+            .is_some_and(|pushed| pushed.plan.fork.is_some())
+        {
+            return;
+        }
         let (path, head) = (path.to_owned(), self.head.clone());
         let default = self.offer.default.clone();
         self.offer.reading = Some(Job::start(ctx, move || {
-            push_create::parents(&path, &repository(&path)?, &head, &default)
+            push_create::parents(&path, &origin(&path)?, &head, &default)
         }));
     }
 

@@ -11,7 +11,7 @@ use super::super::{
     invalid,
     manage::{GraphFailure, graph_operation, node_id},
 };
-use crate::accounts::Access;
+use crate::accounts::{Access, gh_sign_in::Needed};
 pub use cell::CellEdit;
 pub use request::Request;
 use serde_json::{Value, json};
@@ -66,6 +66,9 @@ fn missing(reason: &'static str) -> io::Error {
 }
 
 pub fn failure(e: io::Error) -> Value {
+    if e.get_ref().is_some_and(|cause| cause.is::<Needed>()) {
+        return json!({"ok":false,"error":{"type":"auth_required","message":e.to_string()}});
+    }
     let graph = e.get_ref().and_then(|v| v.downcast_ref::<GraphFailure>());
     let status = e
         .get_ref()

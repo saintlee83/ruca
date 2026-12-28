@@ -780,6 +780,7 @@ impl Pull {
                     json,
                     PullAction::Create {
                         head: &head,
+                        head_repo: None,
                         base: &base,
                         title: &title,
                         body: &text.read()?,

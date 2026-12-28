@@ -95,9 +95,10 @@ fn checked(reply: Value) -> io::Result<Value> {
     let error = &reply["error"];
     let message = error["message"].as_str().ok_or_else(missing)?;
     let help = match error["type"].as_str() {
-        Some("auth_required" | "scope_missing") => {
-            " Select a GitHub account with read access to Projects."
+        Some("auth_required") => {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
         }
+        Some("scope_missing") => " Select a GitHub account with read access to Projects.",
         Some("too_large") => " Narrow the GitHub search and try again.",
         _ => "",
     };
