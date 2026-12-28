@@ -2,8 +2,8 @@
 //! what its MCP servers ask for.
 //! The oldest one waits over the composer; what became of the others stands under their turn.
 use super::{
-    Provider, Uuid, appearance, controls, documents, egui, files, hidden, notices, pictures,
-    plan::Text,
+    Provider, Uuid, appearance, composer, controls, documents, egui, files, hidden, notices,
+    pictures, plan::Text,
 };
 use crate::{
     icons::{self, Icon},
@@ -46,7 +46,7 @@ pub(super) struct Asks {
     parked: HashMap<Uuid, Asks>,
 }
 
-/// What the user wrote and attached for a question that ended first.
+/// What the user wrote and attached for a card that ended first.
 #[derive(Default)]
 struct Left {
     words: Vec<String>,
@@ -59,6 +59,12 @@ impl Left {
     }
 
     fn keep(&mut self, card: Card) {
+        if !card.instead.trim().is_empty() {
+            self.words.push(card.instead);
+        }
+        if let Shown::Form(form) = &card.shown {
+            self.words.extend(form.written());
+        }
         for draft in card.drafts {
             if draft.typed && !draft.other.trim().is_empty() {
                 self.words.push(draft.other);
@@ -464,7 +470,7 @@ impl Asks {
         takes
     }
 
-    /// Shows what was written and attached for a question that ended before the answer counted, and
+    /// Shows what was written and attached for a card that ended before the answer counted, and
     /// gives it once the user wants it in the message, which has to take it now: `open`. Files the
     /// message has no `room` for stay here.
     pub fn left(
@@ -476,8 +482,7 @@ impl Asks {
         if self.left.is_empty() {
             return None;
         }
-        const ENDED: &str =
-            "The question ended before your answer was sent. What is listed here was not used.";
+        const ENDED: &str = "The agent stopped waiting before your answer was sent. What is listed here was not used.";
         let Left { words, files } = &mut self.left;
         let mut add = false;
         let dismissed = notices::show(ui, Icon::Shield, false, ENDED, |ui| {
@@ -685,29 +690,38 @@ fn choice(
     let Some(instead) = instead else {
         return answer;
     };
-    ui.horizontal(|ui| {
-        let room = (ui.available_width() - 180.0).max(80.0);
-        let id = ui.id().with("instead");
-        let entered = keys::enter(ui, id);
-        let field = TextEdit::singleline(instead)
-            .id(id)
-            .return_key(None)
-            .hint_text(hint)
-            .desired_width(room);
-        named(ui.add(field), hint);
-        let said = ready && !instead.trim().is_empty();
-        let button = egui::Button::new(send);
-        if ui.add_enabled(said, button).clicked() || said && entered {
-            answer = Some(Answer::Deny(Some(instead.trim().to_owned())));
-        }
+    let id = ui.id().with("instead");
+    let ime = composer::composing(ui, id);
+    let held = ui.input(|i| {
+        let held = |event: &egui::Event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    repeat: true,
+                    ..
+                }
+            )
+        };
+        i.events.iter().any(held)
     });
+    let field = composer::Field::Answer(hint);
+    let entered = composer::show(ui, id, instead, true, field, ime, false).is_some() && !held;
+    name(ui.ctx(), id, hint);
+    let said = ready && !instead.trim().is_empty();
+    let button = egui::Button::new(send);
+    if ui.add_enabled(said, button).clicked() || said && entered {
+        answer = Some(Answer::Deny(Some(instead.trim().to_owned())));
+    }
     answer
 }
 
-fn named(field: egui::Response, name: &str) -> egui::Response {
-    field.ctx.accesskit_node_builder(field.id, |node| {
-        node.set_label(name);
-    });
+fn name(ctx: &egui::Context, field: Id, name: &str) {
+    ctx.accesskit_node_builder(field, |node| node.set_label(name));
+}
+
+fn named(field: egui::Response, called: &str) -> egui::Response {
+    name(&field.ctx, field.id, called);
     field
 }
 

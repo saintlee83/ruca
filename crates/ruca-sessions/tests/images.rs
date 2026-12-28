@@ -2,7 +2,10 @@ use image::{
     ExtendedColorType, ImageEncoder,
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
-use ruca_sessions::{Store, Uuid, chat::Provider};
+use ruca_sessions::{
+    Store, Uuid,
+    chat::{Provider, queued::EditAction},
+};
 use std::path::Path;
 use tempfile::tempdir;
 
@@ -173,6 +176,55 @@ fn queued_images_survive_migration_edits_and_failed_admission_until_removed() {
     chats.queue_edit(id, row.id, 2, None).unwrap();
     chats.remove_attachment(id, item.id, false).unwrap();
     assert!(chats.attachments(id).unwrap().is_empty());
+}
+
+#[test]
+fn the_pictures_of_a_queued_message_change_with_its_edit() {
+    let root = tempdir().unwrap();
+    let chats = Store::at(&root.path().join("profile"))
+        .unwrap()
+        .chats()
+        .unwrap();
+    let chat = chats.create(root.path(), Provider::Claude).unwrap();
+    let other = chats.create(root.path(), Provider::Claude).unwrap();
+    let png = pictures().0;
+    let picture = |chat, name: &str| {
+        let item = chats
+            .attachment_start(chat, name, png.len() as u64, None)
+            .unwrap();
+        chats.attachment_append(chat, item.id, 0, &png).unwrap();
+        chats.attachment_commit(chat, item.id).unwrap();
+        item.id
+    };
+    let (first, second) = (picture(chat, "first.png"), picture(chat, "second.png"));
+    let foreign = picture(other, "foreign.png");
+    let row = chats
+        .queue_add_with_images(chat, "Look".into(), &[first])
+        .unwrap();
+    let edit = |revision, editor, images: Option<&[Uuid]>| {
+        chats.queue_hold(chat, row.id, revision, editor, EditAction::Acquire)?;
+        let text = Some("Look again".into());
+        chats.queue_edit_held_with(chat, row.id, revision, editor, text, images)
+    };
+    let editor = Uuid::new_v4();
+    for refused in [&[foreign][..], &[first, first], &[Uuid::new_v4()]] {
+        assert!(edit(1, editor, Some(refused)).is_err());
+    }
+    assert_eq!(chats.queue_list(chat).unwrap()[0].prompt, "Look");
+
+    edit(1, editor, Some(&[second])).unwrap();
+    let rows = chats.queue_list(chat).unwrap();
+    assert_eq!(rows[0].image_attachments, [second]);
+    // The one that went is in no message, so it is gone.
+    let left = chats.attachments(chat).unwrap();
+    assert_eq!(left.iter().map(|a| a.id).collect::<Vec<_>>(), [second]);
+
+    // Words alone leave the pictures.
+    edit(2, editor, None).unwrap();
+    let rows = chats.queue_list(chat).unwrap();
+    assert_eq!(rows[0].image_attachments, [second]);
+    edit(3, editor, Some(&[])).unwrap();
+    assert!(chats.attachments(chat).unwrap().is_empty());
 }
 
 #[cfg(unix)]

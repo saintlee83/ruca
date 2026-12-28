@@ -27,7 +27,7 @@ pub(super) enum List {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Field {
+pub(super) enum Field<'a> {
     Message {
         pane: f32,
         images: bool,
@@ -40,12 +40,14 @@ pub(super) enum Field {
         picker: List,
     },
     QueueEdit,
+    /// What the agent is told with an answer. The words say so while it is empty.
+    Answer(&'a str),
 }
 
-impl Field {
+impl Field<'_> {
     fn height(self, line: f32) -> f32 {
         match self {
-            Self::QueueEdit => line * 8.0 + 8.0,
+            Self::QueueEdit | Self::Answer(_) => line * 8.0 + 8.0,
             Self::Room { pane, .. } => (pane * 0.4).clamp(48.0, 12.0 * line + 8.0),
             Self::Message { pane, images, .. } => {
                 // Orca's chat dock: half the pane including its chrome.
@@ -215,14 +217,14 @@ pub(super) fn show(
     id: Id,
     text: &mut String,
     editable: bool,
-    field: Field,
+    field: Field<'_>,
     ime: bool,
     markdown: bool,
 ) -> Option<Submit> {
     let queued = matches!(field, Field::QueueEdit);
     let list = match field {
         Field::Message { picker, .. } | Field::Room { picker, .. } => picker,
-        Field::QueueEdit => List::Closed,
+        Field::QueueEdit | Field::Answer(_) => List::Closed,
     };
     let picker = list != List::Closed;
     // A handled Tab is an indent. egui schedules traversal before widgets
@@ -315,6 +317,7 @@ pub(super) fn show(
                         .id(id)
                         .hint_text(match field {
                             Field::QueueEdit => "",
+                            Field::Answer(hint) => hint,
                             Field::Room { .. } => "Message the group, @ to mention a bot",
                             Field::Message { .. } => {
                                 "Ask anything, @ to mention files, / for commands"
@@ -323,7 +326,7 @@ pub(super) fn show(
                         .font(font)
                         .layouter(&mut layouter)
                         .margin(egui::Margin::symmetric(4, 4))
-                        .frame(queued)
+                        .frame(matches!(field, Field::QueueEdit | Field::Answer(_)))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
                         .return_key(None)
@@ -399,11 +402,11 @@ mod tests {
         hidden: bool,
         text: String,
         sent: Vec<String>,
-        field: Field,
+        field: Field<'static>,
         height: f32,
     }
 
-    fn message(pane: f32, images: bool) -> Field {
+    fn message(pane: f32, images: bool) -> Field<'static> {
         Field::Message {
             pane,
             images,

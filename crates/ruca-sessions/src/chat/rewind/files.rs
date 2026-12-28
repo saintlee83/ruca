@@ -58,7 +58,11 @@ impl Files {
             Ok(()) => Ok(restored.finish()),
             Err(chat) => Err(match restored.undo() {
                 Ok(()) => chat,
-                Err(files) => io::Error::other(format!("{chat} {files}")),
+                // By itself the chat's reason can say that nothing was changed.
+                Err(files) => io::Error::other(format!(
+                    "{} The chat stays as it was, but not all files do. {files}",
+                    chat.to_string().replace(" Nothing was changed.", "")
+                )),
             }),
         }
     }

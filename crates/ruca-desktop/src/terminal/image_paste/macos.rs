@@ -1,5 +1,5 @@
 //! AppKit pasteboard access stays on the main thread.
-use super::{MAX_BYTES, route::snapshot};
+use super::{MAX_BYTES, has_picture, route::snapshot};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
@@ -56,21 +56,48 @@ pub(super) fn read(expected: Option<isize>) -> io::Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let board = NSPasteboard::generalPasteboard();
-    snapshot(expected, || board.changeCount(), || read_image(&board))
+    // SAFETY: the string type is available on supported macOS versions.
+    let text = unsafe { NSPasteboardTypeString };
+    let alone = || board.stringForType(text).is_none_or(|s| s.length() == 0);
+    snapshot(
+        expected,
+        || board.changeCount(),
+        || match alone() {
+            true => read_image(&board),
+            false => Ok(None),
+        },
+    )
+}
+
+/// The state of the pasteboard if it has a picture that belongs beside its text.
+pub(super) fn beside() -> Option<isize> {
+    let board = NSPasteboard::generalPasteboard();
+    let change = board.changeCount();
+    is_beside(&board).then_some(change)
+}
+
+pub(super) fn read_beside(expected: isize) -> io::Result<Option<Vec<u8>>> {
+    let board = NSPasteboard::generalPasteboard();
+    snapshot(
+        Some(expected),
+        || board.changeCount(),
+        || read_image(&board),
+    )
+}
+
+/// A file has its icon as a picture, and a copied table or page one of its own words.
+fn is_beside(board: &NSPasteboard) -> bool {
+    let rich = [ns_string!("public.html"), ns_string!("public.rtf")];
+    let rich = || rich.iter().find_map(|name| board.dataForType(name));
+    board.availableTypeFromArray(&formats()).is_some()
+        && files_on(board).is_empty()
+        && rich().is_none_or(|data| has_picture(&data.to_vec()))
 }
 
 fn read_image(pasteboard: &NSPasteboard) -> io::Result<Option<Vec<u8>>> {
-    // SAFETY: the string type is available on supported macOS versions.
-    let text = unsafe { NSPasteboardTypeString };
     let Some(format) = pasteboard.availableTypeFromArray(&formats()) else {
         return Ok(None);
     };
-    if pasteboard
-        .stringForType(text)
-        .is_some_and(|s| s.length() != 0)
-    {
-        return Ok(None);
-    }
     let data = pasteboard
         .dataForType(&format)
         .ok_or_else(|| io::Error::other("Could not read the clipboard image."))?;
@@ -85,7 +112,39 @@ mod tests {
     use super::*;
     use objc2::runtime::ProtocolObject;
     use objc2_app_kit::NSPasteboardWriting;
-    use objc2_foundation::NSURL;
+    use objc2_foundation::{NSData, NSURL};
+
+    #[test]
+    fn a_picture_comes_with_the_words_unless_it_only_shows_them() {
+        // A pasteboard of its own. The user's is never touched.
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let picture = NSData::with_bytes(include_bytes!("../../../assets/ruca.png"));
+        // SAFETY: the types are available on supported macOS versions.
+        let (png, text) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeString) };
+        let mut told = vec![];
+        for (rich, content) in [
+            (None, ""),
+            (Some("public.html"), "<p>See <IMG src=\"a.png\"></p>"),
+            (Some("public.html"), "<table><td>1</td></table>"),
+            (Some("public.rtf"), r"{\rtf1 {\pict\pngblip 00}}"),
+            (Some("public.rtf"), r"{\rtf1 words}"),
+        ] {
+            board.clearContents();
+            board.setString_forType(ns_string!("See"), text);
+            board.setData_forType(Some(&picture), png);
+            if let Some(rich) = rich {
+                let content = NSData::with_bytes(content.as_bytes());
+                board.setData_forType(Some(&content), &NSString::from_str(rich));
+            }
+            told.push(is_beside(&board));
+        }
+        board.clearContents();
+        board.setString_forType(ns_string!("See"), text);
+        told.push(is_beside(&board));
+        // SAFETY: nothing uses this pasteboard after it.
+        unsafe { objc2::msg_send![&board, releaseGlobally] }
+        assert_eq!(told, [true, true, false, true, false, false]);
+    }
 
     #[test]
     fn every_copied_file_is_read_with_its_full_name() -> io::Result<()> {

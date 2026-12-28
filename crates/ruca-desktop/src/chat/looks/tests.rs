@@ -123,13 +123,13 @@ fn a_worker_that_dies_without_a_write_is_still_noticed() -> io::Result<()> {
     let mut h = f.window();
     assert_eq!(h.state().turns[0].state, "running");
     let deadline = Instant::now() + Duration::from_secs(20);
-    while h.state().turns[0].state == "running" {
+    // Until then the chat is not read again, and then at once.
+    while look(&mut h) == 0 {
         assert!(Instant::now() < deadline, "the turn still runs");
-        assert_eq!(look(&mut h), 1);
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(h.state().turns[0].state, "interrupted");
-    // The read that found it wrote it down, which counts as a change once.
+    // Whoever finds it writes it down, which counts as a change once.
     look(&mut h);
     assert_eq!(look(&mut h), 0);
     Ok(())

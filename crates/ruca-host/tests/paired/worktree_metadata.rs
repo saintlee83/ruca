@@ -188,8 +188,10 @@ async fn paired_worktrees_show_owner_metadata_and_only_active_lineage() -> Resul
         2
     );
     {
-        let _creating = ruca_workspace::index::activity::begin_in(&home, &project.path)?;
+        let creating = ruca_workspace::index::activity::begin_in(&home, &project.path)?;
         assert_eq!(detect().await?["result"]["authoritative"], false);
+        // A program that another test starts now can share the open file for a moment.
+        creating.unlock()?;
     }
     assert_eq!(detect().await?["result"]["authoritative"], true);
     store.remove(&repo_dir)?;
