@@ -665,7 +665,9 @@ fn copilot_s_skills_have_the_names_it_takes() -> io::Result<()> {
     f.skill("bot/skills/plain", "plain")?;
     f.skill("bot/skills/one", "one")?;
     let found = f.of_bot(Provider::Copilot, "repo", Some("bot/skills"));
-    assert!(found[1].name == "one" && found[1].place.ends_with("bot/skills/one"));
+    // Windows writes such a path with its own separators.
+    let place = std::path::Path::new(&found[1].place);
+    assert!(found[1].name == "one" && place.ends_with("bot/skills/one"));
     assert!(found[2].name == "plain" && found[2].place == ".claude/skills/plain");
     Ok(())
 }
