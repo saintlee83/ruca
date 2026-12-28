@@ -27,8 +27,12 @@ fn serve(listener: TcpListener, tls: Arc<ServerConfig>, plain: String) {
             }
             let head = String::from_utf8(head)?;
             let path = head.split(' ').nth(1).context("Expected a path")?;
+            // Closed, as the bytes below would else be the start of the next answer.
             let moved = |to: String| {
-                format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                )
             };
             let answer = match path.strip_prefix("/again/") {
                 Some("0") => moved(format!("https://localhost:{port}/file")),
