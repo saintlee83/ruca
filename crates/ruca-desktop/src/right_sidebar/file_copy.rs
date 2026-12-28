@@ -384,7 +384,9 @@ fn target(ctx: &Context) -> Id {
 fn armed(ctx: &Context) -> Option<(Id, Own)> {
     let frame = ctx.cumulative_frame_nr();
     let focused = ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none()))?;
-    let (at, owner, own) = ctx.data(|d| d.get_temp::<(u64, Id, Own)>(target(ctx)))?;
+    // Not inside: a second look at `ctx` waits for ever if another thread wants it in between.
+    let key = target(ctx);
+    let (at, owner, own) = ctx.data(|d| d.get_temp::<(u64, Id, Own)>(key))?;
     let live = ctx.input(|i| i.focused) && !egui::Popup::is_any_open(ctx);
     (live && at == frame && owner == focused).then_some((owner, own))
 }
