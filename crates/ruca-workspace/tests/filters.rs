@@ -161,6 +161,8 @@ fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> 
     assert!(read().is_err());
     let bare = root.join("shell.git");
     git(root, &["clone", "-q", "--bare", "shell", "shell.git"]);
+    // Without it Git writes no file of a filter that is required.
+    set("filter.up.smudge", "cat");
     let (one, two) = (root.join("shell-one"), root.join("shell-two"));
     for (path, name) in [(&one, "one"), (&two, "two")] {
         git(

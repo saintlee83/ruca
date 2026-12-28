@@ -138,16 +138,11 @@ fn rustup_behind(chosen: &Path) -> io::Result<Option<PathBuf>> {
         return Ok(None);
     }
     let real = canonical_path(chosen)?;
-    let name = format!("rustup{}", std::env::consts::EXE_SUFFIX);
     // By this name: called by another, it is another program.
-    for rustup in [chosen, &real].map(|path| path.with_file_name(&name)) {
-        if rustup.is_file()
-            && Formatter::hash(&File::open(&rustup)?)? == Formatter::hash(&File::open(&real)?)?
-        {
-            return Ok(Some(rustup));
-        }
-    }
-    Ok(None)
+    let rustup = real.with_file_name(format!("rustup{}", std::env::consts::EXE_SUFFIX));
+    let same = rustup.is_file()
+        && Formatter::hash(&File::open(&rustup)?)? == Formatter::hash(&File::open(&real)?)?;
+    Ok(same.then_some(rustup))
 }
 
 /// The `rustfmt` of the user's default toolchain. If `rustup` ran as `rustfmt`, a
