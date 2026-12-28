@@ -178,7 +178,7 @@ pub(super) fn run(
         if staged_changes(path)? != staged {
             return Err(shared_commit::changed());
         }
-        commit_staged(path, message)
+        commit_staged_online(path, message, Some(online))
     };
     let committed = staged.map(commit).transpose()?;
     Ok(match plan.send(path, online) {

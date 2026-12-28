@@ -11,6 +11,8 @@ enum State {
     Running,
     Done,
     Failed(String),
+    /// By the user, and nothing was committed there.
+    Stopped(String),
 }
 
 struct Step {
@@ -25,6 +27,8 @@ struct Run {
     steps: Vec<Step>,
     states: Arc<Mutex<Vec<State>>>,
     stop: Arc<AtomicBool>,
+    /// The Git of each step.
+    online: Vec<Arc<Online>>,
     job: Job<()>,
 }
 
@@ -235,6 +239,9 @@ impl Review {
                 for (step, state) in run.steps.iter().zip(&states) {
                     outcome(ui, &step.title, state, !stopping);
                 }
+                for (index, online) in run.online.iter().enumerate() {
+                    ui.push_id(index, |ui| recovery::way_out(ui, online));
+                }
                 if states.iter().filter(|s| **s == State::Waiting).count() > 0 && !stopping {
                     let stop = controls::ghost_button(ui, true, "Stop after this one");
                     if stop.clicked() {
@@ -329,6 +336,11 @@ impl Review {
         let stop = Arc::new(AtomicBool::new(false));
         let (told, stopped, said) = (states.clone(), stop.clone(), message.clone());
         let (store, folder, shown) = (store.clone(), folder.clone(), ctx.clone());
+        let online: Vec<_> = items
+            .iter()
+            .map(|item| recovery::at_work(ctx, &item.workspace.path))
+            .collect();
+        let working = online.clone();
         let files: Vec<_> = steps.iter().map(|step| step.staged.clone()).collect();
         let job = Job::start(ctx, move || {
             // All of them before the first commit, which can take long: an agent may stage
@@ -344,11 +356,21 @@ impl Review {
                     shown.request_repaint();
                 };
                 tell(State::Running);
-                let done = seen.and_then(|seen| commit(&store, &folder, item, &seen, &said));
+                let online = &working[index];
+                let done =
+                    seen.and_then(|seen| commit(&store, &folder, item, &seen, &said, online));
+                let ended = matches!(&done, Err(e) if e.kind() == io::ErrorKind::Interrupted);
+                // Also where the commit ended by itself just then.
+                let last = ended || online.stopped();
                 tell(match done {
                     Ok(()) => State::Done,
+                    Err(error) if stopping::made(&error) => State::Done,
+                    Err(error) if ended => State::Stopped(error.to_string()),
                     Err(error) => State::Failed(error.to_string()),
                 });
+                if last {
+                    break;
+                }
             }
             Ok(())
         });
@@ -358,6 +380,7 @@ impl Review {
             steps,
             states,
             stop,
+            online,
             job,
         });
     }
@@ -392,6 +415,7 @@ fn commit(
     item: &AttachedWorktree,
     seen: &[u8],
     message: &str,
+    online: &Online,
 ) -> io::Result<()> {
     store.verify_attachment(folder, item)?;
     let path = &item.workspace.path;
@@ -405,7 +429,7 @@ fn commit(
     if staged_changes(path)? != seen {
         return Err(changed());
     }
-    commit_staged(path, message).map(drop)
+    commit_staged_online(path, message, Some(online)).map(drop)
 }
 
 fn outcome(ui: &mut Ui, title: &str, state: &State, going_on: bool) {
@@ -415,6 +439,7 @@ fn outcome(ui: &mut Ui, title: &str, state: &State, going_on: bool) {
         State::Waiting => ("not started".to_owned(), p.muted_foreground, None),
         State::Running => ("committing…".to_owned(), p.foreground, None),
         State::Done => ("committed".to_owned(), p.git_added, None),
+        State::Stopped(how) => (how.clone(), p.muted_foreground, None),
         State::Failed(error) => {
             let error = clean(error);
             let first = error.lines().next().unwrap_or_default().to_owned();

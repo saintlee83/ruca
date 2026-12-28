@@ -339,15 +339,24 @@ impl Git {
             Action::Push {
                 target,
                 force_with_lease,
-            } => print_target(
-                json_output,
-                ws::index::remote::transfer(
-                    &workspace.path,
-                    ws::index::remote::Operation::Push { force_with_lease },
-                    target.remote.as_deref(),
-                    target.branch.as_deref(),
-                )?,
-            ),
+            } => {
+                use ws::index::remote::{Operation, push_destination, transfer};
+                let path = &workspace.path;
+                // Only a place that is not the usual one has to be named.
+                if target.remote.is_none()
+                    && target.branch.is_none()
+                    && let Ok(to) = push_destination(path)
+                    && to.elsewhere
+                {
+                    return Err(std::io::Error::other(format!(
+                        "Nothing was pushed. {0} would go to {2} on {1}, which is not its usual place. To push there, add --remote {1} --branch {2}.",
+                        to.branch, to.remote, to.target
+                    )));
+                }
+                let (remote, branch) = (target.remote.as_deref(), target.branch.as_deref());
+                let push = Operation::Push { force_with_lease };
+                print_target(json_output, transfer(path, push, remote, branch)?)
+            }
             Action::ForkSync { expected_upstream } => {
                 let result =
                     ws::index::remote::sync_fork(&workspace.path, &expected_upstream, None)?;

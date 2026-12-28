@@ -532,6 +532,165 @@ fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_commit_whose_hook_hangs_shows_what_it_says_and_is_stopped_by_keyboard() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let script = path.join(".git/hooks/pre-commit");
+    fs::create_dir_all(script.parent().unwrap())?;
+    let hangs = "#!/bin/sh\necho checking https://ada:hunter2@ci.example/1 >&2\nsleep 600\n";
+    fs::write(&script, hangs)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let hangs = |h: &mut Window| {
+        h.state_mut().review.actions.message = "keep my message".into();
+        h.run_steps(2);
+        click(h, "Commit");
+        let end = Instant::now() + Duration::from_secs(120);
+        while h.query_by_label("checking https://ci.example/1").is_none() {
+            assert!(Instant::now() < end, "the hook never spoke");
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        h.get_by_label("Git is still at work…");
+    };
+    hangs(&mut h);
+    h.get_by_label("Stop").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    settle(&mut h);
+    h.get_by_label("Stopped. Nothing was committed.");
+    for gone in ["Stop", "Commit blocked", "checking https://ci.example/1"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+    assert_eq!(h.state().review.actions.message, "keep my message");
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "1");
+
+    // Closing the window waits for no commit, and stops none.
+    hangs(&mut h);
+    h.state().review.finish_resolving();
+    assert!(h.state().review.actions.busy());
+    click(&mut h, "Stop");
+    settle(&mut h);
+
+    // Stopped once the commit is made, it takes the message along.
+    fs::rename(&script, path.join(".git/hooks/post-commit"))?;
+    hangs(&mut h);
+    click(&mut h, "Stop");
+    settle(&mut h);
+    h.get_by_label_contains("The commit was made before the stop: ");
+    assert!(h.state().review.actions.message.is_empty());
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "2");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cherry_pick_of_the_history_is_stopped_from_source_control() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let online = at_work(&h.ctx, &path);
+    h.run_steps(2);
+    assert!(h.query_by_label("Stop").is_none());
+    git(&path, &["reset", "-q", "--hard"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    // A program that signs and never answers.
+    let gpg = root.path().join("gpg");
+    fs::write(&gpg, "#!/bin/sh\nsleep 600\n")?;
+    let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&gpg, run)?;
+    git(&path, &["config", "gpg.program", gpg.to_str().unwrap()]);
+    git(&path, &["config", "commit.gpgSign", "true"]);
+    let at = path.clone();
+    let job = Job::start(&h.ctx, move || {
+        let action = ruca_workspace::index::BranchAction::Revert { commit: &head };
+        ruca_workspace::index::change_branch_online(&at, action, Some(&online))
+    });
+    let end = Instant::now() + Duration::from_secs(120);
+    while h.query_by_label("Stop").is_none() {
+        assert!(Instant::now() < end, "it is never shown");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    click(&mut h, "Stop");
+    let error = job.settle(Duration::from_secs(60)).unwrap().unwrap_err();
+    assert_eq!(error.to_string(), "Stopped. Nothing was reverted.");
+    Ok(())
+}
+
+#[test]
+fn a_push_into_the_original_project_is_asked_about_and_the_usual_one_is_not() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    for remote in ["origin", "upstream"] {
+        git(root.path(), &["init", "-q", "--bare", "-b", "main", remote]);
+        git(&path, &["remote", "add", remote, &format!("../{remote}")]);
+        git(&path, &["push", "-q", remote, "main"]);
+    }
+    git(&path, &["fetch", "-q", "--all"]);
+    git(&path, &["branch", "-q", "--set-upstream-to=upstream/main"]);
+    let tip = |remote: &str| {
+        git(
+            &root.path().join(remote),
+            &["log", "-1", "--format=%s", "main"],
+        )
+    };
+    let start = |h: &mut Window, op: Op| {
+        let (store, ctx) = (h.state().store.clone(), h.ctx.clone());
+        let target = crate::review::PanelTarget::Direct(&path);
+        h.state_mut().review.start(&ctx, target, &store, op);
+        settle(h);
+        h.run_steps(3);
+    };
+    let push = || vec![super::super::remote_actions::PUSH];
+    h.state_mut().review.actions.message = "for my fork".into();
+    start(&mut h, Op::CommitThen(push()));
+    // Nothing is done before the answer, not even the commit.
+    h.get_by_label("Push to another place than usual?");
+    h.get_by_label("Remote: upstream. Branch there: main.");
+    h.get_by_label(
+        "What is staged is committed first. Then the branch main is pushed to upstream/main.",
+    );
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "1");
+    // Cancel has the focus.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_label("Push anyway").is_none());
+    assert_eq!(h.state().review.actions.message, "for my fork");
+    assert_eq!(
+        (tip("origin"), tip("upstream")),
+        ("base".into(), "base".into())
+    );
+
+    start(&mut h, Op::CommitThen(push()));
+    let at = h.get_by_label("Push anyway").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+    settle(&mut h);
+    assert_eq!(
+        (tip("origin"), tip("upstream")),
+        ("base".into(), "for my fork".into())
+    );
+    assert!(h.state().review.actions.message.is_empty());
+
+    // Where the branch is at home nothing is asked.
+    git(&path, &["branch", "-q", "--set-upstream-to=origin/main"]);
+    start(&mut h, Op::Remote(push()));
+    assert!(h.query_by_label("Push anyway").is_none());
+    assert_eq!(tip("origin"), "for my fork");
+    Ok(())
+}
+
 #[test]
 fn a_conflict_that_is_being_settled_ends_before_the_window_does() -> io::Result<()> {
     let root = tempfile::tempdir()?;

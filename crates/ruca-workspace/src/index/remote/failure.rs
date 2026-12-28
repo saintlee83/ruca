@@ -154,7 +154,7 @@ pub(super) fn explained(
     mut cmd: Command,
     args: &[&str],
     answer: Option<&File>,
-    finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
+    finish: impl FnOnce(Command, &Arc<Mutex<Said>>) -> io::Result<ExitStatus>,
 ) -> io::Result<()> {
     // Not a file: on Linux a hook that writes to `/dev/stderr` would empty it.
     let (said, pipe) = io::pipe()?;
@@ -165,7 +165,7 @@ pub(super) fn explained(
     cmd.stderr(pipe).env("GIT_TERMINAL_PROMPT", "0").args(args);
     speak_english(&mut cmd, std::env::var_os("LC_ALL"));
     let said = listen(said);
-    let ended = finish(cmd)?;
+    let ended = finish(cmd, &said)?;
     if ended.success() {
         return Ok(());
     }
@@ -191,6 +191,8 @@ fn speak_english(cmd: &mut Command, language: Option<OsString>) {
 #[derive(Default)]
 pub(crate) struct Said {
     pub end: Vec<u8>,
+    /// How much was said, also of what is not kept.
+    pub heard: usize,
     cut: bool,
     all: bool,
 }
@@ -213,6 +215,7 @@ pub(crate) fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
                 }
                 Ok(read) => {
                     said.end.extend_from_slice(&bytes[..read]);
+                    said.heard += read;
                     let more = said.end.len().saturating_sub(WINDOW);
                     said.cut |= more > 0;
                     // Not for every few bytes.

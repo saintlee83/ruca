@@ -3,18 +3,18 @@ mod failure;
 pub mod force;
 mod update;
 
+pub use super::online::Online;
 pub use failure::{Failure, brief, sentence, why};
-pub(crate) use failure::{listen, rest};
+pub(crate) use failure::{Said, listen, rest};
 pub use update::Bring;
 
-use super::{check_oid, checkout, repository};
+use super::{check_oid, checkout, online::Heard, repository};
 use crate::{git, invalid};
 use serde::Serialize;
 use std::{
     io::{self, Read, Seek},
     path::Path,
     process::{Child, Command, ExitStatus},
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -149,59 +149,11 @@ pub const PULL_DIVERGED: &str = "Pull needs a Git pull policy for divergent bran
 pub const PULL_REWRITTEN: &str =
     "The remote still has the commits this branch had before you rewrote it.";
 
-/// The parts of a transfer that wait for its server. Only those can be stopped.
-#[derive(Default)]
-pub struct Online {
-    waiting: AtomicBool,
-    stopped: AtomicBool,
-}
-
-impl Online {
-    pub fn waiting(&self) -> bool {
-        self.waiting.load(Ordering::Relaxed)
-    }
-
-    /// Ends the transfer as soon as it waits for its server.
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed)
-    }
-
-    /// Runs `cmd` until it ends or is stopped with whatever it started.
-    fn finish(&self, mut cmd: Command) -> io::Result<ExitStatus> {
-        if self.stopped() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn()?;
-        self.waiting.store(true, Ordering::Relaxed);
-        let ended = loop {
-            match child.try_wait() {
-                Ok(None) if self.stopped() => {
-                    stop(&mut child, GRACE);
-                    break Err(io::ErrorKind::Interrupted.into());
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Ok(Some(status)) => break Ok(status),
-                Err(error) => break Err(error),
-            }
-        };
-        self.waiting.store(false, Ordering::Relaxed);
-        #[cfg(test)]
-        pull_policy_tests::ENDED.with_borrow(|then| then.iter().for_each(|then| then()));
-        ended
-    }
-}
-
 /// [`lines`] for a Git that asks a server.
 fn asked(
     path: &Path,
     args: &[&str],
-    finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
+    finish: impl FnOnce(Command, &Heard) -> io::Result<ExitStatus>,
 ) -> io::Result<String> {
     let mut out = tempfile::tempfile()?;
     failure::explained(path, git::git(path), args, Some(&out), finish)?;
@@ -223,7 +175,27 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
     run_with(path, args, None)
 }
 
+/// Runs a Git that asks a server.
 fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
+    run_by(path, args, |mut cmd, said| match online {
+        Some(online) => online.finish(cmd, said),
+        None => cmd.status(),
+    })
+}
+
+/// Runs a Git that works in the checkout alone.
+fn run_local(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
+    run_by(path, args, |mut cmd, said| match online {
+        Some(online) => online.local(cmd, std::slice::from_ref(said)),
+        None => cmd.status(),
+    })
+}
+
+fn run_by(
+    path: &Path,
+    args: &[&str],
+    finish: impl FnOnce(Command, &Heard) -> io::Result<ExitStatus>,
+) -> io::Result<()> {
     let mut cmd = git::git(path);
     // This very repository can be read by a user who allows no remote that is a folder. Hooks get
     // the setting too, so nobody else has it changed.
@@ -241,10 +213,7 @@ fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<(
         // The messages stay as Git prepares them, as when a rebase is continued.
         cmd.env("GIT_EDITOR", "true");
     }
-    failure::explained(path, cmd, args, None, |mut cmd| match online {
-        Some(online) => online.finish(cmd),
-        None => cmd.status(),
-    })
+    failure::explained(path, cmd, args, None, finish)
 }
 
 /// [`run`] for a Git nobody watches: a question it would ask fails it, and past `limit` it is
@@ -258,7 +227,7 @@ fn run_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<()> {
             cmd.env(key, "");
         }
     }
-    failure::explained(path, cmd, args, None, |cmd| within(cmd, args[0], limit))
+    failure::explained(path, cmd, args, None, |cmd, _| within(cmd, args[0], limit))
 }
 
 /// Runs `cmd`, a `git` with this command, until it ends. Past `limit` it is stopped with whatever
@@ -332,7 +301,7 @@ pub enum Operation {
     Pull {
         ff_only: bool,
     },
-    /// Fetches the branch, which can be stopped, and then brings it in.
+    /// Fetches the branch and then brings it in. Both can be stopped.
     Update(Bring),
     Push {
         force_with_lease: bool,
@@ -589,6 +558,36 @@ pub(crate) fn push_target(path: &Path) -> io::Result<(String, String, String)> {
     Ok((current, remote, dest))
 }
 
+/// Where a push of the checked-out branch goes, for [`transfer`] to be told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub branch: String,
+    pub remote: String,
+    pub target: String,
+    /// That is not the usual place, so the user is to be asked first.
+    pub elsewhere: bool,
+}
+
+/// The usual place is a branch of the same name: in origin, in the remote that the user set for
+/// pushes, or where the branch was published before. That is not the project a fork comes from,
+/// nor the default branch of another remote than origin, which a branch often only follows.
+pub fn push_destination(path: &Path) -> io::Result<Destination> {
+    let (branch, remote, target) = push_target(path)?;
+    let chosen = config(path, &format!("branch.{branch}.pushRemote"))?
+        .or(config(path, "remote.pushDefault")?)
+        .is_some();
+    let others = remote != "origin"
+        && !chosen
+        && lines(path, &["remote"])?.lines().any(|r| r == "origin")
+        && (remote == "upstream" || force::known_default(path, &remote, &target));
+    Ok(Destination {
+        elsewhere: target != branch || others,
+        branch,
+        remote,
+        target,
+    })
+}
+
 /// Push exactly this commit to this branch of origin, whatever is checked out by now.
 pub(crate) fn push_commit(path: &Path, commit: &str, branch: &str) -> io::Result<()> {
     checkout(path)?;
@@ -631,8 +630,8 @@ pub fn transfer(
 }
 
 /// [`transfer`] that `online` can stop while it waits for the server: a fetch, a push, and of an
-/// update its fetch. The error is then of the kind `Interrupted` and says how things
-/// are.
+/// update its fetch and what brings it in. The error is then of the kind `Interrupted` and says
+/// how things are.
 pub fn transfer_online(
     path: &Path,
     op: Operation,
@@ -710,12 +709,11 @@ pub fn transfer_online(
             // By its whole name, as the remote can have a tag that is called the same.
             let source = format!("refs/heads/{dest}");
             args.extend(["--", remote, &source]);
-            // Only this leaves the files alone, so only this can be stopped.
             run_online(
                 &args,
                 "The pull was stopped while it was fetching. Your files and local branches are as they were.",
             )?;
-            update::bring_in(path, &current, (remote, dest), how)?;
+            update::bring_in(path, &current, (remote, dest), how, online)?;
         }
         Operation::Push { force_with_lease } => {
             let destination = format!("refs/heads/{dest}");
@@ -874,13 +872,13 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
         None => cmd.status(),
     };
     let online = |args: &[&str]| {
-        let finish = |cmd| finish(cmd, args[0]);
+        let finish = |cmd, _: &Heard| finish(cmd, args[0]);
         failure::explained(path, git::git(path), args, None, finish)
     };
     let advertised = asked(
         path,
         &["ls-remote", "--symref", "--", "upstream", "HEAD"],
-        |cmd| finish(cmd, "ls-remote"),
+        |cmd, _| finish(cmd, "ls-remote"),
     );
     if let Err(error) = &advertised
         && let Some(late) = late(error, unchanged("upstream"))
@@ -1154,13 +1152,13 @@ mod fork_tests {
 }
 
 #[cfg(test)]
-mod pull_policy_tests {
+pub(super) mod pull_policy_tests {
     use super::*;
     use std::{cell::RefCell, sync::Arc};
 
     thread_local! {
         /// What happens right after a Git that asks a server ended.
-        pub(super) static ENDED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+        pub(in crate::index) static ENDED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     }
 
     #[test]

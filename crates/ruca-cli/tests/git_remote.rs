@@ -1129,3 +1129,26 @@ fn structured_status_preserves_visible_rows_before_an_unrepresentable_path() {
     );
     assert!(!view.to_string().contains("hidden"));
 }
+
+#[test]
+fn a_push_into_the_original_project_has_to_name_it() {
+    let repo = Repo::new();
+    let upstream = repo.root.join("upstream.git");
+    git(
+        &repo.root,
+        &["init", "--bare", "-b", "main", upstream.to_str().unwrap()],
+    );
+    let local = &repo.local;
+    let address = upstream.to_str().unwrap();
+    git(local, &["remote", "add", "upstream", address]);
+    git(local, &["push", "-u", "upstream", "main"]);
+    let new = commit(local, "mine");
+    let refused = repo.run(&["push"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned()
+        + &String::from_utf8_lossy(&refused.stdout);
+    assert!(said.contains("--remote upstream --branch main"), "{said}");
+    assert_ne!(git(&upstream, &["rev-parse", "main"]), new);
+    repo.result(&["push", "--remote", "upstream", "--branch", "main"]);
+    assert_eq!(git(&upstream, &["rev-parse", "main"]), new);
+}
