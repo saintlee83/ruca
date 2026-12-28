@@ -43,6 +43,14 @@ const THREAD: &str = "01a2a54d-0fdc-7303-a8c5-720a6d808d1e";
 
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
+    alone_with(name, &[], test)
+}
+
+fn alone_with(
+    name: &str,
+    variables: &[(&str, &str)],
+    test: fn(&Chat) -> io::Result<()>,
+) -> io::Result<()> {
     if env::var_os("RUCA_ASKS_FIXTURE").is_some() {
         return test(&Chat::new()?);
     }
@@ -61,6 +69,7 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
         .env("CODEX_HOME", dir.join("codex-home"))
         .env("RUCA_HOME", dir.join("profile"))
         .env("PATH", path)
+        .envs(variables.iter().copied())
         .current_dir(&dir)
         .args(["--exact", name, "--nocapture"])
         .output()?;
@@ -440,6 +449,19 @@ fn what_cannot_be_shown_is_refused_and_the_user_reads_why() -> io::Result<()> {
             Ok(())
         },
     )
+}
+
+#[test]
+fn a_key_of_exec_is_a_way_in_without_a_sign_in() -> io::Result<()> {
+    let key = [("CODEX_API_KEY", "synthetic-only")];
+    alone_with("a_key_of_exec_is_a_way_in_without_a_sign_in", &key, |f| {
+        fs::write(f.dir.join("login"), "none")?;
+        f.send("command")?;
+        let turn = f.settled()?;
+        assert_eq!(turn.answer, "nobody to ask", "{turn:?}");
+        assert!(f.chats()?.signed_out(f.id)?.is_none());
+        Ok(())
+    })
 }
 
 #[test]

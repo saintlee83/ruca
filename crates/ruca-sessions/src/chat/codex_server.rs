@@ -207,8 +207,8 @@ pub(super) fn open(
         Ok(Ok(((thread, early), pipes))) => {
             check(&thread, sandbox, asks).map(|id| Some((id?, early, pipes)))
         }
-        // Without anybody to ask, `exec` says it, or has another way in.
-        Ok(Err(error)) if asks && signed_out::is(&error) => Err(error),
+        // Without anybody to ask, `exec` says it. With a key it has another way in.
+        Ok(Err(error)) if asks && signed_out::is(&error) && !has_key(exec) => Err(error),
         _ => Ok(None),
     };
     match checked {

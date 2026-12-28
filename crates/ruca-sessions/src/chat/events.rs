@@ -375,7 +375,7 @@ impl Chats {
         let pending = {
             let mut q=self.db.prepare("SELECT q.chat,t.prompt FROM bot_event_queue q JOIN bot_event_triggers t ON t.id=q.trigger_id
                 WHERE t.enabled AND t.bot NOT IN (SELECT bot FROM paused_bots)
-                AND t.bot NOT IN (SELECT id FROM bots WHERE provider IN (SELECT value FROM json_each(?)))
+                AND q.chat NOT IN (SELECT id FROM chats WHERE provider IN (SELECT value FROM json_each(?)))
                 AND NOT EXISTS(SELECT 1 FROM scheduler_blocked) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
             q.query_map([serde_json::to_string(&names)?], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))

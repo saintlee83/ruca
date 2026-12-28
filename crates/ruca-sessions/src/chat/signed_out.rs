@@ -13,6 +13,11 @@ use std::{ffi::OsString, fmt, io, path::Path};
 /// How long nothing starts by itself for an agent that is not signed in. A sign-in outside Ruca is
 /// only seen by trying.
 const PAUSE_MS: u64 = 60 * 60 * 1000;
+/// How long a turn that tries again holds back the others. A missing sign-in shows long before,
+/// and one that goes on for longer works, or waits for the user.
+const TRY_MS: u64 = 10 * 60 * 1000;
+/// The most characters kept of what an agent said.
+const SAID: usize = 1000;
 
 /// The latest turn of a chat, while a missing sign-in is what ended it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +59,38 @@ impl std::error::Error for Lost {}
 
 /// The failure of an agent that is not signed in, in its own words.
 pub(super) fn error(said: &str) -> io::Error {
-    io::Error::other(Lost(redact::shown(said)))
+    io::Error::other(Lost(kept(said)))
+}
+
+/// Without secrets, what follows an address, which can be the code of a login, and e-mail addresses.
+fn kept(said: &str) -> String {
+    let said = redact::shown(said);
+    let words = said.split_inclusive(char::is_whitespace).map(|word| {
+        let text = word.trim_end();
+        let blank = &word[text.len()..];
+        match text.split_once("://") {
+            Some((_, rest)) => {
+                let cut = rest.find(['?', '#']).map_or(0, |at| rest.len() - at);
+                format!("{}{blank}", &text[..text.len() - cut])
+            }
+            None if has_mail(text) => format!("[removed]{blank}"),
+            None => word.to_owned(),
+        }
+    });
+    let words = words.collect::<String>();
+    words.chars().take(SAID).collect()
+}
+
+/// Not the version in `package@1.2.3`.
+fn has_mail(word: &str) -> bool {
+    word.split_once('@').is_some_and(|(user, host)| {
+        let host = host.split(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-'));
+        let host = host.map(|host| host.trim_end_matches('.')).next();
+        user.ends_with(char::is_alphanumeric)
+            && host
+                .and_then(|host| host.rsplit_once('.'))
+                .is_some_and(|(_, end)| end.starts_with(char::is_alphabetic))
+    })
 }
 
 pub(super) fn is(error: &io::Error) -> bool {
@@ -158,15 +194,15 @@ fn codex(said: &str) -> bool {
     lost.iter().any(|words| said.starts_with(words)) && said.contains("sign in again")
 }
 
-/// Whether an agent that ended with this code and these words had no sign-in to begin with.
-pub(super) fn printed(provider: Provider, code: Option<i32>, stderr: &str) -> bool {
+/// What an agent that ended with this code said of a sign-in it did not have to begin with.
+pub(super) fn printed(provider: Provider, code: Option<i32>, stderr: &str) -> Option<&str> {
     match provider {
         Provider::Codex => stderr
             .lines()
-            .any(|line| line.starts_with("Error: Not logged in")),
+            .find(|line| line.starts_with("Error: Not logged in")),
         // Its code for a failed sign-in, which it also has where a company allows only another one.
-        Provider::Gemini => code == Some(41) && !stderr.contains("enforced"),
-        _ => false,
+        Provider::Gemini => (code == Some(41) && !stderr.contains("enforced")).then_some(stderr),
+        _ => None,
     }
 }
 
@@ -309,18 +345,18 @@ impl Chats {
                  WHERE t.state='failed' AND c.provider<>'opencode'
                  AND NOT EXISTS(SELECT 1 FROM chat_account_homes WHERE chat=c.id)
                  AND NOT EXISTS(SELECT 1 FROM turns d JOIN chats e ON e.id=d.chat
-                    WHERE d.finished>t.finished AND d.state='completed' AND e.provider=c.provider
+                    WHERE (d.number>t.number OR d.finished>t.finished) AND d.state='completed' AND e.provider=c.provider
                     AND NOT EXISTS(SELECT 1 FROM chat_account_homes WHERE chat=e.id))
                  AND (t.finished BETWEEN ?1 AND ?2 OR EXISTS(
                     SELECT 1 FROM turns d JOIN chats e ON e.id=d.chat
-                    WHERE d.state IN ('queued','running') AND e.provider=c.provider
+                    WHERE d.state IN ('queued','running') AND d.created BETWEEN ?3 AND ?2
+                    AND e.provider=c.provider
                     AND NOT EXISTS(SELECT 1 FROM chat_account_homes WHERE chat=e.id)))",
             )
             .map_err(db_err)?;
+        let (pause, tries) = (now.saturating_sub(PAUSE_MS), now.saturating_sub(TRY_MS));
         let agents = query
-            .query_map(params![now.saturating_sub(PAUSE_MS), now], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_map(params![pause, now, tries], |r| r.get::<_, String>(0))
             .map_err(db_err)?;
         agents
             .map(|agent| Ok(Provider::stored(&agent.map_err(db_err)?)))

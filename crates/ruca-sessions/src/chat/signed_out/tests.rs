@@ -139,16 +139,14 @@ fn only_a_missing_sign_in_is_taken_for_one() {
     }
 
     let codex = "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.";
-    assert!(printed(Provider::Codex, Some(1), codex));
-    assert!(!printed(Provider::Codex, Some(1), "Error: No such model"));
-    assert!(printed(
-        Provider::Gemini,
-        Some(41),
-        "Please set an Auth method"
-    ));
+    let log = format!("WARN a line of a log\n{codex}\n");
+    assert_eq!(printed(Provider::Codex, Some(1), &log), Some(codex));
+    assert!(printed(Provider::Codex, Some(1), "Error: No such model").is_none());
+    let unset = "Please set an Auth method";
+    assert_eq!(printed(Provider::Gemini, Some(41), unset), Some(unset));
     let enforced = "The enforced authentication type is 'a', but the current type is 'b'.";
-    assert!(!printed(Provider::Gemini, Some(41), enforced));
-    assert!(!printed(Provider::Gemini, Some(1), "No quota left"));
+    assert!(printed(Provider::Gemini, Some(41), enforced).is_none());
+    assert!(printed(Provider::Gemini, Some(1), "No quota left").is_none());
 }
 
 #[test]
@@ -156,6 +154,13 @@ fn no_secret_of_the_agents_words_is_kept() {
     let said = error("OAuth token has expired. Key sk-ant-REDACTED").to_string();
     assert!(said.contains("OAuth token has expired"), "{said}");
     assert!(!said.contains("abcdefgh"), "{said}");
+    let said = "Open\nhttps://accounts.google.com/o/auth?state=abc&code_challenge=x\nas me.too@example.com, \
+        {\"mail\":\"a@b.org\"} with codex@0.180.0 and @openai/codex.";
+    assert_eq!(
+        error(said).to_string(),
+        "Open\nhttps://accounts.google.com/o/auth\nas [removed] [removed] with codex@0.180.0 and @openai/codex."
+    );
+    assert_eq!(error(&"x ".repeat(9999)).to_string().len(), SAID);
 }
 
 struct Fixture {
@@ -251,6 +256,25 @@ fn nothing_starts_by_itself_until_the_agent_answers_or_a_while_has_passed() -> i
     f.turn(other, "completed", now() + 1);
     assert!(out().is_empty());
 
+    // Set back, the clock says that the answer came before.
+    let copilot = f.chats.create(folder, Provider::Copilot)?;
+    f.lost(copilot, now() - 60_000);
+    assert_eq!(out(), [Provider::Copilot]);
+    f.turn(copilot, "completed", now() - 120_000);
+    assert!(out().is_empty());
+
+    // One that works for long, or waits for an answer of the user, holds nothing back.
+    let gemini = f.chats.create(folder, Provider::Gemini)?;
+    f.lost(gemini, long_ago);
+    let working = f.turn(f.chats.create(folder, Provider::Gemini)?, "running", now());
+    assert_eq!(out(), [Provider::Gemini]);
+    let begun = "UPDATE turns SET created=? WHERE session=?";
+    f.chats
+        .db
+        .execute(begun, params![now() - TRY_MS - 5_000, working.to_string()])
+        .unwrap();
+    assert!(out().is_empty());
+
     // Of several model providers, one that is missing says nothing of the others.
     f.lost(f.chats.create(folder, Provider::OpenCode)?, now());
     assert!(out().is_empty());
@@ -281,6 +305,12 @@ fn an_event_waits_and_keeps_its_place_while_others_go() -> io::Result<()> {
         Ok((bot, trigger))
     };
     let (scout, _) = bot(Provider::Claude, "Scout")?;
+    for n in 0..8 {
+        bot(Provider::Claude, &format!("Bot {n}"))?;
+    }
+    // Their tasks go on with the agent that they had.
+    let switch = "UPDATE bots SET provider='codex'";
+    f.chats.db.execute(switch, []).unwrap();
     f.lost(f.chats.create(f._root.path(), Provider::Claude)?, now());
     assert!(f.chats.dispatch_pending_events(&worker)?.is_empty());
     let task = f.chats.work(scout, 5)?.remove(0);
@@ -293,14 +323,14 @@ fn an_event_waits_and_keeps_its_place_while_others_go() -> io::Result<()> {
             .query_row(sql, [], |r| r.get::<_, u64>(0))
             .unwrap()
     };
-    assert_eq!(waiting(), 1);
+    assert_eq!(waiting(), 9);
     // There is no Gemini here, so its event is told as one that could not start.
     let (_, trigger) = bot(Provider::Gemini, "Helper")?;
     if Provider::Gemini.installed().is_err() {
         let sent = f.chats.dispatch_pending_events(&worker)?;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].schedule, trigger);
-        assert_eq!(waiting(), 1);
+        assert_eq!(waiting(), 9);
     }
     Ok(())
 }

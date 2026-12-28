@@ -1918,8 +1918,8 @@ impl Chats {
             return Err(error);
         }
         if !status.success() && !over {
-            if signed_out::printed(provider, status.code(), &stderr) {
-                return Err(signed_out::error(&stderr));
+            if let Some(said) = signed_out::printed(provider, status.code(), &stderr) {
+                return Err(signed_out::error(said));
             }
             return Err(io::Error::other(format!(
                 "{} exited with {status}: {}",
