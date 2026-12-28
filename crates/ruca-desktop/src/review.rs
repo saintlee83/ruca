@@ -1389,9 +1389,14 @@ impl Review {
         self.notes.remove(worktree);
         self.noted.remove(worktree);
         self.comparisons.remove(worktree);
+        // What was written for a commit there is asked about no more.
+        if let Some(parked) = self.parked.get_mut(worktree) {
+            parked.message.clear();
+        }
         // Leaving it would keep the note on it once more.
         if self.worktree.as_deref() == Some(worktree) {
             self.patch = None;
+            self.actions.message.clear();
         }
     }
 

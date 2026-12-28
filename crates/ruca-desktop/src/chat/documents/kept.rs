@@ -10,7 +10,7 @@ use crate::{
     chat::drafts::{About, Piece, Way},
     image_decode::Revision,
 };
-use eframe::egui::Context;
+use eframe::egui::{Context, Id};
 use std::{path::Path, sync::Arc};
 
 const UNREAD: &str = "A file of this draft could not be attached again. Choose it again.";
@@ -59,7 +59,7 @@ impl Pick {
     fn back(piece: &Piece, workspace: &Path) -> Option<Result<Self, ()>> {
         let id = piece.id;
         let (source, approved, again) = match (piece.read(), piece.bytes.clone()) {
-            (Some(About::Picture { .. }), _) => return None,
+            (Some(About::Picture { .. } | About::Bot), _) => return None,
             (Some(About::Pasted { file }), Some(bytes)) => {
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     return Some(Err(()));
@@ -149,6 +149,11 @@ impl Documents {
         if others {
             self.active.items.append(&mut was);
         }
+    }
+
+    /// What came back is for this destination from the start.
+    pub fn moves_to(&mut self, owner: Id) {
+        self.active.owner = Some(owner);
     }
 
     /// Chooses the way of each file that came back once more, as the user did, if it is still the

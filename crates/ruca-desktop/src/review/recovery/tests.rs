@@ -230,7 +230,7 @@ fn details_restore_a_cleared_draft_and_do_not_follow_a_workspace_switch() -> io:
     let mut both = [&path, &other].map(|path| format!("Commit message: {}", name(path)));
     both.sort();
     assert_eq!(crate::unsent::tests::asked(&h), both);
-    h.state_mut().select_workspace(path);
+    h.state_mut().select_workspace(path.clone());
     settle(&mut h);
     assert_eq!(h.state().review.actions.message, "first draft");
     assert!(h.query_by_label("Commit Failed").is_none());
@@ -241,10 +241,15 @@ fn details_restore_a_cleared_draft_and_do_not_follow_a_workspace_switch() -> io:
             .unwrap()
             .contains("fix file")
     );
-    h.state_mut().select_workspace(other);
+    h.state_mut().select_workspace(other.clone());
     settle(&mut h);
     assert!(h.state().agent_launch_prompt().is_none());
     assert_eq!(h.state().review.actions.message, "other draft");
+    // Nobody can use the message of a checkout that is deleted.
+    for (deleted, left) in [(&path, 1), (&other, 0)] {
+        h.state_mut().forget_workspace(deleted);
+        assert_eq!(crate::unsent::tests::asked(&h).len(), left);
+    }
     Ok(())
 }
 

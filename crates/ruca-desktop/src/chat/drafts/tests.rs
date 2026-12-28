@@ -987,3 +987,107 @@ fn a_draft_too_many_is_said_and_asked_about_and_kept_once_there_is_room() -> io:
     assert_eq!(body(&h).as_deref(), Some("one too many"));
     Ok(())
 }
+
+#[test]
+fn a_draft_whose_chat_stays_open_does_not_get_old() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let writer = Worker::start(&Context::default(), root.path(), true)?;
+    let (open, closed) = (Key([1; 32]), Key([2; 32]));
+    let editors = [open, closed].map(|key| {
+        let editor = writer.client.open(key);
+        editor.write(draft("words"));
+        editor
+    });
+    writer.client.flush(LONG);
+    let [_open, other] = editors;
+    drop(other);
+    // Ruca ran for longer than a draft is kept.
+    let file = root.path().join(db::DIRECTORY).join(db::FILE);
+    let conn = rusqlite::Connection::open(file).unwrap();
+    conn.execute("UPDATE drafts SET modified=0", []).unwrap();
+    assert!(writer.finish(false));
+    let mut db = Database::start(root.path(), false).unwrap();
+    assert_eq!(text(&mut db, open).as_deref(), Some("words"));
+    assert_eq!(text(&mut db, closed), None);
+    // Opening a chat writes nothing if its draft is not a day old.
+    let at = "SELECT modified FROM drafts";
+    conn.execute("UPDATE drafts SET modified=modified-60", [])
+        .unwrap();
+    let modified = || conn.query_row(at, [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = modified();
+    assert!(text(&mut db, open).is_some());
+    assert_eq!(modified(), before);
+    Ok(())
+}
+
+#[test]
+fn a_draft_that_finds_no_room_again_and_again_draws_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let writer = Worker::start(&ctx, root.path(), true)?;
+    let mut db = Database::start(root.path(), false).unwrap();
+    for b in 0..MAX_ROWS as u8 {
+        db.change(Key([b; 32]), None, draft("other").as_ref())
+            .unwrap();
+    }
+    let editor = writer.client.open(Key([200; 32]));
+    editor.write(draft("one too many"));
+    writer.client.flush(LONG);
+    assert!(ctx.has_requested_repaint(), "it is said once");
+    assert_eq!(editor.error(), Some(Error::Full));
+    for _ in 0..5 {
+        let _ = ctx.run(Default::default(), |_| {});
+    }
+    assert!(!ctx.has_requested_repaint());
+    for _ in 0..3 {
+        writer.client.flush(LONG);
+    }
+    assert!(!ctx.has_requested_repaint());
+    Ok(())
+}
+
+#[test]
+fn a_draft_emptied_while_it_moves_is_gone_from_its_old_place() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut window = super::Window::default();
+    window.sync(&Context::default(), root.path(), &mut true);
+    let chat = Some(Uuid::new_v4());
+    let mut slot = slot_with(&window, root.path(), chat).0;
+    slot.keep("words", &[], String::new);
+    slot.attach(window.host(None), root.path(), chat, Some("work"));
+    // Before it is known what the new place has.
+    assert!(window.host(None).unwrap().client.flush(LONG));
+    assert!(slot.take("", &[]).is_none());
+    slot.keep("", &[], String::new);
+    assert_eq!(slot_with(&window, root.path(), chat).1, "");
+    Ok(())
+}
+
+#[test]
+fn the_new_chats_of_a_deleted_workspace_leave_no_draft() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    new_tab(&mut h, "");
+    type_text(&mut h, "words for a new chat");
+    flush(&mut h);
+    let cwd = path(&h);
+    // A tab that was not looked at since Ruca started, and another workspace.
+    let unseen = Uuid::new_v4();
+    let tabs = h.state_mut().benches.get_mut(&cwd).unwrap();
+    tabs.list.push(Tab::Draft(unseen));
+    let mut db = Database::start(h.state().store.profile_dir(), false).unwrap();
+    let elsewhere = Key::new(Path::new("elsewhere"), None, Some(unseen), None);
+    for key in [Key::new(&cwd, None, Some(unseen), None), elsewhere] {
+        db.change(key, None, draft("unseen").as_ref()).unwrap();
+    }
+    h.state_mut().let_go(&cwd);
+    written(h.state());
+    assert!(crate::unsent::tests::asked(&h).is_empty());
+    let file = h.state().store.profile_dir().join(db::DIRECTORY);
+    let conn = rusqlite::Connection::open(file.join(db::FILE)).unwrap();
+    let count = "SELECT count(*) FROM drafts";
+    let left: i64 = conn.query_row(count, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 1);
+    assert_eq!(text(&mut db, elsewhere).as_deref(), Some("unseen"));
+    Ok(())
+}

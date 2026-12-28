@@ -6,7 +6,7 @@
 //! marks a sent draft by a row without a body. The triggers take what was attached along then, and
 //! also when it deletes a row.
 
-use super::{Key, MAX_BYTES, Piece, Uuid, private};
+use super::{Key, MAX_BYTES, Piece, Uuid};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -17,7 +17,8 @@ use std::{
 
 pub(super) const DIRECTORY: &str = "chat-drafts";
 pub(super) const FILE: &str = "text.sqlite3";
-const KEEP: i64 = 30 * 24 * 60 * 60;
+const DAY: i64 = 24 * 60 * 60;
+const KEEP: i64 = 30 * DAY;
 pub(super) const MAX_ROWS: i64 = 128;
 /// What the attachments of all drafts together may take. Tests fill less.
 const MAX_ATTACHED: i64 = if cfg!(test) { 1 << 20 } else { 256 << 20 };
@@ -246,12 +247,30 @@ impl Database {
         tx.commit()?;
         if draft.is_some() {
             // It is there to be read also where nothing can be written.
-            let _ = self.db.execute(
-                "UPDATE drafts SET modified=? WHERE scope=?",
-                params![now(), scope],
-            );
+            let _ = self.stays([key]);
         }
         Ok(Snapshot { version, draft })
+    }
+
+    /// Drafts that are in use do not get old. Written at most once a day.
+    pub fn stays(&mut self, keys: impl IntoIterator<Item = Key>) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let at = now();
+        for key in keys {
+            tx.execute(
+                "UPDATE drafts SET modified=? WHERE scope=? AND modified<?",
+                params![at, key.0.as_slice(), at - DAY],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Deletes the draft of a chat that is gone.
+    pub fn forget(&self, key: Key) -> Result<()> {
+        let scope = key.0.as_slice();
+        self.db
+            .execute("DELETE FROM drafts WHERE scope=?", [scope])?;
+        Ok(())
     }
 
     /// Replaces what `expected` is the version of. Where nothing is kept any more, because another
@@ -318,7 +337,7 @@ impl Database {
         let mut room = MAX_ATTACHED - tx.query_row(taken, [], |r| r.get::<_, i64>(0))?;
         let mut left_out = false;
         for (place, (piece, id)) in pieces.iter().zip(&ids).enumerate() {
-            if private(&piece.about) {
+            if piece.tells() {
                 tx.execute(
                     "DELETE FROM attached WHERE scope=? AND id=?",
                     params![scope, id],

@@ -938,3 +938,57 @@ fn a_file_that_is_refused_is_told_above_the_message_until_dismissed() -> io::Res
     assert!(f.chat(&h).documents.notice.is_none());
     Ok(())
 }
+
+#[test]
+fn a_message_for_a_bot_comes_back_for_that_bot_with_its_file() -> io::Result<()> {
+    use crate::chat::drafts::tests::{flush, restart};
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let role = ruca_sessions::chat::bots::Role {
+        name: "Sage".into(),
+        purpose: "Reads files".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = f
+        .store
+        .chats()?
+        .register_bot(&f.path, Provider::Codex, role)?;
+    h.state_mut()
+        .open_chat_draft(f.path.clone())
+        .start_with_bot(bot);
+    let Some(Tab::Draft(tab)) = h.state().front_tab() else {
+        panic!("no new chat")
+    };
+    let tab = *tab;
+    flush(&mut h);
+    let path = f.path.clone();
+    let new = |h: &mut Window, act: &dyn Fn(&mut Chat)| {
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        act(tabs.chat_drafts.get_mut(&tab).unwrap());
+    };
+    // Which bot it is for is no message by itself.
+    assert!(!h.state().benches[&path].chat_drafts[&tab].loses_words());
+    new(&mut h, &|chat| {
+        chat.add_to_composer("For Sage");
+        let file = Source::Workspace("notes".into());
+        chat.documents.insert(file, None).unwrap();
+    });
+    h.run_steps(3);
+    h.get_by_label("Use @reference").click();
+    let ready = |h: &Window| {
+        let chat = h.state().benches[&path].chat_drafts.get(&tab);
+        chat.is_some_and(|chat| {
+            chat.composer() == "For Sage" && !chat.documents.is_empty() && chat.documents.ready()
+        })
+    };
+    wait(&mut h, ready);
+    flush(&mut h);
+    let mut h = restart(h)?;
+    wait(&mut h, ready);
+    let chat = &h.state().benches[&path].chat_drafts[&tab];
+    assert_eq!(chat.bot, Some(bot));
+    assert!(!chat.loses_words());
+    Ok(())
+}

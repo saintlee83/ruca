@@ -162,6 +162,11 @@ fn what_has_no_room_or_is_private_is_left_out_and_said() {
     for private in [
         piece("{}", Some(b"OPENAI_API_KEY=synthetic".to_vec())),
         piece(r#"{"file":{"path":"/project/.env.local"}}"#, None),
+        // JSON writes the quotes of a note with a backslash.
+        piece(
+            r#"{"picture":{"notes":[[[0,0,1,1],"\"api_key\": \"synthetic\""]]}}"#,
+            None,
+        ),
     ] {
         let draft = draft("third", &[private]);
         let saved = db.change(Key([3; 32]), None, draft.as_ref()).unwrap();

@@ -1,6 +1,6 @@
 //! The message box of a chat with what is attached to it: handed to its draft, and taken back.
 
-use super::{Back, Piece};
+use super::{Back, Piece, blank};
 use crate::chat::{Chat, Uuid, documents::Destination, egui};
 use egui::{Event, Id, Key, Ui, text::CCursor};
 use ruca_sessions::chat::mentions;
@@ -36,6 +36,8 @@ pub(in crate::chat) enum About {
     },
     /// An attachment of the same chat whose text is sent.
     Stored { chat: Uuid, id: Uuid, name: String },
+    /// The bot that a new chat is for, whose ID is that of the piece.
+    Bot,
 }
 
 impl About {
@@ -75,6 +77,15 @@ impl Chat {
     fn pieces(&self, chat: Option<Uuid>, here: bool) -> Vec<Piece> {
         let mut pieces = self.pictures.pieces(chat, here);
         pieces.extend(self.documents.pieces(chat, here));
+        if let Some(bot) = self.bot.filter(|_| chat.is_none()) {
+            let text = match here {
+                true => &self.prompt,
+                false => self.drafts.get(&None).map_or("", |(text, _)| text),
+            };
+            if !blank(text, &pieces) {
+                pieces.push(About::Bot.piece(bot, None));
+            }
+        }
         pieces
     }
 
@@ -135,6 +146,14 @@ impl Chat {
         }
         self.pictures.restore(ui.ctx(), &pieces, above);
         self.documents.restore(to.workspace.cwd, &pieces, above);
+        let bot = (pieces.iter()).find(|piece| matches!(piece.read(), Some(About::Bot)));
+        if let Some(bot) = bot.filter(|_| self.bot.is_none() && !above) {
+            // Written for this bot, it must not go to the agent a new chat starts with.
+            self.bot = Some(bot.id);
+            self.model = None;
+            self.reasoning = Default::default();
+            self.documents.moves_to(to.id.with(bot.id));
+        }
         let pieces = self.pieces(self.current, true);
         self.recovery.holds(&self.prompt, &pieces, above);
         if first {

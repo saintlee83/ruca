@@ -22,6 +22,8 @@ use std::{
 const QUIET: Duration = Duration::from_millis(250);
 /// Until what failed is tried again, as another program can hold the file for a moment.
 const RETRY: Duration = Duration::from_secs(2);
+/// How often the drafts of open chats are marked as in use.
+const RENEW: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Default)]
 struct Head {
@@ -53,6 +55,7 @@ struct Pending {
 enum Message {
     Load(Arc<Binding>),
     Write(Arc<Binding>, Option<Draft>, u64),
+    Forget(Key),
     Finish { erase: bool },
     Flush(Sender<()>),
 }
@@ -92,6 +95,12 @@ impl Client {
         Record {
             client: self.clone(),
             binding,
+        }
+    }
+
+    pub fn forget(&self, key: Key) {
+        if self.tx.send(Message::Forget(key)).is_err() {
+            self.status.failed.store(true, Ordering::Release);
         }
     }
 
@@ -251,6 +260,7 @@ impl Worker {
                     pending: HashMap::new(),
                     loads: vec![],
                     editors: vec![],
+                    renewed: Instant::now(),
                     status,
                 };
                 if let Err(error) = writer.db() {
@@ -283,6 +293,7 @@ struct Writer {
     /// What could not be read yet, and when it is tried again.
     loads: Vec<(Arc<Binding>, Instant)>,
     editors: Vec<Weak<Binding>>,
+    renewed: Instant,
     status: Arc<Status>,
 }
 
@@ -306,16 +317,38 @@ impl Writer {
     }
 
     fn failed(&mut self, err: Error) {
-        match err {
-            Error::Disabled => self.status.revoked.store(true, Ordering::Release),
+        let known = match err {
+            Error::Disabled => self.status.revoked.swap(true, Ordering::AcqRel),
             // A failed removal is still relevant when its editor has closed.
             Error::Unavailable => {
-                self.status.failed.store(true, Ordering::Release);
                 self.db = None;
+                self.status.failed.swap(true, Ordering::AcqRel)
             }
-            Error::Changed | Error::Full => (),
+            Error::Changed | Error::Full => true,
+        };
+        if !known {
+            self.ctx.request_repaint();
         }
-        self.ctx.request_repaint();
+    }
+
+    /// The same for one editor. Another try that fails as the last one did draws nothing.
+    fn failed_for(&mut self, binding: &Binding, err: Error) {
+        let before = binding.head.lock().unwrap().error.replace(err);
+        if before != Some(err) {
+            self.ctx.request_repaint();
+        }
+        self.failed(err);
+    }
+
+    /// Marks the drafts of the open chats as in use.
+    fn renew(&mut self) {
+        let open = self.editors.iter().filter_map(Weak::upgrade);
+        let open: Vec<_> = open.map(|editor| editor.key).collect();
+        if let Some(db) = &mut self.db {
+            // Tried again the next time.
+            let _ = db.stays(open);
+        }
+        self.renewed = Instant::now();
     }
 
     fn read(&mut self, key: Key) -> Result<Snapshot, Error> {
@@ -349,8 +382,7 @@ impl Writer {
                 self.ctx.request_repaint();
             }
             Err(err) => {
-                binding.head.lock().unwrap().error = Some(err);
-                self.failed(err);
+                self.failed_for(&binding, err);
                 if err == Error::Unavailable {
                     self.loads.push((binding, Instant::now() + RETRY));
                 }
@@ -384,10 +416,12 @@ impl Writer {
                 drop(head);
                 self.status.failed.store(false, Ordering::Release);
                 self.tell(&binding);
+                if self.renewed.elapsed() > RENEW {
+                    self.renew();
+                }
             }
             Err(err) => {
-                binding.head.lock().unwrap().error = Some(err);
-                self.failed(err);
+                self.failed_for(&binding, err);
                 if matches!(err, Error::Unavailable | Error::Full) {
                     let due = Instant::now() + RETRY;
                     let again = Pending {
@@ -495,6 +529,12 @@ impl Writer {
             match message {
                 Message::Load(binding) => self.load(binding),
                 Message::Write(binding, draft, asked) => self.change(binding, draft, asked),
+                Message::Forget(key) => {
+                    self.pending.remove(&key);
+                    if let Err(err) = self.db().and_then(|db| db.forget(key)) {
+                        self.failed(err);
+                    }
+                }
                 Message::Finish { erase: true } => {
                     drop(self.db.take());
                     return Database::erase(&self.profile).is_ok();
@@ -507,6 +547,7 @@ impl Writer {
             }
         }
         self.due(true);
+        self.renew();
         true
     }
 }

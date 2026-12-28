@@ -378,6 +378,17 @@ impl Desktop {
     }
 
     fn deleted(&mut self, id: Uuid, group: bool, gone: &[Uuid]) {
+        let shown = self.bot_list.rooms.iter();
+        let shown = shown.filter(|(_, room)| room.group() == id);
+        let mut rooms: Vec<_> = shown.map(|(room, _)| *room).collect();
+        let tabs = self.benches.values().flat_map(|tabs| &tabs.list);
+        rooms.extend(tabs.filter_map(|tab| match tab {
+            Tab::Room(of, room, _) if *of == id => Some(*room),
+            _ => None,
+        }));
+        for room in rooms {
+            self.chat_text.forget_room(room);
+        }
         for tabs in self.benches.values_mut() {
             tabs.retain(|tab| match tab {
                 Tab::Room(of, ..) => *of != id,
@@ -386,7 +397,9 @@ impl Desktop {
             });
         }
         for chat in gone {
-            self.conversations.remove(chat);
+            if let Some(mut chat) = self.conversations.remove(chat) {
+                chat.let_draft_go();
+            }
         }
         let replies = &mut self.settings.bots.group_replies;
         if group {

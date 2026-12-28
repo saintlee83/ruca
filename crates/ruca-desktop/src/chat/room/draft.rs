@@ -4,11 +4,20 @@
 use super::{Room, Uuid, composer};
 use crate::chat::{
     documents::Destination,
-    drafts::{Back, Host, Piece, still},
+    drafts::{Back, Host, Piece, Window, still},
     hidden,
 };
 use eframe::egui::Ui;
 use std::path::Path;
+
+const FOLDER: &str = "group";
+
+impl Window {
+    /// Deletes the draft of a room that was deleted.
+    pub(crate) fn forget_room(&self, room: Uuid) {
+        self.forget(Path::new(FOLDER), Some(room), None);
+    }
+}
 
 impl Room {
     fn pieces(&self) -> Vec<Piece> {
@@ -20,7 +29,7 @@ impl Room {
     /// Puts what was kept into the message box, above what is there already.
     pub(super) fn restore_draft(&mut self, ui: &Ui, host: Option<Host<'_>>, to: Destination<'_>) {
         self.slot
-            .attach(host, Path::new("group"), Some(self.room), None);
+            .attach(host, Path::new(FOLDER), Some(self.room), None);
         if !self.editable() || composer::composing(ui, self.field()) || !still(ui) {
             return;
         }

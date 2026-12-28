@@ -1,6 +1,7 @@
 //! Keeps what is in a message box and not sent yet: its text, the pictures, pasted texts and files
-//! that are held only there, and which files of the disk are attached. The model, the message that
-//! is replied to and generated prompts nobody changed stay in memory.
+//! that are held only there, which files of the disk are attached, and the bot it is for. The agent
+//! and model of a new chat, the message that is replied to and generated prompts nobody changed stay
+//! in memory.
 mod db;
 mod keep;
 mod worker;
@@ -108,6 +109,23 @@ impl Piece {
         matches!(text, Some(Ok(text)) if private(text))
     }
 
+    /// Whether a name, a path or a note of it is text that is not saved.
+    fn tells(&self) -> bool {
+        fn any(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::String(text) => private(text),
+                serde_json::Value::Array(list) => list.iter().any(any),
+                serde_json::Value::Object(fields) => fields.values().any(any),
+                _ => false,
+            }
+        }
+        // As it was written: JSON puts a backslash before each quote, which hides a credential.
+        match serde_json::from_str(&self.about) {
+            Ok(about) => any(&about),
+            Err(_) => private(&self.about),
+        }
+    }
+
     /// The same as `other` but for its bytes, which never change.
     pub fn is(&self, other: &Self) -> bool {
         self.id == other.id && self.about == other.about
@@ -161,6 +179,13 @@ impl Window {
 
     pub fn finish(&mut self) {
         self.stop(false);
+    }
+
+    /// Deletes the draft of a chat that was deleted, also if it was not opened in this window.
+    pub fn forget(&self, workspace: &Path, chat: Option<Uuid>, tab: Option<Uuid>) {
+        if let Some(worker) = &self.worker {
+            worker.client.forget(Key::new(workspace, chat, tab, None));
+        }
     }
 
     /// Writes what is still waiting. Only once until Ruca goes on, as the window waits for it.
@@ -415,6 +440,10 @@ impl Slot {
             return None;
         }
         let kept = record.take()?;
+        if blank(text, pieces) {
+            // It was emptied before it was known what is kept here.
+            self.leave_places();
+        }
         let Some(Draft {
             id,
             text: words,
@@ -496,6 +525,10 @@ impl Slot {
                 pieces: pieces.to_vec(),
             }));
         }
+        self.leave_places();
+    }
+
+    fn leave_places(&mut self) {
         for moved in self.moved.drain(..) {
             moved.write(None);
         }
