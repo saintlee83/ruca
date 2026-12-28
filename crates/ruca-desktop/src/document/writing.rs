@@ -233,11 +233,11 @@ impl Document {
             return Err(e);
         }
         let written = ended.recv().map_err(io::Error::other)?;
-        self.keep(written?);
+        self.wrote(written?);
         Ok(())
     }
 
-    fn keep(&mut self, written: Written) {
+    fn wrote(&mut self, written: Written) {
         self.identity = Arc::new(written.identity);
         self.disk_format = written.format;
         self.saved = written.text;
@@ -271,7 +271,7 @@ impl Document {
                 self.format = written.format;
             }
             self.replaced.get_or_insert_with(|| self.identity.clone());
-            self.keep(written);
+            self.wrote(written);
         }
         true
     }

@@ -1,4 +1,5 @@
 mod encoding;
+pub(crate) mod kept;
 mod text;
 mod writing;
 use crate::image_decode::Revision;
@@ -94,6 +95,8 @@ pub(crate) const DISK_CONFLICT: &str =
 
 pub struct Document {
     pub path: PathBuf,
+    /// Where its file really lies in the workspace, if a folder on the way to it is a link.
+    pub(crate) real: Option<PathBuf>,
     pub text: Text,
     saved: Text,
     /// The stamps of both when they were last compared, and whether they were the same text.
@@ -113,6 +116,12 @@ pub struct Document {
     writing: Option<writing::Writing>,
     /// The file that such a save replaced, till that was told.
     replaced: Option<Arc<FileIdentity>>,
+    /// What the text that is kept of it goes by. A document read anew has another one.
+    pub(crate) id: u64,
+    /// The text of an earlier visit that it was opened with, until the keeper knows of it.
+    pub(crate) kept: Option<Arc<kept::Kept>>,
+    /// Its editor was not shown yet, and Undo there leads to what is on disk.
+    pub(crate) undoes_to_disk: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -253,6 +262,7 @@ impl Document {
         let whole = Revision::of(&file.metadata()?) == seen.revision;
         let text = Text::from(text);
         Ok(Self {
+            real: root.canonicalize(&path).ok(),
             path,
             saved: text.clone(),
             text,
@@ -265,6 +275,9 @@ impl Document {
             seen: whole.then_some(seen),
             writing: None,
             replaced: None,
+            id: kept::id(),
+            kept: None,
+            undoes_to_disk: false,
         })
     }
 

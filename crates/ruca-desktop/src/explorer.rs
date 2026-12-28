@@ -78,7 +78,7 @@ pub struct Explorer {
     pub(crate) id: copy::Identity,
     scope: sparse::Scope,
     /// The workspace's folder, where Git is asked what it ignores.
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
     /// opened when they lead to a folder inside the workspace.
     hide_ignored: bool,
@@ -747,6 +747,11 @@ impl Explorer {
         self.refresh();
     }
 
+    /// Has the file of an open document looked at beside the frames.
+    pub(crate) fn look_at(&mut self, path: PathBuf) {
+        self.looks.insert(path);
+    }
+
     /// An open document as it is now, without waiting for the next refresh.
     pub(crate) fn current(&mut self, path: &Path) -> Option<&Document> {
         let doc = self.documents.iter_mut().find(|doc| doc.path == path)?;
@@ -939,6 +944,7 @@ impl Explorer {
             .documents
             .iter()
             .any(|d| d.dirty() && d.path.starts_with(path))
+            || self.waits_unsaved(path)
         {
             return Err(io::Error::other(
                 "Save or discard your edits inside it first.",
@@ -1017,14 +1023,12 @@ impl Explorer {
             !read_only && failed == Some(io::ErrorKind::TimedOut)
         };
         if self.expects(&path) {
-            let read = self.read(&path, read_only);
+            let read = self.read_waiting(&path, read_only);
             if late(&read) {
                 self.expect_slowly(&path);
                 return Ok(false);
             }
-            let doc = read?;
-            self.expect_no_more(|file| file == path);
-            self.documents.push(doc);
+            self.documents.push(read?);
             self.active = self.documents.len() - 1;
             return Ok(false);
         }
@@ -1089,6 +1093,9 @@ impl Explorer {
 
     /// Closes the document at `path` unless it has unsaved edits. Reports whether it closed.
     pub fn close_saved(&mut self, path: &Path) -> bool {
+        if self.waits_unsaved(path) {
+            self.open_expected(path);
+        }
         if self.expect_no_more(|file| file == path) {
             return true;
         }

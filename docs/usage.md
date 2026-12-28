@@ -54,6 +54,8 @@ Enter and Escape act on what has the keyboard, or on a menu or dialog in front o
 
 **Settings → General → Desktop recovery** lets you save one recovery copy in your profile. The unencrypted copy contains settings, quick commands, review notes and tab locations. Save your files separately. Unwritten changes and unsent chat text stay outside the copy.
 
+Text that you typed into a file and did not save comes back by itself after a crash, a power cut or a forced quit. See [Unsaved text](#unsaved-text).
+
 If you see **Saving stopped**, the notice says why. After a problem with the disk or permissions, Ruca tries again every few seconds. **Retry saving** does so at once.
 
 If something else changed `desktop.json`, the file with your settings and tabs, Ruca writes nothing until you choose a version. It can have been another Ruca, a sync tool or an editor.
@@ -352,6 +354,16 @@ Previews, issues, pull requests, skills and replies in chat show the HTML that p
 
 A picture from the web does not load until you choose **Load image** on it, also when it is on GitHub. The line in its place names the host. When you load it, that host and any host it forwards to see your IP address, the time and that Ruca asks, but get no cookie, sign-in or referrer. Ruca loads PNG, JPEG, GIF and WebP files up to 10 MB over HTTPS, only from the public internet and never through a proxy. It keeps them in memory and not on the disk, so after a restart they wait for your click again. Choose **Open in browser** for what Ruca does not show: SVG files, such as most status badges, pictures at `http` addresses, and pictures that GitHub shows only to people who are signed in.
 
+#### Unsaved text
+
+About a second after your last key, Ruca writes the unsaved text of a file to the folder `unsaved-files` in its profile, or every few seconds while you type on or if the file is large. If Ruca, or the computer, ends before you save, the next visit to the workspace opens the file with that text and the mark **Unsaved**. Undo leads to what is on disk. If the file changed in the meantime, Undo does not lead there, and Ruca asks as it does when another tool changes a file you edit, and overwrites nothing by itself. If it was deleted, **Overwrite** writes it again. If the workspace is gone, or its disk does not answer, the text stays until you open that workspace again, and **Settings → Chat → Unsaved files** lists it with **Copy text**.
+
+The text is deleted once you save the file, undo the edits or discard them, or delete the workspace with **Force delete**, which names the file. There is no time limit. It is not encrypted; on macOS and Linux only your user account can read it. The recovery copy does not contain it.
+
+Files that can hold secrets by their name are left out, such as `.env`, `credentials`, `secrets.yml`, `kubeconfig`, `.netrc`, `id_rsa` or `*.pem` and `*.key`, and everything in `.ssh`, `.aws`, `.gnupg` and `.kube`, also through a link to such a folder. Other files can hold secrets too, and their unsaved text is kept. Their mark is **Unsaved · not kept**. You see the same mark, and a notice, while the text cannot be written, as on a full disk: it is only in the window then, and Ruca tries again.
+
+To keep nothing, turn off **Settings → Chat → Keep unsaved text of files**. This deletes what is there, after a question if some of it is not open in the window. Text that is damaged or was written by a newer Ruca is left as it is, and a notice names the folder.
+
 ### Review changes
 
 Use **Settings → Input & Editing → Diffs** to select a layout and set word wrap, the default file tree and how to show leading and trailing whitespace changes. In a combined comparison, **Show file tree**, **Collapse All** and **Expand All** adjust the current view. The original patch still determines what gets staged. Inspect the original spacing before staging a change that may include indentation.
@@ -603,7 +615,7 @@ In a message box, a code block between two fences has the colors of its language
 
 A paste of 32 KiB or more becomes a **Pasted text** attachment beside the draft. Choose **Review contents** to read it. The full text is sent in the message. A paste that would put the message over the limit of 128 KiB, or of 64 KiB in a group, becomes the file **Pasted text.txt**, of which the chat keeps a private copy as with **Attach a copy**. It can have up to 16 MiB. **Include as text** puts it into the message after all where it fits, and **Send as a file** makes a file of a **Pasted text** attachment. A shorter paste made for a goal stays in the draft.
 
-To recover unsent text between launches, enable **Settings → Chat → Remember unsent chat text**. The default is off. Ruca keeps up to 128 drafts of 64 KiB each in an unencrypted, private local database. Drafts expire after 30 days. Turning this off deletes the profile’s stored drafts and leaves the text in open composers.
+To recover unsent text between launches, enable **Settings → Chat → Remember unsent chat text**. The default is off. Ruca keeps up to 128 drafts of 64 KiB each in an unencrypted, private local database. Drafts expire after 30 days. Turning this off deletes the profile’s stored drafts and leaves the text in open composers. The unsaved text of files has [a switch of its own](#unsaved-text).
 
 Only text you type or paste is eligible. Attachments, reply selections, a draft with quotes from **Add to chat**, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
 

@@ -2735,12 +2735,15 @@ impl Desktop {
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let mut show_html = false;
         let html = crate::browser::html(&doc.path) && plain;
-        let state = if doc.read_only {
-            Some("Read-only")
+        let (state, state_hint) = if doc.read_only {
+            (Some("Read-only"), None)
         } else if self.note_pictures.saving_into(&doc.path) {
-            Some("Saving picture…")
+            (Some("Saving picture…"), None)
         } else {
-            doc.dirty().then_some("Unsaved")
+            let workspace = self.workspace.as_deref().filter(|_| doc.dirty());
+            workspace
+                .map(|workspace| self.unsaved_files.mark(workspace, doc))
+                .unzip()
         };
         let state = state.map(|state| RichText::new(state).size(12.0).color(p.foreground));
         let switch_label = if preview { "Source" } else { "Preview" };
@@ -3018,7 +3021,10 @@ impl Desktop {
                         }
                     });
                     if let Some(state) = state {
-                        ui.add(Label::new(state).selectable(false));
+                        let state = ui.add(Label::new(state).selectable(false));
+                        if let Some(hint) = state_hint {
+                            state.on_hover_text(hint);
+                        }
                     }
                     path.id
                 })

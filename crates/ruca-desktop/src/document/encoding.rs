@@ -7,7 +7,8 @@ const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 const UTF16_LE_BOM: &[u8] = b"\xff\xfe";
 const UTF16_BE_BOM: &[u8] = b"\xfe\xff";
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 enum Encoding {
     #[default]
     Utf8,
@@ -16,8 +17,8 @@ enum Encoding {
     Utf16Be,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(super) struct Format {
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Format {
     encoding: Encoding,
     pub crlf: bool,
 }
