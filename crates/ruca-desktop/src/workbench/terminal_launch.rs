@@ -405,7 +405,7 @@ impl Desktop {
             }
         };
         if let Some(taken) = launch.taken {
-            taken.done();
+            terminal.quotes(taken);
         }
         tabs.asleep = false;
         // The setting may have changed while the worker was starting.

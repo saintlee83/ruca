@@ -620,6 +620,32 @@ fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn chosen_comments_stay_so_when_the_setup_before_their_agent_fails() -> io::Result<()> {
+    use crate::pulls::{chosen, taken};
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let agent = ["/bin/sh", "-c", "printf '\\033[?2004hready'; read -r _"].map(Into::into);
+    let ctx = egui::Context::default();
+    for (setup, end) in [("printf made", 0), ("printf broken; exit 3", 1)] {
+        let argv = format!("printf waiting; read -r _; {setup}");
+        let argv = crate::after_setup(&argv, agent.clone().into());
+        let session = Stop(store.start(root.path(), &argv, &std::env::current_exe()?)?);
+        let mut pane = Terminal::attach(store.open(session.0.id())?)?;
+        pane.started_with(&argv);
+        pane.quotes(taken(&ctx));
+        until(&mut pane, "waiting");
+        assert_eq!(chosen(&ctx), 1);
+        pane.send_input(b"\r")?;
+        wait(|| {
+            pane.poll();
+            pane.ended || chosen(&ctx) == 0
+        });
+        assert_eq!((chosen(&ctx), pane.ended), (end, end == 1));
+    }
+    Ok(())
+}
+
 /// A pane of `width` by 300 in a window of its own, and what was opened from it.
 fn drawn(
     pane: Terminal,
