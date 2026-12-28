@@ -798,32 +798,42 @@ fn one_text_whose_workspace_is_gone_is_deleted_after_a_question_that_names_it() 
     fs::rename(&project, root.join("away"))?;
     let mut h = start(root)?;
     settings(&mut h);
-    let ask = |h: &mut Window| {
-        let button = "Delete unsaved text of notes";
-        h.get_by_label(button).scroll_to_me();
+    // As it was opened, which can be another way to write the same folder.
+    let opened = PathBuf::from(&found.kept[0].workspace);
+    let button = |file: &str| format!("Delete unsaved text of {}", opened.join(file).display());
+    let ask = |h: &mut Window, file: &str| {
+        let button = button(file);
+        let file = opened.join(file);
+        h.get_by_label(&button).scroll_to_me();
         h.run_steps(8);
-        h.get_by_label(button).click();
+        h.get_by_label(&button).click();
         h.run_steps(3);
-        let file = Path::new("project").join("notes");
         h.get_by_label_contains(&format!("{}, last typed", file.display()));
     };
-    ask(&mut h);
+    ask(&mut h, "notes");
     // Enter takes Cancel.
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert!(h.query_by_label("Delete this unsaved text?").is_none());
     h.state().unsaved_files.worker.settle();
     assert_eq!(texts(root), ["keep me", "typed"]);
-    ask(&mut h);
+    ask(&mut h, "notes");
     h.get_by_label("Delete").click();
     h.run_steps(3);
     h.state().unsaved_files.worker.settle();
     assert_eq!(texts(root), ["keep me"]);
-    assert!(h.query_by_label("Delete unsaved text of notes").is_none());
-    h.get_by_label("Delete unsaved text of other");
-    // It is gone for good.
-    drop(h);
+    assert!(h.query_by_label(&button("notes")).is_none());
+    h.get_by_label(&button("other"));
+    // Its workspace comes back and is opened from elsewhere while the question is there.
+    ask(&mut h, "other");
     fs::rename(root.join("away"), &project)?;
+    h.state_mut().open_workspace(opened.clone(), None);
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete this unsaved text?").is_none());
+    assert_eq!(texts(root), ["keep me"]);
+    // The other one is gone for good.
+    drop(h);
     let h = start(root)?;
     assert_eq!(texts(root), ["keep me"]);
     let left = h.state().unsaved_files.left.iter();

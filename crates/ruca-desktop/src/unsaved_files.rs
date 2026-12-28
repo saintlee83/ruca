@@ -231,13 +231,10 @@ impl Keeper {
         }
     }
 
-    /// Deletes this one text, unless it was opened since.
+    /// Deletes this one text.
     fn delete(&mut self, gone: &Arc<Kept>) {
-        let before = self.left.len();
         self.left.retain(|left| !Arc::ptr_eq(left, gone));
-        if self.left.len() < before {
-            self.worker.remove(gone.names().cloned());
-        }
+        self.worker.remove(gone.names().cloned());
     }
 
     fn switch(&mut self, on: bool) {
@@ -474,7 +471,8 @@ impl Desktop {
                         return;
                     }
                     let delete = ui.small_button("Delete…");
-                    controls::name(&delete, &format!("Delete unsaved text of {}", kept.path));
+                    let name = format!("Delete unsaved text of {}", file.display());
+                    controls::name(&delete, &name);
                     if delete.clicked() {
                         keeper.deleting = Some(kept.clone());
                     }
@@ -490,7 +488,9 @@ impl Desktop {
                 "This deletes the unsaved text of {}, last typed {when}. It is stored nowhere else, and this cannot be undone. The file itself, if it is still there, stays as it is.",
                 Path::new(&kept.workspace).join(&kept.path).display(),
             );
-            let there = keeper.left.iter().any(|left| Arc::ptr_eq(left, &kept));
+            // Another program can have had Ruca open its workspace meanwhile.
+            let there = open != Some(Path::new(&kept.workspace))
+                && keeper.left.iter().any(|left| Arc::ptr_eq(left, &kept));
             let answer = controls::confirm_always(
                 ui.ctx(),
                 "unsaved-file-delete",
@@ -501,7 +501,7 @@ impl Desktop {
             if answer.is_some() || !there {
                 keeper.deleting = None;
             }
-            if let Some(controls::Answer::Confirm { .. }) = answer {
+            if there && matches!(answer, Some(controls::Answer::Confirm { .. })) {
                 keeper.delete(&kept);
             }
         }

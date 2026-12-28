@@ -116,8 +116,15 @@ impl Document {
         let there = found.is_ok();
         let mut doc = match found {
             Ok(doc) => doc,
-            // There is nothing to offer, or its disk does not answer and it can be there still.
-            Err(e) if kept.text.is_empty() || e.kind() == io::ErrorKind::TimedOut => return Err(e),
+            // There is nothing to offer, or it can be there still: its disk does not answer, or
+            // macOS refuses the folder.
+            Err(e)
+                if kept.text.is_empty()
+                    || e.kind() == io::ErrorKind::TimedOut
+                    || crate::refused_folder::is(&e) =>
+            {
+                return Err(e);
+            }
             Err(_) => Self {
                 path: path.to_owned(),
                 real: None,

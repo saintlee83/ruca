@@ -54,7 +54,7 @@ impl Base {
             Ok(self.matches(&file)? && FileIdentity::from_file(file.into_std())? == *self.identity)
         });
         match same {
-            Err(e) if cut_off(&e) || crate::refused_folder::is(&e) => Err(e),
+            Err(e) if cut_off(&e) => Err(e),
             same => Ok(!same.unwrap_or(false)),
         }
     }

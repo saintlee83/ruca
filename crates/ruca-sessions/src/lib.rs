@@ -840,16 +840,20 @@ impl Store {
             loop {
                 // Before its state, so that this is the last one if it has ended.
                 let ended = (session.worker.as_ref()).is_none_or(|w| w.live.strong_count() == 0);
+                // Whoever stops it does not wait for one that cannot begin any more.
+                let stopped = session.stop_requested()?;
                 let info = session.info()?;
                 match info.state {
                     State::Running | State::Exited => return Ok(()),
-                    State::Starting if !ended && Instant::now() < deadline => {
+                    State::Starting if !ended && !stopped && Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(20))
                     }
                     State::Starting | State::Lost => {
                         // It can have begun since.
                         if session.give_up()? {
-                            return Err(if ended {
+                            return Err(if stopped {
+                                io::Error::other("It was stopped before it started.")
+                            } else if ended {
                                 ended_early(replaced)
                             } else {
                                 never_began(wait, replaced)

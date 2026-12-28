@@ -1,7 +1,14 @@
 //! Why Git or the GitHub CLI does not run, and what helps. Ruca runs none of these commands itself.
 use crate::{controls, theme, toast};
 use eframe::egui::{self, RichText, Ui};
-use std::process::Command;
+use std::{
+    io,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+/// How long a program may take to say its version. macOS checks a new one when it first runs.
+const LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Trouble {
@@ -20,7 +27,9 @@ pub(crate) fn trouble(program: &str) -> Option<Trouble> {
     let Some(path) = crate::settings::tool(program) else {
         return Some(Trouble::Missing);
     };
-    match Command::new(path).arg("--version").output() {
+    let mut asked = Command::new(path);
+    asked.arg("--version").stdin(Stdio::null());
+    match ruca_workspace::output_within(&mut asked, LIMIT) {
         Ok(out) if out.status.success() => None,
         Ok(out) => {
             let said = [out.stderr, out.stdout].map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -28,8 +37,26 @@ pub(crate) fn trouble(program: &str) -> Option<Trouble> {
             let said = said.into_iter().find(|text| !text.is_empty());
             Some(said.map_or_else(|| Trouble::Fails(out.status.to_string()), of))
         }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            let none = format!("(no answer within {} seconds)", LIMIT.as_secs());
+            Some(Trouble::Fails(none))
+        }
         Err(e) => Some(Trouble::Fails(e.to_string())),
     }
+}
+
+/// The same once more after the user did something about it: what was installed since can be in a
+/// folder that only a shell started now names.
+pub(super) fn look_again() -> [Option<Trouble>; 2] {
+    // A test does not run the user's shell.
+    #[cfg(all(unix, not(test)))]
+    {
+        use ruca_sessions::chat::shell_env;
+        shell_env::read(|| ());
+        // Waits for it.
+        shell_env::is_set("PATH");
+    }
+    ["git", "gh"].map(trouble)
 }
 
 fn of(said: &str) -> Trouble {
@@ -101,8 +128,9 @@ pub(super) enum Answer {
     CheckAgain,
 }
 
-/// Orca's warning on the empty main area that a tool does not run.
-pub(super) fn card(ui: &mut Ui, tool: &Tool, trouble: &Trouble) -> Option<Answer> {
+/// Orca's warning on the empty main area that a tool does not run. It stays while Ruca is `checking`
+/// again.
+pub(super) fn card(ui: &mut Ui, tool: &Tool, trouble: &Trouble, checking: bool) -> Option<Answer> {
     let p = theme::palette(ui.ctx());
     let Tool { name, url, .. } = tool;
     let (title, body, command) = trouble.told(tool);
@@ -128,9 +156,15 @@ pub(super) fn card(ui: &mut Ui, tool: &Tool, trouble: &Trouble) -> Option<Answer
                 {
                     toast::copy(ui.ctx(), command, "command");
                 }
-                let again = ui.button("Check again");
-                controls::name(&again, &format!("Check {name} again"));
-                if again.clicked() {
+                // Not disabled meanwhile, as it would lose the focus.
+                let (text, spoken) = if checking {
+                    ("Checking…", format!("Checking {name}…"))
+                } else {
+                    ("Check again", format!("Check {name} again"))
+                };
+                let again = ui.button(text);
+                controls::name(&again, &spoken);
+                if again.clicked() && !checking {
                     answer = Some(Answer::CheckAgain);
                 }
                 let dismiss = ui.button("Dismiss");

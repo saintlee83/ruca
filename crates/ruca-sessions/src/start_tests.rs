@@ -69,6 +69,32 @@ fn a_worker_that_begins_after_the_wait_runs_nothing() -> io::Result<()> {
 }
 
 #[test]
+fn a_start_that_is_stopped_is_not_waited_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    // It never takes the session, as one that macOS still checks.
+    let slow = root.path().join("slow");
+    fs::write(&slow, "#!/bin/sh\nexec /bin/sleep 20\n")?;
+    crate::program::executable(&slow)?;
+    let (told, id) = thread::scope(|scope| {
+        let started = scope.spawn(|| store.start(root.path(), &["/bin/ls".into()], &slow));
+        let id = loop {
+            if let Some(info) = store.list()?.first() {
+                break info.id;
+            }
+            assert!(!started.is_finished());
+            thread::sleep(Duration::from_millis(5));
+        };
+        store.open(id)?.stop()?;
+        Ok::<_, io::Error>((started.join().unwrap().err(), id))
+    })?;
+    let told = told.expect("nothing ran").to_string();
+    assert!(told.contains("stopped before it started"), "{told}");
+    assert_eq!(store.open(id)?.info()?.state, State::Failed);
+    Ok(())
+}
+
+#[test]
 fn a_new_program_gets_longer_and_is_not_taken_for_lost_meanwhile() -> io::Result<()> {
     assert_eq!([false, true].map(start_wait), [START_WAIT, LATEST_START]);
     let root = tempfile::tempdir()?;

@@ -25,7 +25,9 @@ pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
     // Nobody waits for it any more, and it can have been started anew.
     let late = now().abs_diff(info.created_ms) > LATEST_START.as_millis() as u64;
     let result = if late {
-        Err(io::Error::other("The background program started too late."))
+        Err(io::Error::other(
+            "Ruca's background program started too late, so nothing was run. Try again.",
+        ))
     } else {
         host(&mut session, boot)
     };

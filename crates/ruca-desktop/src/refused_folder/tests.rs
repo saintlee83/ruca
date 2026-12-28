@@ -3,7 +3,7 @@ use crate::{explorer::Explorer, provision, tests::window};
 use egui_kittest::kittest::Queryable;
 use std::fs;
 
-const WHERE: &str = "System Settings → Privacy & Security → Files and Folders";
+const WHERE: &str = "System Settings → Privacy & Security → Files & Folders";
 
 #[test]
 fn only_places_with_a_switch_of_their_own_are_named() {
@@ -34,6 +34,7 @@ fn an_error_of_another_kind_stays_as_it_is() -> io::Result<()> {
     let said = explain(root.path(), denied());
     assert!(said.to_string().contains(WHERE), "{said}");
     assert_eq!(said.kind(), ErrorKind::PermissionDenied);
+    assert!(is(&said) && !is(&denied()));
     // A disk that does not answer is waited for, which goes by the kind.
     let slow = explain(root.path(), reach::no_answer(root.path()));
     assert_eq!(slow.kind(), ErrorKind::TimedOut);
@@ -122,6 +123,30 @@ fn a_file_and_the_tree_of_a_refused_folder_say_so() -> io::Result<()> {
     let _ = explorer.settle();
     let failed = &explorer.failed[Path::new("inner")];
     assert!(failed.contains(WHERE), "{failed}");
+    Ok(())
+}
+
+#[test]
+fn unsaved_text_of_a_refused_folder_is_not_taken_for_that_of_a_deleted_file() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("note");
+    fs::write(&file, "text")?;
+    let mut explorer = Explorer::open(root.path())?;
+    explorer.preview("note".into())?;
+    explorer.documents[0].text = "typed".into();
+    let kept = explorer.documents[0].keep(root.path(), "one".into(), vec![]);
+    explorer.documents.clear();
+    explorer.expect_kept("note".into(), std::sync::Arc::new(kept.unwrap()));
+    stand_in::refuse(root.path());
+    fs::remove_file(&file)?;
+    assert!(is(&explorer.preview("note".into()).unwrap_err()));
+    // It waits with its text, and opens over the file once that is allowed.
+    assert!(explorer.documents.is_empty() && explorer.kept_of(Path::new("note")).is_some());
+    stand_in::allow(root.path());
+    fs::write(&file, "text")?;
+    explorer.preview("note".into())?;
+    let doc = &explorer.documents[0];
+    assert!(&*doc.text == "typed" && doc.dirty() && !doc.stale);
     Ok(())
 }
 

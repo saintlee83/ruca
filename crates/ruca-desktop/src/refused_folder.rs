@@ -2,6 +2,7 @@
 //! there gives is "Operation not permitted", or what Git makes of that.
 use ruca_workspace::reach;
 use std::{
+    fmt,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
@@ -38,22 +39,34 @@ pub(crate) fn check(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether a read failed in the way that macOS refuses one. Permissions of a file say "Permission
-/// denied" instead.
+/// Whether a read failed in the way that macOS refuses one, also when that is explained already.
+/// Permissions of a file say "Permission denied" instead.
 pub(crate) fn is(error: &io::Error) -> bool {
     const EPERM: i32 = 1;
     cfg!(target_os = "macos") && error.raw_os_error() == Some(EPERM)
+        || error.get_ref().is_some_and(|e| e.is::<Refusal>())
 }
+
+#[derive(Debug)]
+struct Refusal(String);
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 fn refusal(place: &str) -> io::Result<()> {
     let why = format!(
-        "macOS does not let Ruca read {place}. Allow it for Ruca in System Settings → Privacy & Security → Files and Folders, then try again. macOS may ask to reopen Ruca first."
+        "macOS does not let Ruca read {place}. Allow it for Ruca in System Settings → Privacy & Security → Files & Folders, then try again. macOS may ask to reopen Ruca first."
     );
-    Err(io::Error::new(ErrorKind::PermissionDenied, why))
+    Err(io::Error::new(ErrorKind::PermissionDenied, Refusal(why)))
 }
 
 /// The place with a switch of its own there that `folder` is in. Other folders are refused for
-/// reasons that Files and Folders does not change.
+/// reasons that Files & Folders does not change.
 fn place(folder: &Path, home: &Path) -> Option<String> {
     for name in ["Documents", "Desktop", "Downloads"] {
         if folder.starts_with(home.join(name)) {
@@ -79,6 +92,10 @@ pub(crate) mod stand_in {
 
     pub(crate) fn refuse(folder: &Path) {
         REFUSED.lock().unwrap().push(folder.to_owned());
+    }
+
+    pub(crate) fn allow(folder: &Path) {
+        REFUSED.lock().unwrap().retain(|refused| refused != folder);
     }
 
     pub(super) fn has(folder: &Path) -> bool {

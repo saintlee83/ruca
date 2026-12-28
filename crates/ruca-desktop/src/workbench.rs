@@ -1178,10 +1178,10 @@ impl Desktop {
 
     /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
     /// Git is missing.
-    fn landing(&mut self, ui: &mut Ui) {
+    fn landing(&mut self, ui: &mut Ui, top: f32) {
         let p = theme::palette(ui.ctx());
         let [git, gh] = self.tools_run(ui.ctx());
-        ui.add_space((ui.available_height() * 0.28).max(24.0));
+        ui.add_space(top);
         ui.vertical_centered(|ui| {
             ui.add(
                 egui::Image::new(egui::include_image!("../assets/ruca.png"))
@@ -1219,9 +1219,11 @@ impl Desktop {
                 let Some(trouble) = trouble.filter(|_| !*dismissed) else {
                     continue;
                 };
-                match tools::card(ui, &tool, &trouble) {
+                match tools::card(ui, &tool, &trouble, self.trying_tools.is_some()) {
                     Some(tools::Answer::Dismiss) => *dismissed = true,
-                    Some(tools::Answer::CheckAgain) => self.tools_run = None,
+                    Some(tools::Answer::CheckAgain) => {
+                        self.trying_tools = Some(Job::start(ui.ctx(), || Ok(tools::look_again())));
+                    }
                     None => {}
                 }
             }
@@ -1722,7 +1724,10 @@ impl Desktop {
 
     fn contents(&mut self, ui: &mut Ui) {
         let Some(path) = self.workspace.clone() else {
-            self.landing(ui);
+            let top = (ui.available_height() * 0.28).max(24.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| self.landing(ui, top));
             return;
         };
         let shown = self.benches.get(&path);
@@ -5010,6 +5015,36 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Git is installed but does not run");
         h.get_by_label_contains("It says:\ndyld: no");
+        // The card stays until there is an answer.
+        h.get_by_label("Check Git again").click();
+        h.run_steps(1);
+        assert!(h.state().trying_tools.is_some());
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.state_mut().trying_tools = Some(Job::start(&h.ctx, move || {
+            rx.recv().map_err(std::io::Error::other)
+        }));
+        h.run_steps(2);
+        h.get_by_label("Checking Git…").click();
+        h.run_steps(2);
+        h.get_by_label("Git is installed but does not run");
+        let both = Some(tools::Trouble::Fails("line\n".repeat(6)));
+        tx.send([both.clone(), both]).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.state().trying_tools.is_some() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        // Both can be read in a small window.
+        h.set_size(egui::vec2(640.0, 400.0));
+        h.run_steps(3);
+        h.get_by_label("Check GitHub CLI again").scroll_to_me();
+        h.run_steps(20);
+        let last = h.get_by_label("Check GitHub CLI again").rect();
+        assert!(last.top() > 0.0 && last.bottom() <= 400.0, "{last:?}");
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.state_mut().gh_warning_dismissed = true;
+        h.run_steps(3);
         h.get_by_label("Dismiss").click();
         h.run_steps(2);
         assert!(

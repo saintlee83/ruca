@@ -179,7 +179,7 @@ If Ruca cannot read the worktrees of a project, a warning sign follows the proje
 
 #### A folder that macOS refuses
 
-macOS asks before an app reads your Documents, Desktop or Downloads folder, a removable disk or a network volume. After **Don't Allow**, Ruca cannot read a project there, and says so when you add it, on its card, in the file tree and when you open or save a file. Allow the folder for Ruca in **System Settings → Privacy & Security → Files and Folders**, then try again.
+macOS asks before an app reads your Documents, Desktop or Downloads folder, a removable disk or a network volume. After **Don't Allow**, Ruca cannot read a project there, and says so when you add it, on its card, in the file tree and when you open or save a file. Allow the folder for Ruca in **System Settings → Privacy & Security → Files & Folders**, then try again.
 
 #### A project whose disk does not answer
 
