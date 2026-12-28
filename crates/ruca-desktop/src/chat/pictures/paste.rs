@@ -12,7 +12,8 @@ use std::{
 };
 
 pub(super) struct Reservation {
-    owner: Id,
+    /// Where it was pasted. None once it moved to another message box, which takes it as its own.
+    pub(super) owner: Option<Id>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -68,8 +69,13 @@ impl Pictures {
     /// workspace, or account cannot receive the old request.
     pub fn keep_pastes(&mut self, owner: Option<Id>) {
         let before = self.draft.len();
-        self.draft
-            .retain(|pick| pick.paste.as_ref().is_none_or(|p| Some(p.owner) == owner));
+        self.draft.retain_mut(|pick| {
+            let Some(paste) = &mut pick.paste else {
+                return true;
+            };
+            paste.owner = paste.owner.or(owner);
+            owner.is_some() && paste.owner == owner
+        });
         if self.draft.len() != before
             && self
                 .viewer
@@ -139,7 +145,7 @@ impl Pictures {
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let slot = Reservation {
-            owner,
+            owner: Some(owner),
             cancelled: cancelled.clone(),
         };
         let draw = ctx.clone();

@@ -248,8 +248,15 @@ impl Pictures {
         }));
     }
 
-    /// Those chosen for another message come along, however many.
+    /// Those chosen for another message come along, however many, also while they are still read.
     pub fn append(&mut self, mut other: Self) {
+        for paste in other
+            .draft
+            .iter_mut()
+            .filter_map(|pick| pick.paste.as_mut())
+        {
+            paste.owner = None;
+        }
         self.draft.append(&mut other.draft);
     }
 

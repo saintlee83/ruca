@@ -155,7 +155,10 @@ fn a_question_that_ended_gives_back_what_was_attached() -> io::Result<()> {
     let answer = f.answer(&second).unwrap();
     assert_eq!(answer["picked"], json!([{"options":[1],"other":""}]));
 
-    // Only the user puts it into the message.
+    // Only the user puts it into the message. The button moves when the card goes.
+    until(&mut h, "the end of the card", |h| {
+        h.state().asks.card.is_none() && h.state().asks.work.is_none()
+    });
     press(&mut h, "Add to message");
     assert_eq!(h.state().composer(), "My draft\n\nRead this");
     until(&mut h, "the copy", |h| has(h, "Copy · notes.txt · 4 B"));

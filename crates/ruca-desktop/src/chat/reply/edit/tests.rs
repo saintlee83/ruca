@@ -1,13 +1,20 @@
 use super::*;
-use crate::chat::{
-    Provider, Store,
-    documents::tests::{Fixture, Window, wait},
-    drafts::tests::{restart, toggle},
+use crate::{
+    chat::{
+        Provider, Store,
+        documents::tests::{Fixture, Window, wait},
+        drafts::tests::{restart, toggle},
+    },
+    image_decode::fixtures::raster,
 };
 use eframe::egui;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use egui_winit::clipboard;
 use ruca_sessions::chat::files;
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, sync::mpsc, time::Duration};
 
 fn open<'a>(h: &'a mut Window, f: &Fixture) -> &'a mut Chat {
     h.state_mut().conversations.get_mut(&f.id).unwrap()
@@ -173,9 +180,13 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     let mut h = Harness::builder()
         .with_size(egui::vec2(900., 860.))
         .build_ui_state(
-            move |ui, chat: &mut Chat| chat.show(ui, &sessions, &cwd, &mut width, None),
+            move |ui, chat: &mut Chat| {
+                chat.show(ui, &sessions, &cwd, &mut width, None);
+                image_paste::finish_paste_frame(ui.ctx());
+            },
             Chat::of(id),
         );
+    image_paste::install_image_paste(&h.ctx);
     let until = |h: &mut Harness<'_, Chat>, what: &str, done: &dyn Fn(&Chat) -> bool| {
         let end = std::time::Instant::now() + Duration::from_secs(20);
         while !done(h.state()) {
@@ -191,6 +202,26 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     h.run_steps(3);
     h.state_mut().editing.as_mut().unwrap().write("one, better");
     assert_eq!(chats.queue_holds(id)?.len(), 1);
+    // This picture is not read before the edit is back in the message box.
+    let (release, picture) = mpsc::channel();
+    let read = move || picture.recv().map_err(io::Error::other);
+    h.run_steps(1);
+    let words = h
+        .get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+        .next()
+        .unwrap();
+    assert_eq!(
+        words.accesskit_node().value().as_deref(),
+        Some("one, better")
+    );
+    words.focus();
+    h.run_steps(3);
+    image_paste::inject(&h.ctx, Box::new(read));
+    let marker = clipboard::paste_event(&h.ctx, None, false);
+    h.input_mut().events.push(marker.unwrap());
+    h.run_steps(3);
+    let pictures = |edit: &Edit| edit.more.pictures.count();
+    assert_eq!(h.state().editing.as_ref().map(pictures), Some(1));
 
     // Another chat of the pane sees nothing of it, and the message may go meanwhile.
     h.state_mut().open(other);
@@ -201,7 +232,7 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     let held = || chats.queue_holds(id).is_ok_and(|held| held.len() == 1);
     until(&mut h, "the edit", &|chat| {
         let edit = chat.editing.as_ref();
-        edit.is_some_and(|edit| edit.words == "one, better") && held()
+        edit.is_some_and(|edit| edit.words == "one, better" && pictures(edit) == 1) && held()
     });
 
     h.state_mut().open(other);
@@ -211,9 +242,18 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     h.state_mut().open(id);
     until(&mut h, "the words", &|chat| chat.editing.is_none());
     assert_eq!(h.state().composer(), "one, better");
+    h.run_steps(4);
+    assert_eq!(h.state().pictures.count(), 1);
+    assert!(!h.state().pictures.ready());
+    release
+        .send(raster(image::ImageFormat::Png, 13, 17))
+        .unwrap();
+    until(&mut h, "the picture", &|chat| chat.pictures.ready());
+    assert_eq!(h.state().pictures.count(), 1);
     h.state_mut().open(other);
     h.run_steps(4);
     assert_eq!(h.state().composer(), "mine");
+    assert!(h.state().pictures.is_empty());
     Ok(())
 }
 
