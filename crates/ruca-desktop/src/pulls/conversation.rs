@@ -35,6 +35,13 @@ pub(super) struct Conversation {
     rows: HashMap<u64, Vec<usize>>,
     /// Resolved states and reactions were asked for since this page was read.
     marked: bool,
+    /// Tab was pressed in the last frame: only this one tells where the focus went.
+    tabbed: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static ONLY_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A conversation with more entries than this lays out only those near the view.
@@ -208,6 +215,7 @@ impl Conversation {
             markdown: self.markdown,
             rows: self.rows,
             marked: false,
+            tabbed: false,
         }
     }
 
@@ -251,6 +259,7 @@ impl Conversation {
             markdown: Default::default(),
             rows: Default::default(),
             marked: false,
+            tabbed: false,
         }
     }
 
@@ -396,6 +405,11 @@ impl Conversation {
         // More that was read can change the height of what is out of view.
         let read = self.comments.version + self.reviews.version + self.threads.version;
         let many = (items.len() > MANY).then(|| read + marks.known.notes.len() as u64);
+        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
+        let all = std::mem::replace(&mut self.tabbed, tab) || controls::all_needed(ui.ctx());
+        // In a test window there always is a screen reader.
+        #[cfg(test)]
+        let all = all && !ONLY_SEEN.get();
         let timeline = marks.known.timeline.clone().unwrap_or_default();
         let mut between = page.then(|| Between::new(&timeline, "", self.read_until()));
         let mut tools = Tools {
@@ -409,6 +423,7 @@ impl Conversation {
             header,
             url: &url,
             on: &people::item(header),
+            all,
         };
         let spot = if page { Spot::Page } else { Spot::Panel };
         let mut resolved = vec![];
@@ -585,6 +600,7 @@ impl Conversation {
             header,
             url: &url,
             on: &people::item(header),
+            all: true,
         };
         let earlier = outdated(item, rev);
         if resolved || earlier {
@@ -648,6 +664,8 @@ struct Tools<'a> {
     /// The address of the pull request on GitHub.
     url: &'a str,
     on: &'a Item,
+    /// Entries far out of view are drawn, too: Tab or a screen reader may go there.
+    all: bool,
 }
 
 impl Tools<'_> {
@@ -683,15 +701,17 @@ impl Tools<'_> {
     }
 
     /// Draws an entry, or keeps its room while it is far out of view and there are `many`. That
-    /// number changes when its height may have. One with an unsent text is always drawn, or egui
-    /// would take the keyboard from it.
+    /// number changes when its height may have. One with an unsent text or the focus is always drawn,
+    /// or egui would take the keyboard from it.
     fn row(&mut self, ui: &mut Ui, entry: &Entry, spot: Spot, many: Option<u64>) -> Option<Place> {
         let salt = ("pr-entry", entry.key());
         let id = ui.id().with(salt);
         let width = ui.available_width();
         if let Some(read) = many
-            && let Some((size, then)) = ui.data(|data| data.get_temp::<(Vec2, u64)>(id))
+            && let Some((size, then, focus)) = ui.data(|d| d.get_temp::<(Vec2, u64, bool)>(id))
             && (size.x, then) == (width, read)
+            && !focus
+            && !self.all
         {
             let view = ui.clip_rect();
             let near = view.expand2(vec2(0.0, view.height()));
@@ -704,7 +724,13 @@ impl Tools<'_> {
         let shown = ui.push_id(salt, |ui| self.entry(ui, entry, spot));
         if let Some(read) = many {
             let size = vec2(width, shown.response.rect.height());
-            ui.data_mut(|data| data.insert_temp(id, (size, read)));
+            // `read_response` would take the focus from what got it in this frame.
+            let focus = ui.memory(|m| m.focused()).and_then(|held| {
+                ui.ctx()
+                    .viewport(|v| v.this_pass.widgets.get(held).copied())
+            });
+            let focus = focus.is_some_and(|w| shown.response.rect.contains(w.rect.center()));
+            ui.data_mut(|data| data.insert_temp(id, (size, read, focus)));
         }
         shown.inner
     }
