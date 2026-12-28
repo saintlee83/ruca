@@ -1,12 +1,13 @@
 //! What the agent of a chat can be asked for by name, for its `/` list: its skills, and the user's
-//! own commands. The rules are those of Claude Code 2.1.358, Codex 0.180 and OpenCode 1.19, tried
-//! out, and for Copilot those of its documentation.
+//! own commands. The rules are those of the versions named in `places`, tried out.
 //!
 //! All of it is foreign text. Files are only read, a bounded number of them, and none through a
 //! link that leads out of the home folder or the repository.
+use super::places::{Own, Project, reach};
 use super::{codex_plugins, field, plugin_sources, start_of};
 use crate::{chat::hidden, search::fold};
 use ruca_sessions::chat::Provider;
+use ruca_workspace::skill_copy::Place;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -102,109 +103,27 @@ impl Offer {
     }
 }
 
-/// Where an agent keeps what is the user's own.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Homes {
-    home: Option<PathBuf>,
-    /// The agent's own folder, in the home folder or where a variable puts it.
-    own: Option<PathBuf>,
-}
-
-impl Homes {
-    /// To be asked on the window's thread, where a test has its own home folder.
-    pub fn of(agent: Provider) -> Self {
-        let at = crate::terminal::home_folder;
-        Self {
-            home: at(None, ""),
-            own: match agent {
-                Provider::Claude => at(Some("CLAUDE_CONFIG_DIR"), ".claude"),
-                Provider::Codex => at(Some("CODEX_HOME"), ".codex"),
-                Provider::Copilot => at(Some("COPILOT_HOME"), ".copilot"),
-                Provider::OpenCode => {
-                    at(Some("XDG_CONFIG_HOME"), ".config").map(|config| config.join("opencode"))
-                }
-                Provider::Gemini | Provider::Unsupported => None,
-            },
-        }
-    }
-
-    /// The same for a chat whose account has a folder of its own.
-    pub fn with(self, own: Option<PathBuf>) -> Self {
-        Self { own, ..self }
-    }
-
-    fn own(&self, folder: &str) -> Option<Root> {
-        self.root(self.own.as_ref()?.join(folder))
-    }
-
-    fn home(&self, folder: &str) -> Option<Root> {
-        self.root(self.home.as_ref()?.join(folder))
-    }
-
-    /// Many keep their skills elsewhere in the home folder, and link to them.
-    fn root(&self, folder: PathBuf) -> Option<Root> {
-        let inside = [&self.home, &self.own];
-        let inside = inside.into_iter().flatten().cloned().collect();
-        Some(Root { folder, inside })
-    }
-}
-
 /// A folder to read, and the folders a link in it may lead into.
 struct Root {
     folder: PathBuf,
     inside: Vec<PathBuf>,
 }
 
-/// The folders whose files belong to the project of a workspace, the nearest first: up to the top
-/// of its repository.
-struct Project {
-    levels: Vec<PathBuf>,
-    repository: bool,
-}
-
-impl Project {
-    fn of(workspace: &Path, home: Option<&Path>) -> Self {
-        let mut project = Self {
-            levels: vec![],
-            repository: false,
-        };
-        let home = home.and_then(|home| home.canonicalize().ok());
-        let Ok(workspace) = workspace.canonicalize() else {
-            return project;
-        };
-        for folder in workspace.ancestors() {
-            // What is there is the user's own.
-            if Some(folder) == home.as_deref() {
-                break;
-            }
-            project.levels.push(folder.to_owned());
-            if folder.join(".git").exists() {
-                project.repository = true;
-                break;
-            }
-        }
-        project
-    }
-
-    fn top(&self) -> Option<&PathBuf> {
-        self.levels.last().filter(|_| self.repository)
-    }
-
-    /// The `folders` of each level. Without a repository only Claude looks above the workspace.
-    fn roots(&self, folders: &[&str], above: bool) -> Vec<Root> {
-        let levels = if self.repository || above {
-            &self.levels[..]
+impl Root {
+    fn of(place: &Place, own: &Own, agent: Provider, project: &Project) -> Self {
+        let inside = if !place.confined {
+            // Many keep their skills elsewhere in the home folder, and link to them.
+            let folders = [own.home.clone(), own.of(agent), Some(place.base.clone())];
+            folders.into_iter().flatten().collect()
+        } else if project.levels.contains(&place.base) {
+            vec![project.top().unwrap_or(&place.base).clone()]
         } else {
-            &self.levels[..self.levels.len().min(1)]
+            vec![place.base.clone()]
         };
-        let mut roots = vec![];
-        for level in levels {
-            roots.extend(folders.iter().map(|folder| Root {
-                folder: level.join(folder),
-                inside: vec![self.top().unwrap_or(level).clone()],
-            }));
+        Self {
+            folder: place.path(),
+            inside,
         }
-        roots
     }
 }
 
@@ -387,24 +306,39 @@ fn folder_name(root: &Path, names: &[String]) -> Option<String> {
     }
 }
 
-/// The skills wherever they are below `roots`.
-fn nested(roots: Vec<Root>, unnamed: bool) -> Vec<Found> {
+/// The skills below `roots`, as `agent` finds them.
+fn nested(agent: Provider, roots: Vec<Root>) -> Vec<Found> {
+    let (deep, within) = reach(agent);
     let mut found = vec![];
     for root in roots {
-        for (file, names) in below(&root, codex_plugins::MAX_DEPTH, is_skill, None) {
-            let folder = folder_name(&root.folder, &names).filter(|_| unnamed);
-            found.extend(described(file, folder));
+        let mut files = below(&root, deep, is_skill, None);
+        if !within {
+            // What is in the folder of a skill belongs to that.
+            let folders = files.iter().map(|(_, names)| &names[..names.len() - 1]);
+            let skills: BTreeSet<_> = folders.map(<[String]>::to_vec).collect();
+            files.retain(|(_, names)| {
+                !(0..names.len() - 1).any(|deep| skills.contains(&names[..deep]))
+            });
+        }
+        for (file, names) in files {
+            found.extend(described(agent, file, folder_name(&root.folder, &names)));
         }
     }
     found
 }
 
-/// One without a description is left out by all agents but Claude, and one without a name by all
-/// but Codex, which takes its `folder` for that.
-fn described(file: PathBuf, folder: Option<String>) -> Option<Found> {
-    let Head { found, name, .. } = read(file, true)?;
+/// One without a description is left out by all agents but Claude and Copilot, which takes its
+/// first words for that, and one without a name by all but Codex and Copilot, which take its
+/// `folder`.
+fn described(agent: Provider, file: PathBuf, folder: Option<String>) -> Option<Found> {
+    let head = read(file, true)?;
+    let mut found = head.found;
+    if agent == Provider::Copilot && head.name.is_some() {
+        found.about = found.about.or(head.begins);
+    }
     found.about.as_ref()?;
-    let name = name.or(folder)?;
+    let unnamed = matches!(agent, Provider::Codex | Provider::Copilot);
+    let name = head.name.or(folder.filter(|_| unnamed))?;
     Some(Found { name, ..found })
 }
 
@@ -468,29 +402,21 @@ fn claude_files(root: &Root, skills: bool, plugin: Option<&str>) -> Vec<Found> {
     found
 }
 
-fn claude(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
+fn claude(own: &Own, project: &Project, workspace: &Path) -> Vec<Found> {
     let mut found = vec![];
     // The user's own come before the project's, and skills before commands.
-    for (kind, skills) in [("skills", true), ("commands", false)] {
-        let folder = format!(".claude/{kind}");
-        let mut roots: Vec<_> = homes.own(kind).into_iter().collect();
-        roots.extend(project.roots(&[&folder], true));
-        // A linked worktree without the folder has that of the main checkout, which a bare
-        // repository does not have.
-        let top = project.top().filter(|top| !top.join(&folder).exists());
-        roots.extend(
-            top.and_then(|top| codex_plugins::main_checkout(top))
-                .filter(|main| main.join(".git").is_dir())
-                .map(|main| Root {
-                    folder: main.join(&folder),
-                    inside: vec![main],
-                }),
-        );
-        for root in roots {
+    for (kind, folder, skills) in [
+        ("skills", ".claude/skills", true),
+        ("commands", ".claude/commands", false),
+    ] {
+        for place in own.claude_places(project, kind, folder) {
+            let root = Root::of(&place, own, Provider::Claude, project);
             found.extend(claude_files(&root, skills, None));
         }
     }
-    let Some(own) = &homes.own else { return found };
+    let Some(own) = &own.of(Provider::Claude) else {
+        return found;
+    };
     // It says nothing of what a plugin brings.
     let settings = plugin_sources::settings(own, Some(workspace));
     for this in &mut found {
@@ -539,20 +465,14 @@ fn codex_plugin(file: &Path) -> Option<String> {
     })
 }
 
-fn codex(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
-    let mut roots = project.roots(&[".agents/skills", ".codex/skills"], false);
-    // The ones Codex brings itself are in a hidden folder.
-    roots.extend(
-        ["skills", "skills/.system"]
-            .iter()
-            .filter_map(|at| homes.own(at)),
-    );
-    roots.extend(homes.home(".agents/skills"));
-    let mut found = nested(roots, true);
-    let own = homes.own.as_deref();
+fn codex(own: &Own, project: &Project, workspace: &Path) -> Vec<Found> {
+    let mut found = nested(Provider::Codex, roots(own, Provider::Codex, project));
+    let own = own.of(Provider::Codex);
+    let own = own.as_deref();
     for (_, folder) in own.map_or(vec![], |own| codex_plugins::folders(own, Some(workspace))) {
         if let Ok(file) = folder.join("SKILL.md").canonicalize() {
-            found.extend(described(file, folder_name(&folder, &[])));
+            let folder = folder_name(&folder, &[]);
+            found.extend(described(Provider::Codex, file, folder));
         }
     }
     // Codex loads none with a longer name.
@@ -587,50 +507,87 @@ fn codex(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
     found
 }
 
-fn copilot(homes: &Homes, project: &Project, bot: Option<Root>) -> Vec<Found> {
-    let mut roots = project.roots(
-        &[".github/skills", ".agents/skills", ".claude/skills"],
-        false,
-    );
-    roots.extend(homes.own("skills"));
-    // It is not read when a variable names another folder for Copilot.
-    let usual = homes.home.as_ref().map(|home| home.join(".copilot"));
-    if usual == homes.own {
-        roots.extend(homes.home(".agents/skills"));
-    }
-    // It takes a plugin's last.
-    roots.extend(bot);
-    let mut found = nested(roots, false);
-    found.retain(|this| sayable(&this.name) && this.name.chars().count() <= 64);
-    let settings = homes.own.as_ref().map(|own| own.join("settings.json"));
-    let settings = settings.map_or(Value::Null, |file| plugin_sources::json(&file));
-    let off = settings["disabledSkills"].as_array();
+fn copilot(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
+    let places = own.places(Provider::Copilot, project);
+    let personal = places.iter().position(|place| place.folder == "skills");
+    let personal = personal.unwrap_or(places.len());
+    let mut roots = roots(own, Provider::Copilot, project);
+    // A bot's come after the project's and before the user's own.
+    roots.splice(personal..personal, bot);
+    let mut found = nested(Provider::Copilot, roots);
     for this in &mut found {
-        let named = |name: &Value| name.as_str() == Some(this.name.as_str());
-        this.off |= off.is_some_and(|off| off.iter().any(named));
+        // As it is typed.
+        this.name = this.name.split_whitespace().collect::<Vec<_>>().join("-");
     }
+    // Copilot loads none with another name.
+    found.retain(|this| {
+        let named = |c: char| c.is_ascii_alphanumeric() || "-_.:".contains(c);
+        this.name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && this.name.chars().all(named)
+            && this.name.len() <= 64
+    });
+    let settings = own.of(Provider::Copilot);
+    let settings = settings.map(|own| plugin_sources::json(&own.join("settings.json")));
+    switch_off(&mut found, &settings.unwrap_or_default()["disabledSkills"]);
     found
 }
 
-fn open_code(homes: &Homes, project: &Project, bot: Option<Root>) -> Vec<Found> {
-    let folders = [
-        ".opencode/skills",
-        ".opencode/skill",
-        ".claude/skills",
-        ".agents/skills",
-    ];
-    let mut roots = project.roots(&folders, false);
-    roots.extend(["skills", "skill"].iter().filter_map(|at| homes.own(at)));
-    roots.extend(folders.iter().filter_map(|at| homes.home(at)));
+/// Switches off those that the settings of an agent name in `off`, in any letter case.
+fn switch_off(found: &mut [Found], off: &Value) {
+    let off = off.as_array().into_iter().flatten();
+    let off: BTreeSet<_> = off
+        .filter_map(Value::as_str)
+        .map(str::to_lowercase)
+        .collect();
+    for this in found {
+        this.off |= off.contains(&this.name.to_lowercase());
+    }
+}
+
+fn open_code(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
+    let mut roots = roots(own, Provider::OpenCode, project);
     roots.extend(bot);
-    let mut found = nested(roots, false);
+    let mut found = nested(Provider::OpenCode, roots);
+    in_words(&mut found);
+    found
+}
+
+fn gemini(own: &Own, project: &Project) -> Vec<Found> {
+    let mut found = nested(Provider::Gemini, roots(own, Provider::Gemini, project));
+    for this in &mut found {
+        // As Gemini does, so that they can name a file.
+        let no_file = [':', '\\', '/', '<', '>', '*', '?', '"', '|'];
+        this.name = this.name.replace(no_file, "-");
+    }
+    in_words(&mut found);
+    let user = own.of(Provider::Gemini);
+    let project = project.levels.first().map(|level| level.join(".gemini"));
+    let mut on = true;
+    // What the project says of all skills wins, and of single ones both count.
+    for folder in [user, project].into_iter().flatten() {
+        let settings = &plugin_sources::json(&folder.join("settings.json"))["skills"];
+        on = settings["enabled"].as_bool().unwrap_or(on);
+        switch_off(&mut found, &settings["disabled"]);
+    }
+    found.retain(|_| on);
+    found
+}
+
+/// Keeps those that an agent can be asked for in a sentence.
+fn in_words(found: &mut Vec<Found>) {
     // The name goes into a sentence of the user's: no more of it than a name has.
     found.retain(|this| visible(&this.name) && this.name.chars().count() <= 64);
-    for this in &mut found {
-        // It goes by what the skill is for, and lists these too.
+    for this in found {
+        // The agent goes by what the skill is for, and lists these too.
         this.off = false;
     }
-    found
+}
+
+fn roots(own: &Own, agent: Provider, project: &Project) -> Vec<Root> {
+    let places = own.places(agent, project).into_iter();
+    places
+        .map(|place| Root::of(&place, own, agent, project))
+        .collect()
 }
 
 /// Codex's own rule for `$name`, which leaves the names of common variables alone.
@@ -672,18 +629,18 @@ fn codex_form(this: &Found, alone: bool) -> Option<Form> {
 /// the `bot` it is. Reads many files: not for the window's thread.
 pub(crate) fn offers(
     agent: Provider,
-    homes: &Homes,
+    own: &Own,
     workspace: &Path,
     bot: Option<PathBuf>,
 ) -> Vec<Offer> {
-    let project = Project::of(workspace, homes.home.as_deref());
+    let project = Project::of(workspace, own.home.as_deref());
     let bot = bot.map(|folder| Root {
         inside: folder.parent().map(Path::to_owned).into_iter().collect(),
         folder,
     });
     let mut found = match agent {
         Provider::Claude => {
-            let mut found = claude(homes, &project, workspace);
+            let mut found = claude(own, &project, workspace);
             // They are loaded as a plugin of this name.
             found.extend(
                 bot.iter()
@@ -691,23 +648,19 @@ pub(crate) fn offers(
             );
             found
         }
-        Provider::Codex => codex(homes, &project, workspace),
-        Provider::Copilot => copilot(homes, &project, bot),
-        Provider::OpenCode => open_code(homes, &project, bot),
-        // Gemini takes only its own few commands in every kind of turn, and no skill by name.
-        Provider::Gemini | Provider::Unsupported => vec![],
+        Provider::Codex => codex(own, &project, workspace),
+        Provider::Copilot => copilot(own, &project, bot),
+        Provider::OpenCode => open_code(own, &project, bot),
+        // It takes none for one run, so not those of a bot.
+        Provider::Gemini => gemini(own, &project),
+        Provider::Unsupported => vec![],
     };
     // One file can be reached in two ways.
     let mut files = BTreeSet::new();
     found.retain(|this| files.insert(this.file.clone()));
-    let mut names = BTreeMap::<String, usize>::new();
-    for this in &found {
-        *names.entry(this.name.clone()).or_default() += 1;
-    }
-    let home = homes
-        .home
-        .as_ref()
-        .and_then(|home| home.canonicalize().ok());
+    let home = own.home.as_ref().and_then(|home| home.canonicalize().ok());
+    let top = project.top().or(project.levels.first());
+    let top = top.and_then(|top| top.canonicalize().ok());
     let place = |this: &Found| {
         let at = if this.skill {
             this.file.parent()
@@ -715,8 +668,7 @@ pub(crate) fn offers(
             Some(&*this.file)
         };
         let at = at.unwrap_or(&this.file);
-        let top = project.top().or(project.levels.first());
-        let of_project = top.and_then(|top| at.strip_prefix(top).ok());
+        let of_project = top.as_ref().and_then(|top| at.strip_prefix(top).ok());
         let of_home = home.as_ref().and_then(|home| at.strip_prefix(home).ok());
         let text = match (of_project, of_home) {
             (Some(path), _) => crate::slash_path(path).to_string(),
@@ -725,20 +677,32 @@ pub(crate) fn offers(
         };
         line(&text, PLACE).unwrap_or_default()
     };
+    let mut named = BTreeMap::<String, Vec<String>>::new();
+    for this in &found {
+        named
+            .entry(this.name.clone())
+            .or_default()
+            .push(place(this));
+    }
     let mut taken = BTreeSet::new();
     let mut offers = vec![];
     for this in found {
-        let twice = names[&this.name] > 1;
+        let places = &named[&this.name];
+        let twice = places.len() > 1;
         let first = taken.insert(this.name.clone());
         // Codex has them all, the others take the first.
         let form = match agent {
             Provider::Codex => codex_form(&this, !twice),
             _ if !first || this.off => None,
-            Provider::OpenCode => Some(Form::Words),
+            Provider::OpenCode | Provider::Gemini => Some(Form::Words),
             _ => Some(Form::Slash),
         };
         if let Some(form) = form {
-            let place = place(&this);
+            let place = match agent {
+                // It reads them all at once, and the last one read stays.
+                Provider::OpenCode => line(&places.join(" or "), 2 * PLACE).unwrap_or_default(),
+                _ => place(&this),
+            };
             offers.push(this.offer(form, twice, &place));
         }
     }
