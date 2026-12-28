@@ -6,7 +6,6 @@ use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, Metadata};
 use sha2::{Digest, Sha256};
 use std::{
-    borrow::Cow,
     ffi::OsString,
     fs,
     hash::{Hash, Hasher},
@@ -15,7 +14,7 @@ use std::{
 };
 
 /// Git's files for an operation that was started and not finished, per worktree.
-pub(super) const UNFINISHED: [(&str, &str); 7] = [
+const UNFINISHED: [(&str, &str); 7] = [
     ("rebase-merge", "rebase"),
     ("rebase-apply/applying", "git am"),
     ("rebase-apply", "rebase"),
@@ -29,10 +28,50 @@ pub(super) const UNFINISHED: [(&str, &str); 7] = [
 pub const MADE: &str = "made";
 
 /// Files that go for one reason, by their path in the worktree.
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Hash, PartialEq, Eq)]
 pub struct Lost {
     pub kind: &'static str,
     pub files: Vec<String>,
+}
+
+/// How many names a line shows before it counts the rest.
+const NAMED: usize = 3;
+
+/// The first of `total` names.
+pub(super) fn named(first: &[String], total: usize) -> String {
+    let shown = &first[..first.len().min(NAMED)];
+    match total.saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        rest => format!("{} and {rest} more", shown.join(", ")),
+    }
+}
+
+/// The first of them, and how many more there are.
+pub fn some_of(files: &[String]) -> String {
+    named(files, files.len())
+}
+
+impl Lost {
+    /// The line that names them.
+    pub fn line(&self) -> String {
+        let n = self.files.len();
+        let files = if n == 1 { "file" } else { "files" };
+        let what = match self.kind {
+            "hidden" => format!("{n} {files} Git was told not to check, which may hold changes"),
+            kind => format!("{n} {kind} {files}"),
+        };
+        format!("{what}: {}", some_of(&self.files))
+    }
+}
+
+/// The operation that was started and not finished, by Git's files in `data`.
+pub(super) fn unfinished(data: &Path) -> io::Result<Option<&'static str>> {
+    for (file, name) in UNFINISHED {
+        if data.join(file).try_exists()? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
 }
 
 /// Everything a forced deletion of one worktree takes with it, and what stays.
@@ -50,9 +89,13 @@ pub struct ForcePlan {
     pub unfinished: Option<&'static str>,
     /// They stay, no longer nested under it.
     pub children: Vec<PathBuf>,
+    /// They go with it, also those that lose nothing.
+    pub submodules: Vec<submodules::Submodule>,
     index: Vec<u8>,
     checkout: Checkout,
     entries: BTreeMap<PathBuf, Stamp>,
+    /// Git's data of its submodules.
+    modules: BTreeMap<PathBuf, Stamp>,
 }
 
 /// Feeds what is hashed to SHA-256.
@@ -75,8 +118,23 @@ impl ForcePlan {
         sha.0.finalize().into()
     }
 
+    /// Whether files, or anything of a submodule, are lost with it.
+    pub(super) fn loses_files(&self) -> bool {
+        !self.lost.is_empty() || self.submodules.iter().any(submodules::Submodule::loses)
+    }
+
     /// Whether nothing goes that is not in `shown`. Files may be gone since.
     pub fn within(&self, shown: &Self) -> bool {
+        let read = |now: &BTreeMap<PathBuf, Stamp>, was: &BTreeMap<PathBuf, Stamp>| {
+            (now.iter()).all(|(path, stamp)| was.get(path) == Some(stamp))
+        };
+        let known = |now: &submodules::Submodule| {
+            shown.submodules.iter().any(|was| {
+                was.name == now.name
+                    && now.unpushed <= was.unpushed
+                    && now.unfinished == was.unfinished
+            })
+        };
         self.path == shown.path
             && self.checkout == shown.checkout
             && (&self.branch, &self.head) == (&shown.branch, &shown.head)
@@ -85,10 +143,9 @@ impl ForcePlan {
             && self.unfinished == shown.unfinished
             && self.children == shown.children
             && self.index == shown.index
-            && self
-                .entries
-                .iter()
-                .all(|(path, stamp)| shown.entries.get(path) == Some(stamp))
+            && read(&self.entries, &shown.entries)
+            && read(&self.modules, &shown.modules)
+            && self.submodules.iter().all(known)
     }
 }
 
@@ -130,14 +187,13 @@ impl Stamp {
         })
     }
 
-    fn still(&self, m: &Metadata) -> io::Result<bool> {
-        let now = Self::of(m)?;
+    fn still(&self, now: Self) -> bool {
         #[cfg(unix)]
         let now = Self {
             changed: self.changed,
             ..now
         };
-        Ok(*self == now)
+        *self == now
     }
 }
 
@@ -145,20 +201,26 @@ fn names(dir: &Dir) -> io::Result<Vec<OsString>> {
     dir.entries()?.map(|e| Ok(e?.file_name())).collect()
 }
 
-fn at(path: &Path, e: io::Error) -> io::Error {
+pub(super) fn at(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
-/// Every entry below the worktree but its own `.git`. Links are entries, never followed.
-fn walk(dir: &Dir, below: &Path, out: &mut BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
+/// Every entry below the worktree but its own `.git`. Links are entries, never followed. The other
+/// repositories in it go into `inside`, if it is given: within Git's data all belong together.
+fn walk(
+    dir: &Dir,
+    below: &Path,
+    out: &mut BTreeMap<PathBuf, Stamp>,
+    mut inside: Option<&mut BTreeSet<PathBuf>>,
+) -> io::Result<()> {
     let names = names(dir).map_err(|e| at(below, e))?;
     let has = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
     let top = below.as_os_str().is_empty();
-    if !top && (has(".git") || has("HEAD") && has("objects") && has("refs")) {
-        return Err(invalid(format!(
-            "it contains another repository at {}. Move that out first",
-            below.display()
-        )));
+    if let Some(inside) = &mut inside
+        && !top
+        && (has(".git") || has("HEAD") && has("objects") && has("refs"))
+    {
+        inside.insert(below.to_owned());
     }
     #[cfg(unix)]
     let device = cap_std::fs::MetadataExt::dev(&dir.dir_metadata()?);
@@ -187,22 +249,54 @@ fn walk(dir: &Dir, below: &Path, out: &mut BTreeMap<PathBuf, Stamp>) -> io::Resu
         out.insert(path.clone(), stamp);
         if directory {
             let sub = dir.open_dir_nofollow(name).map_err(|e| at(&path, e))?;
-            walk(&sub, &path, out)?;
+            let data = name.eq_ignore_ascii_case(".git");
+            walk(&sub, &path, out, inside.as_deref_mut().filter(|_| !data))?;
         }
     }
     Ok(())
 }
 
+/// Git's data of the submodules of the worktree whose own folder is `admin`.
+fn modules(admin: &Dir) -> io::Result<BTreeMap<PathBuf, Stamp>> {
+    let mut entries = BTreeMap::new();
+    let dir = match admin.open_dir_nofollow("modules") {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(entries),
+        dir => dir.map_err(|e| at(Path::new("modules"), e))?,
+    };
+    walk(&dir, Path::new("modules"), &mut entries, None)?;
+    Ok(entries)
+}
+
+/// Refuses when a program worked in the data of a submodule since it `was` read.
+fn check_modules(admin: &Dir, was: &BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
+    let now = modules(admin)?;
+    let gone = was.keys().find(|path| !now.contains_key(*path));
+    let mut changed = now
+        .iter()
+        .filter(|(path, now)| !(was.get(*path)).is_some_and(|was| was.still((*now).clone())));
+    match changed.next().map(|(path, _)| path).or(gone) {
+        Some(path) => Err(invalid(format!(
+            "the Git data of its submodules was changed meanwhile and is still there ({})",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Deletes exactly the entries that were read, and takes each out of `left` once it is gone.
 fn clear(dir: &Dir, below: &Path, left: &mut BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
-    for name in names(dir).map_err(|e| at(below, e))? {
+    let mut names = names(dir).map_err(|e| at(below, e))?;
+    // A submodule that stops partway can still be read.
+    names.sort_by_key(|name| name == ".git");
+    for name in names {
         if below.as_os_str().is_empty() && name == ".git" {
             continue;
         }
         let path = below.join(&name);
         let gone = (|| {
             let meta = dir.symlink_metadata(&name)?;
-            if !left.get(&path).map_or(Ok(false), |s| s.still(&meta))? {
+            let now = Stamp::of(&meta)?;
+            if !left.get(&path).is_some_and(|s| s.still(now)) {
                 return Err(invalid("it was added or changed meanwhile"));
             }
             Ok(meta.is_dir())
@@ -289,19 +383,22 @@ fn read(path: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     )
 }
 
-fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
-    let status = read(
-        path,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--ignored",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ],
-    )?;
+/// What of the checkout at `path` is in no commit, as the Git of `read` says.
+pub(super) fn lost(
+    path: &Path,
+    index: &[u8],
+    read: impl FnOnce(&[&str]) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<Lost>> {
+    let status = read(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--ignored",
+        "--untracked-files=all",
+        // The files of a submodule are looked at apart, without what its configuration names.
+        "--ignore-submodules=dirty",
+    ])?;
     let kinds = ["staged", "changed", "untracked", "ignored", "hidden", MADE];
     let mut kinds = kinds.map(|kind| Lost {
         kind,
@@ -331,14 +428,6 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
     (kinds[3].files, kinds[5].files) = made::apart(path, ignored, index);
     kinds[4].files = hidden(path, index);
     Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
-}
-
-/// The submodules the index lists.
-pub(super) fn submodules(index: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
-    let rows = index.split(|b| *b == 0);
-    rows.filter(|row| row.get(1..).is_some_and(|row| row.starts_with(b" 160000 ")))
-        .filter_map(|row| row.splitn(2, |b| *b == b'\t').nth(1))
-        .map(String::from_utf8_lossy)
 }
 
 /// Files marked assume-unchanged or skip-worktree, in which Git reports no change.
@@ -417,20 +506,12 @@ impl Store {
         // Also refuses a path that is a link, or that this repository's Git no longer points to.
         let checkout = Checkout::read(&p.path, path)?;
         let admin = admin(path)?;
-        match fs::read_dir(admin.join("modules")).map(|mut rows| rows.next().is_some()) {
-            Ok(true) => return refuse("it contains submodules with their own Git data"),
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => (),
-        }
-        let mut unfinished = None;
-        for (file, name) in UNFINISHED {
-            if unfinished.is_none() && admin.join(file).try_exists()? {
-                unfinished = Some(name);
-            }
-        }
         // Files first: one that changes while Git reads differs from its stamp at the next read.
         let mut entries = BTreeMap::new();
-        walk(&scoped::root(path)?, Path::new(""), &mut entries)?;
+        let mut inside = BTreeSet::new();
+        let root = scoped::root(path)?;
+        walk(&root, Path::new(""), &mut entries, Some(&mut inside))?;
+        let modules = modules(&own_admin(path, &checkout)?)?;
         let index = read(path, &["ls-files", "--stage", "-v", "-z"])?;
         Ok(ForcePlan {
             path: path.to_owned(),
@@ -438,12 +519,14 @@ impl Store {
             only_logged: branch::only_in_own_log(&p.path, path, Some(&head))?,
             branch: plan.workspace.branch,
             head,
-            lost: lost(path, &index)?,
-            unfinished,
+            lost: lost(path, &index, |args| read(path, args))?,
+            unfinished: unfinished(&admin)?,
             children: plan.children,
+            submodules: submodules::read(path, &index, &inside)?,
             index: Sha256::digest(&index).to_vec(),
             checkout,
             entries,
+            modules,
         })
     }
 
@@ -481,22 +564,35 @@ impl Store {
             |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
         let all = files(&left);
         // Git's own file goes last, so a deletion that stops leaves the worktree listed.
-        let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| take(path, root));
+        let cleared = clear(&root, Path::new(""), &mut left)
+            .and_then(|()| check_modules(&admin, &shown.modules))
+            .and_then(|()| take(path, root));
         if let Err(e) = cleared {
             let left = match files(&left) {
                 0 => String::new(),
                 n => format!(" {n} of {all} files are left in {}.", path.display()),
             };
+            let parts = match shown.submodules.is_empty() {
+                true => "",
+                false => " Its submodules can be there in part.",
+            };
             return Err(io::Error::other(format!(
-                "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched."
+                "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched.{parts}"
             )));
         }
         // What `git worktree remove` does last.
-        admin.remove_open_dir_all().map_err(|e| {
-            io::Error::other(format!(
-                "The files are deleted, but Git kept the worktree: {e}"
-            ))
-        })?;
+        let modules = match shown.modules.is_empty() {
+            true => Ok(()),
+            // If the rest fails, what is left holds nothing that dropping it must protect.
+            false => admin.rename("modules", &admin, "ruca-deleted"),
+        };
+        modules
+            .and_then(|()| admin.remove_open_dir_all())
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "The files are deleted, but Git kept the worktree: {e}"
+                ))
+            })?;
         Ok(self.record_removed(p, path).err().map(|e| e.to_string()))
     }
 

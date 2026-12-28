@@ -272,12 +272,6 @@ pub fn read(
     let head = head.ok_or_else(|| invalid("it has no commit yet"))?;
     let index = git.read(&["ls-files", "--stage", "-v", "-z"])?;
     let admin = force::admin(path)?;
-    let mut unfinished = None;
-    for (file, name) in force::UNFINISHED {
-        if unfinished.is_none() && admin.join(file).try_exists()? {
-            unfinished = Some(name);
-        }
-    }
     let landed = match target {
         Some(target) => git
             .landed(target, &head, branch.as_deref())
@@ -291,8 +285,8 @@ pub fn read(
         ignored,
         made,
         hidden: force::hidden(path, &index).len(),
-        submodules: force::submodules(&index).next().is_some(),
-        unfinished,
+        submodules: submodules::listed(&index).next().is_some(),
+        unfinished: force::unfinished(&admin)?,
         locked: admin.join("locked").try_exists()?,
         only_here: force::only_here(&project.path, &head, branch.as_deref())?,
         landed,

@@ -51,6 +51,26 @@ pub(in crate::sidebar) fn window(root: &Path) -> io::Result<(Window, Workspace)>
     Ok((h, topic))
 }
 
+/// Gives the worktree at `path` a submodule `lib`, all of which is on its remote.
+pub(in crate::sidebar) fn submodule(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    let lib = root.join("lib");
+    if !lib.exists() {
+        fs::create_dir(&lib)?;
+        git(&lib, &["init", "-q", "-b", "main"])?;
+        fs::write(lib.join("code"), "one")?;
+        git(&lib, &["add", "."])?;
+        git(&lib, &["commit", "-qm", "initial"])?;
+    }
+    let from = lib.to_str().unwrap();
+    let add = ["submodule", "--quiet", "add", "--force", from, "lib"];
+    git(
+        path,
+        &[&["-c", "protocol.file.allow=always"][..], &add].concat(),
+    )?;
+    git(path, &["commit", "-qm", "lib"])?;
+    Ok(path.join("lib"))
+}
+
 fn ask(h: &mut Window, workspace: &Workspace) -> io::Result<()> {
     let app = h.state_mut();
     let project = app.project.clone().unwrap();
@@ -391,5 +411,33 @@ fn text_kept_of_a_worktree_that_is_not_open_is_named_and_goes_with_it() -> io::R
     until(&mut h, |h| h.state().prompt.is_none());
     assert!(!topic.path.exists());
     until(&mut h, |_| kept() == 0);
+    Ok(())
+}
+
+#[test]
+fn force_delete_names_the_work_in_a_submodule() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let lib = submodule(root.path(), &topic.path)?;
+    fs::write(lib.join("note"), "mine")?;
+    git(&lib, &["checkout", "-q", "--detach"])?;
+    git(
+        &lib,
+        &["commit", "-q", "--allow-empty", "-m", "a late idea"],
+    )?;
+    git(&lib, &["checkout", "-q", "main"])?;
+    ask(&mut h, &topic)?;
+    assert!(says(&h, "Its submodule lib holds work that is only here."));
+    assert!(h.query_by_label("Delete").is_none());
+    until(&mut h, offered);
+    assert!(says(&h, "Submodule lib: 1 untracked file: note"));
+    assert!(says(&h, "1 commit is on none of its remotes") && says(&h, "a late idea"));
+    assert!(says(
+        &h,
+        "1 submodule goes with it, Git data included: lib."
+    ));
+    press(&mut h, "Force delete");
+    until(&mut h, |h| h.state().prompt.is_none());
+    assert!(!topic.path.exists() && root.path().join("lib/code").exists());
     Ok(())
 }

@@ -840,3 +840,29 @@ fn an_unmerged_branch_is_ticked_one_by_one_and_the_confirmation_waits_for_no_ans
     assert!(says(&h, "git branch second ") && says(&h, "git branch third "));
     Ok(())
 }
+
+#[test]
+fn a_worktree_with_a_submodule_goes_once_what_is_lost_with_it_was_named() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, at) = worktrees(root.path(), &[])?;
+    let app = h.state();
+    let (project, path) = (app.project.clone().unwrap(), &at["topic"]);
+    let lib = force_delete::tests::submodule(root.path(), path)?;
+    let plan = || run::plan(&app.store, &app.sessions, &project, path, &[]);
+    let delete = |approval: &[u8; 32]| {
+        let (store, sessions) = (&app.store, &app.sessions);
+        run::delete(store, sessions, &project, path, &[], approval, None)
+    };
+    let shown = plan()?;
+    assert!(shown.lost.is_empty());
+    let named = "1 submodule goes with it, Git data included: lib.";
+    assert!(shown.stays.iter().any(|line| line == named));
+    fs::write(lib.join("note"), "mine")?;
+    let kept = delete(&shown.approval);
+    assert!(matches!(kept, run::Outcome::Kept(why) if why.contains("changed since")));
+    let shown = plan()?;
+    assert_eq!(shown.lost, ["Submodule lib: 1 untracked file: note"]);
+    assert_eq!(delete(&shown.approval), run::Outcome::Deleted(None));
+    assert!(!path.exists());
+    Ok(())
+}

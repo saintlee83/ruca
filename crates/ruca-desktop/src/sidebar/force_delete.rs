@@ -6,11 +6,13 @@ use super::{
 };
 use crate::job::Job;
 use ruca_sessions::{State, Uuid, chat::archive_script::Failed};
-use ruca_workspace::lineage::force::{ForcePlan, MADE};
+pub(super) use ruca_workspace::lineage::force::some_of as names;
+use ruca_workspace::lineage::{
+    force::{ForcePlan, Lost, MADE},
+    submodules::Submodule,
+};
 use std::sync::Arc;
 
-/// How many names a line shows before it counts the rest.
-const NAMED: usize = 3;
 const TOAST: &str = "worktree-force-deleted";
 
 enum Step {
@@ -123,28 +125,10 @@ pub(super) fn stop_first(
     Ok(())
 }
 
-pub(super) fn names(files: &[String]) -> String {
-    let named = files[..files.len().min(NAMED)].join(", ");
-    match files.len().saturating_sub(NAMED) {
-        0 => named,
-        rest => format!("{named} and {rest} more"),
-    }
-}
-
 /// The lines that say what goes and what stays.
 pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
-    let mut lines = vec![];
-    for lost in plan.lost.iter().filter(|lost| lost.kind != MADE) {
-        let n = lost.files.len();
-        let what = match lost.kind {
-            "hidden" => format!(
-                "{} Git was told not to check, which may hold changes",
-                plural(n, "file", "files")
-            ),
-            kind => plural(n, &format!("{kind} file"), &format!("{kind} files")),
-        };
-        lines.push(format!("{what}: {}", names(&lost.files)));
-    }
+    let lost = plan.lost.iter().filter(|lost| lost.kind != MADE);
+    let mut lines: Vec<_> = lost.map(Lost::line).collect();
     if !held.unsaved.is_empty() {
         lines.push(format!(
             "{} with unsaved edits in open tabs: {}",
@@ -155,6 +139,7 @@ pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     if let Some(operation) = plan.unfinished {
         lines.push(format!("An unfinished {operation}"));
     }
+    lines.extend(plan.submodules.iter().flat_map(Submodule::losses));
     lines.extend(own_log(plan.only_logged));
     if !held.terminals.is_empty() {
         lines.push(format!(
@@ -167,11 +152,27 @@ pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
 
 /// The line that names what goes, too, and that a build makes again. No file in it is told apart.
 pub(super) fn made(plan: &ForcePlan) -> Option<String> {
-    let made = plan.lost.iter().find(|lost| lost.kind == MADE)?;
-    Some(format!(
-        "Build output goes too, with every file in it: {}",
-        names(&made.files)
-    ))
+    let own = plan.lost.iter().filter(|lost| lost.kind == MADE);
+    let mut made: Vec<_> = own.flat_map(|lost| lost.files.clone()).collect();
+    made.extend(plan.submodules.iter().flat_map(Submodule::made));
+    (!made.is_empty()).then(|| {
+        format!(
+            "Build output goes too, with every file in it: {}",
+            names(&made)
+        )
+    })
+}
+
+/// The line that names the submodules that go. What is lost with one has a line of its own.
+pub(super) fn modules(submodules: &[Submodule]) -> Option<String> {
+    let all: Vec<_> = submodules.iter().map(|module| &*module.name).collect();
+    (!all.is_empty()).then(|| {
+        format!(
+            "{} with it, Git data included: {}.",
+            plural(all.len(), "submodule goes", "submodules go"),
+            all.join(", ")
+        )
+    })
 }
 
 pub(super) fn rescue(plan: &ForcePlan) -> Option<String> {
@@ -217,7 +218,8 @@ pub(super) fn loose(commits: u64) -> String {
     )
 }
 
-/// The lines that say what stays. The first is the branch's, for a worktree that is on one.
+/// The lines that say what stays, and which submodules do not. The first is the branch's, for a
+/// worktree that is on one.
 pub(super) fn stays(plan: &ForcePlan) -> Vec<String> {
     let mut lines = vec![];
     match (&plan.branch, plan.only_here) {
@@ -229,6 +231,7 @@ pub(super) fn stays(plan: &ForcePlan) -> Vec<String> {
         (None, 0) => lines.push("Its commits stay: other branches or tags hold them.".into()),
         (None, _) => (),
     }
+    lines.extend(modules(&plan.submodules));
     if !plan.children.is_empty() {
         lines.push(format!(
             "{} no longer nested under it.",

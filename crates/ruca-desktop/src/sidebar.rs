@@ -4167,6 +4167,9 @@ impl Desktop {
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
+                            for line in deletion::submodules(plan, &[]) {
+                                quiet(ui, line);
+                            }
                             for line in deletion::logs(plan, &[]) {
                                 ui.colored_label(p.destructive, line);
                             }
@@ -4185,12 +4188,13 @@ impl Desktop {
                             if plan.workspace.branch.is_none() {
                                 quiet(ui, "It is on no branch.".into());
                             }
-                            if plan.submodules {
-                                quiet(
-                                    ui,
-                                    "It holds submodules, and Git does not remove such a worktree."
-                                        .into(),
-                                );
+                            let losing = plan.submodules.iter().filter(|m| m.loses());
+                            for module in losing {
+                                let name = &module.name;
+                                quiet(ui, format!("Its submodule {name} holds work that is only here."));
+                            }
+                            if let Some(why) = &plan.submodules_unread {
+                                quiet(ui, format!("Its submodules cannot be checked: {why}."));
                             }
                             if !plan.children.is_empty() {
                                 quiet(
@@ -4222,6 +4226,9 @@ impl Desktop {
                                 }
                                 quiet(ui, deletion::go_too(along, terminals_below));
                                 along.show_below(ui);
+                                for line in deletion::submodules(plan, &along.below) {
+                                    quiet(ui, line);
+                                }
                                 for line in deletion::logs(plan, &along.below) {
                                     ui.colored_label(p.destructive, line);
                                 }
