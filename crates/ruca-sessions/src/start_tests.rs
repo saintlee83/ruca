@@ -85,8 +85,11 @@ fn a_start_that_is_stopped_is_not_waited_for() -> io::Result<()> {
             assert!(!started.is_finished());
             thread::sleep(Duration::from_millis(5));
         };
+        let asked = Instant::now();
         store.open(id)?.stop()?;
-        Ok::<_, io::Error>((started.join().unwrap().err(), id))
+        let told = started.join().unwrap().err();
+        assert!(asked.elapsed() < START_WAIT / 2, "{:?}", asked.elapsed());
+        Ok::<_, io::Error>((told, id))
     })?;
     let told = told.expect("nothing ran").to_string();
     assert!(told.contains("stopped before it started"), "{told}");

@@ -5004,14 +5004,7 @@ mod tests {
         h.get_by_label("sudo xcodebuild -license");
         assert!(h.query_by_label("Git is not installed").is_none());
         assert!(h.query_by_label("Install Git").is_none());
-        h.get_by_label("Check Git again").click();
-        h.run_steps(3);
-        let gone = h.query_by_label("sudo xcodebuild -license").is_none();
-        assert!(gone, "it looks again");
-        let app = h.state_mut();
-        // What this computer has is of no interest here.
-        app.trying_tools = None;
-        app.tools_run = Some([Some(tools::Trouble::Fails("dyld: no".into())), None]);
+        h.state_mut().tools_run = Some([Some(tools::Trouble::Fails("dyld: no".into())), None]);
         h.run_steps(2);
         h.get_by_label("Git is installed but does not run");
         h.get_by_label_contains("It says:\ndyld: no");

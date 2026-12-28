@@ -829,7 +829,10 @@ fn one_text_whose_workspace_is_gone_is_deleted_after_a_question_that_names_it() 
     fs::rename(root.join("away"), &project)?;
     h.state_mut().open_workspace(opened.clone(), None);
     h.state_mut().page = crate::Page::Settings;
-    h.run_steps(3);
+    // At once, also while the file is still read.
+    h.run_steps(1);
+    assert!(h.state().unsaved_files.deleting.is_none());
+    h.run_steps(2);
     assert!(h.query_by_label("Delete this unsaved text?").is_none());
     assert_eq!(texts(root), ["keep me"]);
     // The other one is gone for good.
