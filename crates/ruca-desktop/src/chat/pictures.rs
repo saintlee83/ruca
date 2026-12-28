@@ -2,6 +2,7 @@
 //! their own conversation only when a tile or its viewer is visible.
 
 mod data;
+mod kept;
 mod mark;
 pub(super) mod media;
 pub(crate) mod out;
@@ -116,6 +117,9 @@ fn failure(why: &str) -> (&str, bool) {
 }
 
 struct Draft {
+    id: Uuid,
+    /// What its draft had of it, for as long as it is not read.
+    kept: Option<super::drafts::Piece>,
     paste: Option<paste::Reservation>,
     data: Load<Ready>,
     notes: Vec<Note>,
@@ -234,6 +238,8 @@ impl Pictures {
                     })
             });
             self.draft.push(Draft {
+                id: Uuid::new_v4(),
+                kept: None,
                 paste: None,
                 data: Load::Reading(job),
                 notes: Vec::new(),
@@ -251,6 +257,8 @@ impl Pictures {
             self.parked.entry(chat).or_default()
         };
         draft.extend(pictures.into_iter().map(|picture| Draft {
+            id: Uuid::new_v4(),
+            kept: None,
             paste: None,
             data: Load::Ready(picture.0),
             notes: Vec::new(),
@@ -483,6 +491,8 @@ impl Pictures {
             self.media.copied();
             viewer = Viewer::new(Gallery::Draft, self.draft.len());
             self.draft.push(Draft {
+                id: Uuid::new_v4(),
+                kept: None,
                 paste: None,
                 data: Load::Ready(picked),
                 notes: Vec::new(),

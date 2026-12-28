@@ -373,6 +373,16 @@ impl Catalog {
         self.panel.closed = closed;
     }
 
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if let Some(needs) = &self.needs {
+            needs.unsent(places);
+        }
+        if let Some(hand_over) = &self.hand_over {
+            hand_over.unsent(places);
+        }
+        self.panel.unsent(places);
+    }
+
     pub(crate) fn panels_closed(&self) -> &BTreeSet<Uuid> {
         &self.panel.closed
     }

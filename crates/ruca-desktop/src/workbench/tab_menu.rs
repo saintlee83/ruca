@@ -536,6 +536,10 @@ impl Desktop {
             }
             tab => {
                 if let Tab::File(file) = tab {
+                    if let Err(e) = ruca_workspace::reach::answers(workspace) {
+                        self.error = Some(e.to_string());
+                        return;
+                    }
                     if !workspace.join(file).is_file() {
                         return;
                     }

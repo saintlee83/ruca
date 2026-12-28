@@ -14,7 +14,7 @@ cargo run --locked -p ruca-desktop
 2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New workspace** to work on a separate branch.
 3. A first visit to an empty workspace opens one shell. Use <kbd>+</kbd> in either group to open a terminal, installed agent, chat, browser or Markdown note there. Ruca restores the last workspace and its selected tabs, panes and open files. A workspace you left empty stays empty.
 
-On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app, and asks first if a file has unsaved changes, text for GitHub is unsent, or your settings and tabs could not be saved. A running terminal can stay alive and reconnect when you return.
+On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app, and asks first if a file has unsaved changes, if you wrote something that is neither sent nor kept, or if your settings and tabs could not be saved. A running terminal can stay alive and reconnect when you return.
 
 Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. The steps for a browser tab and a task source stay done. Ruca looks for a task source while the guide or the wizard is open: a sign-in that GitHub accepts, or a key for Linear. The step for the setup script is done when a Git project has a local script, or when you allowed the script of its repository to always run. **Review setup** reopens the first-launch wizard. The optional Tasks step says which GitHub sign-in Ruca uses, or how to get one, and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
@@ -52,7 +52,9 @@ Enter and Escape act on what has the keyboard, or on a menu or dialog in front o
 
 ### Desktop recovery
 
-**Settings → General → Desktop recovery** lets you save one recovery copy in your profile. The unencrypted copy contains settings, quick commands, review notes and tab locations. Save your files separately. Unwritten changes and unsent chat text stay outside the copy.
+**Settings → General → Desktop recovery** lets you save one recovery copy in your profile. The unencrypted copy contains settings, quick commands, review notes and tab locations. Save your files separately. Unwritten changes and unsent chat text stay outside the copy; Ruca keeps [unsent messages](#unsent-messages) in a file of their own.
+
+Text that you typed into a file and did not save comes back by itself after a crash, a power cut or a forced quit. See [Unsaved text](#unsaved-text).
 
 If you see **Saving stopped**, the notice says why. After a problem with the disk or permissions, Ruca tries again every few seconds. **Retry saving** does so at once.
 
@@ -179,6 +181,8 @@ A project can be on a network share that is gone or on a disk that sleeps. Ruca 
 
 - After a few seconds the project says **Its disk does not answer**. Ruca keeps its workspaces, tabs and settings, and asks again by itself. **Retry** asks at once.
 - If you open such a workspace, the one you are in stays open until the disk answers, and a notice says what Ruca waits for. You can go on working meanwhile. **Stop waiting** ends the wait, and so does opening something else. While a form or a dialog is open, nothing opens over it. After about 20 seconds Ruca gives up and says so. Unsaved text is asked about only once the disk has answered.
+- The disk of the open workspace can fall silent too. A notice says so, and the window goes on: you can use other workspaces, chats and settings, and quit. Files, Git status and pictures stay as they were read last. **Retry** in the notice asks the disk at once. Ruca also asks by itself, and reads everything again once the disk answers.
+- Meanwhile a file that you open gets its tab, and its text appears once the disk gives it. A file that cannot be saved keeps its edits in the window, and Ruca says that it is not saved. Autosave goes on once the disk answers. If a save had already begun, it can still reach the disk later. **Don't Save** stops it, unless the file is being replaced at that moment. Before Ruca quits, it asks about edits that are not saved, as always.
 - If a disk answers slowly, the form for a new workspace offers the setup script that Ruca last read from the project. What the form shows is what runs.
 - A project that Ruca cannot read for another reason keeps the workspaces that were last read in its list, with a mark whose card names the reason.
 
@@ -354,6 +358,16 @@ When you rename or move a note, or a folder with notes, in the explorer or by it
 Previews, issues, pull requests, skills and replies in chat show the HTML that people use in GitHub’s Markdown: sections that open and close (`<details>`), pictures with the size they ask for, keys, raised and lowered text, line breaks, headings, lists and quotes. A table written in HTML appears as lines of text. Comments (`<!-- … -->`) are hidden, any other tag is shown as text, and nothing in it runs. An agent that you start from an issue or a review still gets what is hidden: Ruca tells you when there is a comment, and you can read and change the prompt before you send it. Point at a link in a preview, a comment or a reply to see where it leads. Find opens closed sections while it searches.
 
 A picture from the web does not load until you choose **Load image** on it, also when it is on GitHub. The line in its place names the host. When you load it, that host and any host it forwards to see your IP address, the time and that Ruca asks, but get no cookie, sign-in or referrer. Ruca loads PNG, JPEG, GIF and WebP files up to 10 MB over HTTPS, only from the public internet and never through a proxy. It keeps them in memory and not on the disk, so after a restart they wait for your click again. Choose **Open in browser** for what Ruca does not show: SVG files, such as most status badges, pictures at `http` addresses, and pictures that GitHub shows only to people who are signed in.
+
+#### Unsaved text
+
+About a second after your last key, Ruca writes the unsaved text of a file to the folder `unsaved-files` in its profile, or every few seconds while you type on or if the file is large. If Ruca, or the computer, ends before you save, the next visit to the workspace opens the file with that text and the mark **Unsaved**. Undo leads to what is on disk. If the file changed in the meantime, Undo does not lead there, and Ruca asks as it does when another tool changes a file you edit, and overwrites nothing by itself. If it was deleted, **Overwrite** writes it again. If the workspace is gone, or its disk does not answer, the text stays until you open that workspace again, and **Settings → Chat → Unsaved files** lists it with **Copy text**.
+
+The text is deleted once you save the file, undo the edits or discard them, or delete the workspace with **Force delete**, which names the file. There is no time limit. It is not encrypted; on macOS and Linux only your user account can read it. The recovery copy does not contain it.
+
+Files that can hold secrets by their name are left out, such as `.env`, `credentials`, `secrets.yml`, `kubeconfig`, `.netrc`, `id_rsa` or `*.pem` and `*.key`, and everything in `.ssh`, `.aws`, `.gnupg` and `.kube`, also through a link to such a folder. Other files can hold secrets too, and their unsaved text is kept. Their mark is **Unsaved · not kept**. You see the same mark, and a notice, while the text cannot be written, as on a full disk: it is only in the window then, and Ruca tries again.
+
+To keep nothing, turn off **Settings → Chat → Keep unsaved text of files**. This deletes what is there, after a question if some of it is not open in the window. Text that is damaged or was written by a newer Ruca is left as it is, and a notice names the folder.
 
 ### Review changes
 
@@ -581,7 +595,7 @@ Stop finds the programs a turn started. A program that detaches itself on purpos
 
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again. To change the order, drag a message by the handle at its start, or reach the handle with Tab and press the Up and Down arrows. While a message is being edited in another window, the order stays as it is.
 
-While you edit a queued message you can also take off its pictures and files and add others, also by dropping them on the chat, or by dragging them from Explorer to the message. **Save** puts all of it in the queue at once. If you open another chat before you save, the edit waits with its chat, and the message can go in the meantime. When the message went or changed first, your edit comes into the message box of that chat, and a message says so. An edit that was open when Ruca ended comes back there too if **Remember unsent chat text** is on.
+While you edit a queued message you can also take off its pictures and files and add others, also by dropping them on the chat, or by dragging them from Explorer to the message. **Save** puts all of it in the queue at once. If you open another chat before you save, the edit waits with its chat, and the message can go in the meantime. When the message went or changed first, your edit comes into the message box of that chat, and a message says so. An edit that was open when Ruca ended comes back there too, unless **Remember unsent chat text** is off.
 
 With **Settings → Chat → Queue follow-ups** on, Enter queues a message while the agent works. Command+Enter on macOS or Ctrl+Enter elsewhere sends one message into the running turn instead, where the agent can take it. With an empty message box it sends the first queued message now.
 
@@ -625,10 +639,6 @@ In a message box, a code block between two fences has the colors of its language
 
 A paste of 32 KiB or more becomes a **Pasted text** attachment beside the draft. Choose **Review contents** to read it. The full text is sent in the message. A paste that would put the message over the limit of 128 KiB, or of 64 KiB in a group, becomes the file **Pasted text.txt**, of which the chat keeps a private copy as with **Attach a copy**. It can have up to 16 MiB. **Include as text** puts it into the message after all where it fits, and **Send as a file** makes a file of a **Pasted text** attachment. A shorter paste made for a goal stays in the draft.
 
-To recover unsent text between launches, enable **Settings → Chat → Remember unsent chat text**. The default is off. Ruca keeps up to 128 drafts of 64 KiB each in an unencrypted, private local database. Drafts expire after 30 days. Turning this off deletes the profile’s stored drafts and leaves the text in open composers.
-
-Only text you type or paste is eligible. Attachments, reply selections, a draft with quotes from **Add to chat**, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
-
 To take back a message in a chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation. What each agent needs for this, and what Gemini no longer knows afterwards, is listed below. Chats of bots, groups, automations and agent runs can't go back, nor can imported ones.
 
 To bring back what the rewind took away, choose **Undo rewind** in the line over the message box. The messages with their pictures and files are then in the chat as before, and the agent goes on from the last one. The message goes from the composer again, unless you changed it there. You can undo a rewind until the chat goes on: when the agent gets your next message, with another rewind or with a cleared context. A message that never reached the agent, because it could not start, leaves the undo in place. You can also do it after you closed the chat or Ruca, for 30 days at most, and a fork made in between changes nothing. Send or delete queued messages first. While it can be undone, what the rewind took away stays in Ruca’s private database, where no chat, search or export shows it. When the chat goes on or the 30 days are over, Ruca deletes for good what it kept. If you want something gone sooner, clear the context of the chat or send the next message. An undo can't be undone itself, but you can rewind again.
@@ -654,6 +664,18 @@ To try something else without losing where you are, choose **Fork from this resp
 The new chat has the same model, effort, fast mode, permission mode, account and Plan mode, but no goal. If the context was cleared before that reply, the new chat starts after that. It has its own copies of the pictures and files in its messages, so they stay when you rewind the original, and forking needs room for them on the disk. There are no file snapshots for the turns that came along, so rewinding one of those takes back only the chat. Files in the workspace are not copied: both chats work in the same folder.
 
 Forking has the same limits as **Rewind to here**: Claude must not have summarized the conversation after that reply or be doing so, also not before you send the first message in the new chat, and Codex must be 0.180.0 or later. If a reply can't be forked, Ruca says why and makes no chat. Chats with other agents, imported ones, and those of bots, groups, automations and agent runs can't be forked.
+
+#### Unsent messages
+
+What you write in a message box and do not send survives quitting, a crash and an update, with the pictures and pasted texts in it. This also goes for the messages of groups and for the edit of a queued message. A file from your disk is kept as its path and the way you chose to send it. If the file changed since, choose again. The draft is gone from the disk once you send or empty it, and an attachment once you take it off.
+
+The drafts are in the folder `chat-drafts` of your profile. Only your user account can read it on macOS and Linux, but it is not encrypted. **Settings → Chat → Remember unsent chat text** shows the folder and turns this off. After you confirm, that deletes all drafts there and leaves the text in open message boxes. If you turned it off in an earlier version, it stays off. The unsaved text of files has [a switch of its own](#unsaved-text).
+
+Ruca keeps up to 128 drafts of 64 KiB each, and 256 MiB of attachments. A draft goes after 30 days in which you did not open its chat. If you close the tab of a new chat, its draft goes too; until Ruca ends, reopening the tab brings it back. Deleting a workspace deletes the drafts of its new chats, and deleting a group the drafts of its threads. A message for a bot comes back with that bot, but a new chat does not keep the agent and model you chose: check them before you send. Not kept are also drafts and attachments with recognizable credentials, the message you selected to reply to, the goal mode, and prompts that Ruca wrote and you did not change. The message box says when a draft is not kept. Other private text can still be saved, so avoid typing secrets.
+
+If two windows show the same draft, only one of them can send it: the other says that the message was already sent. Send it there once more if you want it twice.
+
+Before Ruca quits or restarts for an update, one dialog lists where you wrote something that is neither sent nor kept: message boxes whose draft is not kept, answers to an agent, text for GitHub, issues for Linear and Jira, commit messages, bots, automations, the form of a new workspace, notes on web pages, and other open editors. Blank fields and unchanged templates do not count. Notes on a diff are saved, and unsaved files are asked about after that.
 
 #### Skills and your own commands
 
@@ -887,7 +909,7 @@ In **Tasks**, choose GitHub, GitLab, Linear, or Jira. In GitHub Issues, Origin a
 
 **Filters** beside the search field of GitHub issues and pull requests has lists of authors, labels and assignees, and for pull requests of reviewers. Type to find a name, and choose it to add it to the search, or choose it again to take it out. The choice is written into the search field as GitHub expects it, such as `label:"help wanted"`, so you can go on by hand. Ruca reads the names when you open a list and keeps them for five minutes. GitHub only gives the list of people and labels to accounts that may see it. Without it, type the name and press Enter. The authors are the people who can be assigned, and those who wrote what the list has shown so far.
 
-Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. They are not kept on disk: before Ruca quits or restarts, it lists where text for GitHub is still unsent and asks. If you unregister a project while editing in a combined list, you can copy or discard an orphaned issue draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
+Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. They are not kept on disk: before Ruca quits or restarts, it [lists what is still unsent](#unsent-messages) and asks. If you unregister a project while editing in a combined list, you can copy or discard an orphaned issue draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
 
 On a wide list, click a column heading to sort the current page, click again to reverse, and click a third time for provider order. Open a PR’s checks from its row. An authenticated account can load check summaries for the page in one request. An unverified result stays unlabeled until you inspect the checks.
 

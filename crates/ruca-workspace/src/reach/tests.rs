@@ -312,3 +312,117 @@ fn a_window_does_not_wait_long_for_the_project_list_and_changes_nothing() -> io:
     assert!(store.list()?.is_empty());
     Ok(())
 }
+
+/// As long as the app waits: a busy computer can need most of it for a healthy folder.
+const WINDOW: Duration = Duration::from_secs(3);
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < limit, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_window_does_not_wait_again_for_a_disk_that_is_known_to_be_silent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, project) = repository(root.path())?;
+    let (path, there) = (&project.path, project.path.canonicalize()?);
+    quickly(WINDOW, || {
+        assert_eq!(real(path).unwrap(), there);
+        assert_eq!(within(path, || 7).unwrap(), 7);
+    });
+    let away = Away::new(path)?;
+    quickly(WINDOW, || {
+        assert!(!silent(path));
+        assert_eq!(answers(path).unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(silent(path));
+        // A window asks this in each frame, and that would be five minutes.
+        let began = Instant::now();
+        let (begun, ran) = mpsc::channel();
+        for _ in 0..100 {
+            let begun = begun.clone();
+            let refused = within(path, move || begun.send(()));
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::TimedOut);
+            // Where it is stays known.
+            assert_eq!(real(path).unwrap(), there);
+        }
+        assert!(began.elapsed() < Duration::from_secs(60));
+        assert!(ran.try_recv().is_err() && probes(path) == 1);
+    });
+    away.end()?;
+    // Nobody has to ask for that.
+    until("it answers again", || !silent(path));
+    quickly(WINDOW, || assert_eq!(within(path, || 8).unwrap(), 8));
+    Ok(())
+}
+
+#[test]
+fn work_that_takes_too_long_goes_on_beside_the_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().to_owned();
+    let (go, wait) = mpsc::channel();
+    let (done, ended) = mpsc::channel();
+    quickly(WINDOW, || {
+        let work = move || {
+            let given: i32 = wait.recv().unwrap();
+            done.send(given).unwrap();
+        };
+        assert_eq!(within(&path, work).unwrap_err().kind(), ErrorKind::TimedOut);
+    });
+    go.send(7).unwrap();
+    assert_eq!(ended.recv_timeout(Duration::from_secs(60)).unwrap(), 7);
+    // The disk itself has answered: only this was slow.
+    until("it is not taken for silent", || !silent(&path));
+    // A folder that is somewhere else since is found there.
+    let (link, other) = (path.join("link"), path.join("other"));
+    fs::create_dir(&other)?;
+    std::os::unix::fs::symlink(&path, &link)?;
+    quickly(WINDOW, || {
+        assert_eq!(real(&link).unwrap(), path.canonicalize().unwrap());
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        until("it is asked again", || {
+            real(&link).unwrap() == other.canonicalize().unwrap()
+        });
+    });
+    // Another thread waits for the disk and asks it each time.
+    fs::remove_file(&link)?;
+    assert_eq!(real(&link).unwrap_err().kind(), ErrorKind::NotFound);
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_moved_long_after_the_last_answer_is_not_taken_for_the_old_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let folders = ["one", "two"].map(|name| root.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder)?;
+    }
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&folders[0], &link)?;
+    quickly(WINDOW, || {
+        assert_eq!(real(&link).unwrap(), folders[0].canonicalize().unwrap());
+        // What a frame asks takes no thread each time.
+        let answers = || held(&ASKED).get(&link).unwrap().answers;
+        let before = answers();
+        for _ in 0..100 {
+            answered(&link).unwrap();
+        }
+        assert!(answers() - before < 50);
+        let old = || {
+            let mut asked = held(&ASKED);
+            let real = asked.get_mut(&link).unwrap().real.as_mut();
+            real.unwrap().1 = Instant::now().checked_sub(FRESH).unwrap();
+        };
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&folders[1], &link).unwrap();
+        old();
+        assert_eq!(real(&link).unwrap(), folders[1].canonicalize().unwrap());
+        fs::remove_file(&link).unwrap();
+        old();
+        assert_eq!(real(&link).unwrap_err().kind(), ErrorKind::NotFound);
+    });
+    Ok(())
+}

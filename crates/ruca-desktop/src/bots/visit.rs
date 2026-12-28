@@ -182,7 +182,7 @@ impl Desktop {
             return Err(io::Error::other("This bot is no longer available."));
         }
         let (project, workspace) = self.bot_owner(&visit.folder)?;
-        if workspace.canonicalize()? != bot.cwd {
+        if ruca_workspace::reach::real(&workspace)? != bot.cwd {
             return Err(io::Error::other("This bot’s folder has moved."));
         }
         let (session, title, home, fresh, seen) = match visit.target {

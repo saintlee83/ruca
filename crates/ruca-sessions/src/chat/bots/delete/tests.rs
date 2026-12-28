@@ -95,7 +95,7 @@ impl Fixture {
             .map(|_| ())
     }
 
-    fn delete(&self) -> io::Result<Vec<Uuid>> {
+    fn delete(&self) -> io::Result<Vec<(Uuid, PathBuf)>> {
         let shown = self.chats.review_bot_deletion(self.bot)?;
         self.chats.delete_bot(self.bot, &shown)
     }
@@ -279,7 +279,9 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     let before = its(f.naming(&[other.to_string()]));
     assert!(before.len() > 12, "{before:?}");
 
-    let gone: BTreeSet<_> = chats.delete_bot(bot, &shown)?.into_iter().collect();
+    let gone = chats.delete_bot(bot, &shown)?;
+    assert!(gone.iter().all(|(_, cwd)| *cwd == folder), "{gone:?}");
+    let gone: BTreeSet<_> = gone.into_iter().map(|(chat, _)| chat).collect();
     assert_eq!(gone, BTreeSet::from([blank, never]));
     assert_eq!(chats.bot(bot).unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(chats.bots()?.iter().all(|row| row.id == other));

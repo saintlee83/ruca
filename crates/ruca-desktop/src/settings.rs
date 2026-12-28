@@ -216,6 +216,7 @@ impl Pane {
                 crate::chat::drafts::CHANGED_FILES,
                 crate::chat::behavior::OPENED_PULLS,
                 crate::chat::drafts::LABEL,
+                crate::unsaved_files::LABEL,
                 crate::chat::naming::LABEL,
                 crate::chat::behavior::PERMISSION,
                 crate::chat::behavior::CONTINUE_LIMITS,
@@ -456,7 +457,7 @@ impl Pane {
                 "agent default arguments model claude codex installed hooks status working waiting done"
             }
             Self::Chat => {
-                "chat restore drafts unsent text local save private privacy file changes per turn changed files edits names title agent"
+                "chat restore drafts unsent unsaved editor crash recover text local save private privacy file changes per turn changed files edits names title agent"
             }
             Self::Bots => "bot settings home chat permissions hidden pictures avatar sidebar",
             Self::Git => "branch prefix username",
@@ -1315,6 +1316,7 @@ impl Desktop {
             Pane::Bots => self.bot_settings(ui),
             Pane::Chat => {
                 self.chat_settings(ui);
+                self.unsaved_file_settings(ui);
                 group(ui, "Behavior", |ui| {
                     crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
                     // Windows gives an app the user's variables itself.

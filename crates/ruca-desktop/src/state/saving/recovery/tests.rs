@@ -67,7 +67,7 @@ fn recovery_verifies_the_original_and_keeps_its_bytes_before_replacing_it() -> i
     assert!(!locked);
     assert_eq!(saved.settings.terminal_font_size, 18.);
     assert_eq!(saved.settings.quick_commands[0].text, "cargo check");
-    assert!(!saved.settings.remember_chat_text);
+    assert!(saved.settings.remember_chat_text);
     assert_eq!(saved.page, Page::Workbench);
     assert!(saved.workspaces["project"] == copy_with_tabs().workspaces["project"]);
     assert_eq!(archived(dir)?, [broken.to_vec()]);

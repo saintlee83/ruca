@@ -1,7 +1,8 @@
 //! A value computed off the UI thread and collected by the frame loop.
 
 use eframe::egui;
-use std::{io, sync::mpsc};
+use ruca_workspace::reach;
+use std::{io, path::Path, sync::mpsc};
 
 pub struct Job<T>(mpsc::Receiver<io::Result<T>>);
 
@@ -25,10 +26,36 @@ impl<T: Send + 'static> Job<T> {
         Self(rx)
     }
 
+    /// The same for work on the disk with the folder at `path`, which does not begin while that does
+    /// not answer: what hangs in it might never end.
+    #[cfg_attr(test, track_caller)]
+    pub fn on(
+        ctx: &egui::Context,
+        path: &Path,
+        work: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> Self {
+        let path = path.to_owned();
+        Self::start(ctx, move || {
+            reach::answers(&path)?;
+            work()
+        })
+    }
+
     /// Lets the work end first, for at most `limit`, when nothing will poll any more.
     pub fn settle(&self, limit: std::time::Duration) -> Option<io::Result<T>> {
         let ended = self.0.recv_timeout(limit);
         ended.map_or_else(|_| self.poll(), Some)
+    }
+
+    /// Lets work on the disk with the folder at `path` end first, however long it takes, unless
+    /// that disk does not answer.
+    pub fn settle_on(&self, path: &Path) -> Option<io::Result<T>> {
+        loop {
+            let ended = self.settle(crate::reach::LIMIT);
+            if ended.is_some() || reach::answers(path).is_err() {
+                return ended;
+            }
+        }
     }
 
     /// The result once the work is done, `None` while it runs. Drop the job after it reports:
@@ -130,5 +157,38 @@ mod tests {
         assert_eq!(wait(&failed).unwrap_err().to_string(), "no");
         let died = Job::<u8>::start(&ctx, || panic!("worker died"));
         assert!(wait(&died).unwrap_err().to_string().contains("stopped"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn work_on_a_silent_disk_neither_begins_nor_holds_up_the_end() -> io::Result<()> {
+        use crate::reach::tests::{Away, profile, quickly};
+        let root = tempfile::tempdir()?;
+        profile(root.path(), &["alpha"], "alpha")?;
+        let path = root.path().join("alpha");
+        let ctx = egui::Context::default();
+        // It ends, and its result counts, however long it takes on a disk that answers.
+        let slow = || {
+            std::thread::sleep(crate::reach::LIMIT + Duration::from_secs(1));
+            Ok(7)
+        };
+        let slow = Job::start(&ctx, slow);
+        let disk = &path;
+        quickly(move || assert_eq!(slow.settle_on(disk).unwrap().unwrap(), 7));
+
+        let away = Away::new(&path)?;
+        let (go, wait) = mpsc::channel::<()>();
+        let hangs = Job::start(&ctx, move || wait.recv().map_err(io::Error::other));
+        quickly(move || assert!(hangs.settle_on(disk).is_none()));
+        let (begun, ran) = mpsc::channel();
+        let asked = Job::on(&ctx, &path, move || {
+            begun.send(()).map_err(io::Error::other)
+        });
+        let refused = asked.settle(Duration::from_secs(60)).unwrap();
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(ran.try_recv().is_err());
+        away.end()?;
+        drop(go);
+        Ok(())
     }
 }

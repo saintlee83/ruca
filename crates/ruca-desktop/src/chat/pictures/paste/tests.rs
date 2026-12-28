@@ -622,7 +622,6 @@ fn consecutive_ime_in_a_split_keeps_the_saved_draft_and_paste_target_scoped() ->
     use crate::chat::drafts::tests::body;
     let root = tempfile::tempdir()?;
     let (mut h, _) = window(root.path(), true)?;
-    h.state_mut().settings.remember_chat_text = true;
     focus(&mut h, 0);
     h.input_mut().events.push(Event::Text("**".into()));
     h.run_steps(3);
@@ -653,7 +652,7 @@ fn consecutive_ime_in_a_split_keeps_the_saved_draft_and_paste_target_scoped() ->
     assert!(!used.load(Ordering::Acquire));
     assert_eq!(draft(&h, 0).composer(), "**한글**");
     assert!(draft(&h, 0).pictures.is_empty() && draft(&h, 0).pending.is_none());
-    assert_eq!(body(&h).as_deref(), Some("**"));
+    assert_eq!(body(&h).as_deref(), Some("**한글**"));
     assert_eq!(h.ctx.memory(|m| m.focused()), draft(&h, 0).composer_input);
     h.input_mut().events.extend([
         Event::Ime(ImeEvent::Commit("글**".into())),

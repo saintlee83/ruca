@@ -171,7 +171,7 @@ impl Pane {
             let (side, turn) = (side.clone(), Arc::downgrade(reads));
             let (root, module) = (worktree.to_owned(), submodule.map(str::to_owned));
             let path = path.to_owned();
-            self.reading = Some(Job::start(ctx, move || {
+            self.reading = Some(Job::on(ctx, worktree, move || {
                 let _turn = turn;
                 picture::read(&root, module.as_deref(), &side, &path).map(Arc::from)
             }));

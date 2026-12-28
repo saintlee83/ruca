@@ -62,6 +62,25 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, limit: usize) 
 }
 
 impl NewBot {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        let now = self.role();
+        let words = |role: &Role| {
+            let more = [&role.watches, &role.does, &role.reports].map(Clone::clone);
+            (role.purpose.clone(), more.map(Option::unwrap_or_default))
+        };
+        let (purpose, more) = words(&now);
+        let changed = match &self.edit {
+            Some((bot, _)) => words(&bot.role) != (purpose, more),
+            None => {
+                let template = TEMPLATES.iter().any(|(_, _, text)| *text == purpose);
+                !purpose.is_empty() && !template || more.iter().any(|text| !text.is_empty())
+            }
+        };
+        if changed {
+            places.push(crate::unsent::titled("Bot", &now.name));
+        }
+    }
+
     pub(super) fn for_bot(bot: Bot, notifications: Notifications) -> io::Result<Self> {
         Ok(Self {
             edit: Some((bot.clone(), bot.role.revision()?)),
@@ -534,3 +553,6 @@ impl Desktop {
         self.bot_list.invalidate();
     }
 }
+
+#[cfg(test)]
+mod tests;

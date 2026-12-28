@@ -134,7 +134,7 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
     let ready = db
         .query_row(
-            "SELECT count(*)=40 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=41 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
@@ -144,7 +144,8 @@ pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
               'turns_finished','schedule_local_zones','chat_forks','chat_options_fast',
               'bot_settings_fast','chat_tool_outputs','chat_turn_retries','chat_rewind_undos',
               'chat_cli_sessions','schedule_run_setups','turns_steered','chat_unsent_files',
-              'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded','chats_of_folder')",
+              'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded','chats_of_folder',
+              'chat_sent_drafts')",
             [],
             |r| r.get(0),
         )
@@ -184,6 +185,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::outputs::schema(&tx)?;
     super::retries::schema(&tx)?;
     super::attachments::added(&tx)?;
+    super::sent_drafts::schema(&tx)?;
     // A window asks every few seconds which turns finished. Without it each look reads every
     // turn ever stored, as the time stands behind the steps in a row.
     // `chats_of_folder`: without it a look at one folder's chats goes through those of all others.

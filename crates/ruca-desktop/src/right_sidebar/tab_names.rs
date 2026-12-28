@@ -65,8 +65,12 @@ impl Desktop {
                 continue;
             }
             if let Some(explorer) = &mut self.explorer {
+                let kept = explorer.kept_of(&told);
                 if explorer.expects(&told) && explorer.close_saved(&told) {
-                    explorer.expect(path.clone());
+                    match kept {
+                        Some(kept) => explorer.expect_kept(path.clone(), kept),
+                        None => explorer.expect(path.clone()),
+                    }
                 }
                 let at = |path: &Path| explorer.documents.iter().position(|doc| doc.path == path);
                 match (at(&told), at(&path)) {

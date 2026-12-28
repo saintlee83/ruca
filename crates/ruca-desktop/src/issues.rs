@@ -443,6 +443,13 @@ impl Tasks {
         {
             pulls.unsent(places);
         }
+        let linear = parked().filter_map(|kept| kept.linear.as_deref());
+        linear
+            .chain([&self.linear])
+            .for_each(|tasks| tasks.unsent(places));
+        let jira = parked().filter_map(|kept| kept.jira.as_deref());
+        jira.chain([&self.jira])
+            .for_each(|tasks| tasks.unsent(places));
         for projects in parked().filter_map(|kept| kept.projects.as_deref()) {
             projects.unsent(places);
         }

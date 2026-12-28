@@ -9,6 +9,7 @@ use crate::{
     theme,
 };
 use cap_std::fs::Dir;
+use ruca_workspace::reach;
 use std::{
     collections::BTreeSet,
     io::{self, Read},
@@ -236,6 +237,7 @@ impl Explorer {
                     "Choose a folder listed for this sparse checkout.",
                 ));
             }
+            reach::answers(&self.path)?;
             // Check again after the menu click. A path can become a symlink
             // or disappear between discovery and the user's choice.
             copy::same_root(&self.root, &self.path)?;
@@ -262,6 +264,10 @@ impl Explorer {
         }
         if let Some(result) = self.scope.pending.as_ref().and_then(Job::poll) {
             self.scope.pending = None;
+            if (result.as_ref()).is_err_and(|e| e.kind() == io::ErrorKind::TimedOut) {
+                // Its disk does not answer: the root stays, and is asked for again.
+                self.scope.checked = false;
+            }
             if self.scope.checked {
                 let was_sparse = self.scope.choices.is_some();
                 self.scope.choices = match result {
@@ -304,7 +310,7 @@ impl Explorer {
             let path = self.path.clone();
             let root = self.root.try_clone()?;
             self.scope.checked = true;
-            self.scope.pending = Some(Job::start(ctx, move || discover(&path, &root)));
+            self.scope.pending = Some(Job::on(ctx, &self.path, move || discover(&path, &root)));
         }
         Ok(())
     }

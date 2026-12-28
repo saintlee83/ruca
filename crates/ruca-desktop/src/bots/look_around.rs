@@ -360,7 +360,7 @@ impl Desktop {
         }
         let folder = self.sessions.chats()?.bot(bot)?.cwd;
         let workspace = self.workspace.clone().unwrap_or_default();
-        if workspace.canonicalize().ok().as_ref() != Some(&folder) {
+        if ruca_workspace::reach::real(&workspace).ok().as_ref() != Some(&folder) {
             return Err(io::Error::other(
                 "This file is in the bot’s own workspace. Open the bot’s Home Chat first, then the file.",
             ));

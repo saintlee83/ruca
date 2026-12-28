@@ -117,7 +117,9 @@ pub(crate) fn path_menu(ui: &mut Ui, worktree: &Path, path: &str) -> bool {
         crate::toast::copy(ui.ctx(), path.to_owned(), "relative path");
         ui.close();
     }
-    let there = full.symlink_metadata().is_ok();
+    let there = crate::watch::known(ui.ctx(), worktree, "entry", full.clone(), |path| {
+        path.symlink_metadata().is_ok()
+    });
     let reveal = ui
         .add_enabled(there, egui::Button::new(crate::sidebar::REVEAL))
         .on_disabled_hover_text("This file is not in the workspace now.");
@@ -293,6 +295,12 @@ impl View {
         let reading = self.pending.is_some();
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
+            // The patch stays while its disk does not answer, and is asked for again.
+            let kept = matches!(self.patch, Some(Ok(_)));
+            if kept && result.is_err() && ruca_workspace::reach::silent(workspace) {
+                self.generation = None;
+                return ctx.request_repaint();
+            }
             // A newer write supersedes an in-flight read. Coalesce refreshes
             // and never publish the obsolete patch, even for a single frame.
             if self.generation == Some(generation) {
@@ -339,7 +347,7 @@ impl View {
             let target = self.target.clone();
             let path = workspace.to_owned();
             self.generation = Some(generation);
-            self.pending = Some(Job::start(ctx, move || target.read(&path)));
+            self.pending = Some(Job::on(ctx, workspace, move || target.read(&path)));
         }
     }
 }

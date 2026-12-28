@@ -187,6 +187,10 @@ impl Desktop {
             );
             return None;
         }
+        if let Err(e) = ruca_workspace::reach::answers(&row.cwd) {
+            self.error = Some(e.to_string());
+            return None;
+        }
         if !row.cwd.is_dir() {
             self.error = Some("The session’s original folder is unavailable.".into());
             return None;

@@ -833,7 +833,7 @@ impl Desktop {
     }
 
     /// Brings back the tab closed last.
-    fn reopen_closed(&mut self, ctx: &egui::Context, workspace: &Path) {
+    pub(crate) fn reopen_closed(&mut self, ctx: &egui::Context, workspace: &Path) {
         use crate::tabs::ClosedTab;
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
@@ -887,16 +887,15 @@ impl Desktop {
     /// Orca's Open Markdown...: a Markdown file of the workspace, picked from disk.
     pub(crate) fn open_picked_markdown(&mut self, workspace: &Path, second: bool, picked: PathBuf) {
         // The editor opens files of the workspace, by their place in it.
-        let inside = workspace.canonicalize().ok().and_then(|root| {
-            Some(
-                picked
-                    .canonicalize()
-                    .ok()?
-                    .strip_prefix(root)
-                    .ok()?
-                    .to_owned(),
-            )
+        let root = workspace.to_owned();
+        let inside = ruca_workspace::reach::within(workspace, move || {
+            let (root, picked) = (root.canonicalize().ok()?, picked.canonicalize().ok()?);
+            Some(picked.strip_prefix(root).ok()?.to_owned())
         });
+        let inside = match inside {
+            Ok(inside) => inside,
+            Err(e) => return self.error = Some(e.to_string()),
+        };
         match inside {
             Some(path) => {
                 self.next = Some(Navigation::FileInGroup {
@@ -2590,6 +2589,10 @@ impl Desktop {
         else {
             return;
         };
+        if let Err(e) = ruca_workspace::reach::answers(workspace) {
+            self.error = Some(e.to_string());
+            return;
+        }
         let scope = crate::terminal::LinkWorkspace {
             path: workspace,
             root: &explorer.root,
@@ -2732,12 +2735,15 @@ impl Desktop {
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let mut show_html = false;
         let html = crate::browser::html(&doc.path) && plain;
-        let state = if doc.read_only {
-            Some("Read-only")
+        let (state, state_hint) = if doc.read_only {
+            (Some("Read-only"), None)
         } else if self.note_pictures.saving_into(&doc.path) {
-            Some("Saving picture…")
+            (Some("Saving picture…"), None)
         } else {
-            doc.dirty().then_some("Unsaved")
+            let workspace = self.workspace.as_deref().filter(|_| doc.dirty());
+            workspace
+                .map(|workspace| self.unsaved_files.mark(workspace, doc))
+                .unzip()
         };
         let state = state.map(|state| RichText::new(state).size(12.0).color(p.foreground));
         let switch_label = if preview { "Source" } else { "Preview" };
@@ -3015,7 +3021,10 @@ impl Desktop {
                         }
                     });
                     if let Some(state) = state {
-                        ui.add(Label::new(state).selectable(false));
+                        let state = ui.add(Label::new(state).selectable(false));
+                        if let Some(hint) = state_hint {
+                            state.on_hover_text(hint);
+                        }
                     }
                     path.id
                 })
@@ -3181,8 +3190,8 @@ impl Desktop {
             }
             if preview || side {
                 parsed.give_pictures(ui.ctx(), &mut self.md_images, |picture| {
-                    let revision = crate::image_decode::Revision::read(&explorer.root, picture);
-                    Some((explorer.picture(picture).ok()?, revision))
+                    let (revision, bytes) = explorer.picture(picture).ok()?;
+                    Some((bytes, revision))
                 });
                 let notes = parsed.notes.then(|| self.note_index.get(ui.ctx(), &root));
                 crate::markdown::notes::share(ui.ctx(), notes.flatten());
@@ -3914,6 +3923,10 @@ impl Desktop {
         let (target, name) = href.split_once('#').unwrap_or((&href, ""));
         if target.is_empty() && !name.starts_with("orca-native-chat-file") {
             want(id, name);
+            return;
+        }
+        if let Err(e) = ruca_workspace::reach::answers(workspace) {
+            self.error = Some(e.to_string());
             return;
         }
         let scope = crate::terminal::LinkWorkspace {

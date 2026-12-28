@@ -146,6 +146,7 @@ impl Desktop {
         // The same path can be another file there.
         let here = self.workspace.as_ref() == Some(&workspace);
         if here {
+            ruca_workspace::reach::answers(&workspace)?;
             self.respell_tabs(&workspace);
         }
         let Some(explorer) = self.explorer.as_mut().filter(|_| here) else {

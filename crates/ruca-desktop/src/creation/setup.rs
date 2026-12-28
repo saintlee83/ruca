@@ -167,6 +167,13 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    /// The message that waits, and the workspace it is for.
+    pub(crate) fn message(&self) -> (&str, &Composer) {
+        let name = self.target.workspace.path.file_name();
+        let name = name.and_then(std::ffi::OsStr::to_str).unwrap_or_default();
+        (name, &self.composer)
+    }
+
     #[cfg(all(test, unix))]
     pub(super) fn never_ready(target: Target) -> Self {
         Self {

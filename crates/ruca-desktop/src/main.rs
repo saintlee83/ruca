@@ -92,6 +92,7 @@ mod terminal_themes;
 mod text_menu;
 mod theme;
 mod toast;
+mod unsaved_files;
 mod unsent;
 mod updates;
 mod watch;
@@ -970,7 +971,7 @@ struct Desktop {
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
-    /// The user said that Ruca may end without its unsent GitHub text.
+    /// The user said that Ruca may end without the text that was not sent.
     unsent_let_go: bool,
     /// What the Source Control agent of this window has at work.
     agent_runs: std::sync::Arc<review::Runs>,
@@ -1050,6 +1051,7 @@ struct Desktop {
     chat_naming: chat::naming::Naming,
     workspace_naming: creation::naming::Naming,
     chat_text: chat::drafts::Window,
+    unsaved_files: unsaved_files::Keeper,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
     /// The agents the menus offer, and every agent found installed.
@@ -1059,6 +1061,8 @@ struct Desktop {
     #[cfg(unix)]
     agent_hooks: agent_hooks::Hooks,
     form: Option<Form>,
+    /// The one that was open when Ruca was asked to end, until that is answered.
+    form_aside: Option<Form>,
     native_picker: Option<picker::Pending>,
     /// The one-time note about the workspace cards is open.
     cards_intro: bool,
@@ -1334,6 +1338,7 @@ impl Desktop {
         let mut settings = saved.settings.clone();
         let keybindings =
             shortcuts::Keybindings::open(store.profile_dir(), &mut settings.shortcuts);
+        let unsaved_files = unsaved_files::Keeper::new(store.profile_dir());
         let mut app = Self {
             sessions,
             store,
@@ -1444,6 +1449,7 @@ impl Desktop {
             chat_naming: Default::default(),
             workspace_naming: Default::default(),
             chat_text: Default::default(),
+            unsaved_files,
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
             agents: offered(&installed_agents, &agent_preferences),
@@ -1452,6 +1458,7 @@ impl Desktop {
             #[cfg(unix)]
             agent_hooks: Default::default(),
             form: None,
+            form_aside: None,
             native_picker: None,
             cards_intro: false,
             #[cfg(target_os = "macos")]
@@ -1701,7 +1708,7 @@ impl Desktop {
             (listing.workspaces, listing.archived) = rows;
             listing.metadata = metadata;
         }
-        let shown = self.explorer.take();
+        let shown = self.leave_files();
         self.error = None;
         let Some(project) = &self.project else { return };
         let known = self.listings.get(&project.path).filter(|row| {
@@ -1758,7 +1765,7 @@ impl Desktop {
 
     fn select_workspace(&mut self, path: PathBuf) {
         if !self.vanishes(&path) {
-            let shown = self.explorer.take();
+            let shown = self.leave_files();
             self.open_workspace(path, shown);
         }
     }
@@ -1797,6 +1804,7 @@ impl Desktop {
                 if let Some(shown) = shown {
                     explorer.go_on(shown);
                 }
+                self.unsaved_files.bring_back(&mut explorer);
                 self.error = None;
                 Some(explorer)
             }
@@ -1893,7 +1901,7 @@ impl Desktop {
         use state::SavedTab;
         let visit = known.is_none();
         let known = known.unwrap_or_default();
-        let here = workspace.canonicalize()?;
+        let here = ruca_workspace::reach::real(workspace)?;
         let mut ended: std::collections::HashSet<_> = known
             .iter()
             .filter(|s| s.state != ruca_sessions::State::Running)
@@ -3680,7 +3688,7 @@ impl Desktop {
     fn follow_disk(&mut self, ctx: &egui::Context) {
         // On Windows a file or folder that is being read cannot be deleted. What changes
         // meanwhile is taken in after a deletion that failed.
-        if !self.follows_disk || cfg!(windows) && self.deleting_worktree() {
+        if !self.follows_disk || self.silent() || cfg!(windows) && self.deleting_worktree() {
             return;
         }
         if self.watched != self.workspace {
@@ -3739,12 +3747,44 @@ impl Desktop {
     /// Keeps the open documents to what is on disk. Called again once all is drawn, for what a
     /// frame asked for: nothing else may bring another one.
     fn poll_documents(&mut self, ctx: &egui::Context) {
+        if self.poll_saves() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         // Windows does not delete a folder while a file in it is read.
         if !(cfg!(windows) && self.deleting_worktree())
             && let Some(explorer) = &mut self.explorer
         {
             explorer.poll_documents(ctx);
         }
+    }
+
+    /// Takes in the saves that were not waited for, as those that were. Whether one still goes on.
+    fn poll_saves(&mut self) -> bool {
+        let Some(explorer) = &mut self.explorer else {
+            return false;
+        };
+        let workspace = self.workspace.as_ref();
+        let mut tabs = workspace.and_then(|w| self.benches.get_mut(w));
+        let (mut landed, mut edited) = (false, false);
+        let writing = explorer.poll_saves(|doc, previous| {
+            let tabs = tabs.as_mut();
+            if let Some(note) = tabs.and_then(|tabs| tabs.untitled.get_mut(&doc.path)) {
+                note.autosaved(doc, previous);
+            }
+            landed = true;
+            edited |= doc.dirty();
+        });
+        if edited {
+            // It was typed in meanwhile, maybe back to what the file had before.
+            self.edited_at.get_or_insert_with(std::time::Instant::now);
+        }
+        if landed {
+            self.review.invalidate();
+            if !writing && !edited {
+                self.error.take_if(|e| e.ends_with(navigation::NOT_YET));
+            }
+        }
+        writing
     }
 
     /// With the setting on, saves every edited file once the editor has been still for the
@@ -3756,7 +3796,9 @@ impl Desktop {
     fn autosave_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         let delay = u64::from(self.settings.autosave_delay_ms.clamp(200, 10_000));
         let still = std::time::Duration::from_millis(delay);
-        let Some(edited) = self.edited_at.filter(|_| self.settings.autosave) else {
+        // What is edited is saved once the disk answers.
+        let edited = (self.edited_at).filter(|_| self.settings.autosave && !self.silent());
+        let Some(edited) = edited else {
             return;
         };
         // Sample the clock once. The deadline can pass between a comparison and a second read.
@@ -3786,6 +3828,7 @@ impl Desktop {
                 },
             ) {
                 Ok(()) => self.review.invalidate(),
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => self.edited_at = Some(now),
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -3867,6 +3910,7 @@ impl Desktop {
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));
+        self.follow_silence(ctx);
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
@@ -4117,6 +4161,7 @@ impl Desktop {
         self.finish_trash();
         self.move_region(ctx);
         self.note_moves_frame(ctx);
+        self.keep_unsaved_files(ctx);
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
@@ -4159,6 +4204,7 @@ impl eframe::App for Desktop {
         self.finish_conflicts();
         self.end_creation();
         self.end_provision();
+        self.finish_unsaved_files();
         self.end_saves(sidebar::END_LIMIT);
         self.finish_window_writes();
         #[cfg(unix)]
@@ -4183,7 +4229,7 @@ impl eframe::App for Desktop {
             self.mac_menu_action(ctx);
             if lifecycle::quit_asked() {
                 single_instance::bring_forward(ctx);
-                self.form = None;
+                self.put_form_aside();
                 self.next = Some(Navigation::Quit);
             }
         }
@@ -10015,11 +10061,17 @@ mod tests {
         };
         harness.state_mut().quick_edit = Some((None, command));
         harness.run_steps(2);
+        let asked = unsent::tests::asked;
+        assert_eq!(asked(&harness), ["Quick command: Say hi"]);
         harness.get_by_label("Add Quick Command");
         harness.get_by_label("Save").click();
         harness.run_steps(2);
         assert!(harness.state().quick_edit.is_none());
-        assert_eq!(harness.state().settings.quick_commands[0].name(), "Say hi");
+        let saved = harness.state().settings.quick_commands[0].clone();
+        assert_eq!(saved.name(), "Say hi");
+        harness.state_mut().quick_edit = Some((Some(0), saved));
+        assert!(asked(&harness).is_empty(), "nothing is changed");
+        harness.state_mut().quick_edit = None;
         harness.get_by_label("More quick commands").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");

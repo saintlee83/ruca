@@ -100,11 +100,11 @@ pub(super) enum Answer {
 
 impl Asking {
     pub fn new(ctx: &egui::Context, path: &Path, action: GraphAction, subject: &str) -> Self {
-        let path = path.to_owned();
+        let (disk, path) = (path, path.to_owned());
         Self {
             action,
             subject: subject.to_owned(),
-            reading: Some(Job::start(ctx, move || head(&path))),
+            reading: Some(Job::on(ctx, disk, move || head(&path))),
             on: None,
         }
     }
@@ -172,8 +172,8 @@ impl Asking {
                 if let GraphAction::Branch(name, _) = &mut action {
                     *name = name.trim().to_owned();
                 }
-                let path = path.to_owned();
-                let job = Job::start(ui.ctx(), move || action.run(&path, &on));
+                let (disk, path) = (path, path.to_owned());
+                let job = Job::on(ui.ctx(), disk, move || action.run(&path, &on));
                 answer = Some(Answer::Confirmed(job));
             }
             if controls::ghost_button(ui, true, "Cancel").clicked()

@@ -96,6 +96,15 @@ impl Keybindings {
     }
 }
 
+impl super::Keybindings {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        let edited = |draft: &Draft| draft.text != draft.original;
+        if self.editor.as_ref().is_some_and(edited) {
+            places.push("Keyboard shortcuts in keybindings.json".into());
+        }
+    }
+}
+
 impl Desktop {
     pub(crate) fn keybinding_controls(&mut self, ui: &mut Ui) {
         let path = self.keybindings.profile.join(NAME);

@@ -356,7 +356,7 @@ impl Run {
         let State::Deleting(job, _) = &item.state else {
             return None;
         };
-        let ended = job.settle(std::time::Duration::MAX);
+        let ended = job.settle_on(&item.path);
         matches!(ended, Some(Ok((Outcome::Deleted(_), _)))).then(|| item.path.clone())
     }
 

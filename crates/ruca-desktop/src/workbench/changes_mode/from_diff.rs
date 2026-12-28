@@ -28,6 +28,10 @@ impl Desktop {
         let Some(explorer) = &self.explorer else {
             return;
         };
+        if let Err(e) = ruca_workspace::reach::answers(root) {
+            self.error = Some(e.to_string());
+            return;
+        }
         let file = explorer.spelled(Path::new(&edit.path));
         let locked = explorer.root.metadata(&file);
         if locked.is_ok_and(|now| now.permissions().readonly()) {

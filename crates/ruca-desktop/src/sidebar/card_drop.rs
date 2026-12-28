@@ -172,6 +172,7 @@ impl<'a> Drag<'a> {
         };
         let grab = if started {
             let checkout = if project.kind == ProjectKind::Git {
+                ruca_workspace::reach::answers(&row.workspace.path)?;
                 Some(Checkout::read(&project.path, &row.workspace.path)?)
             } else {
                 None

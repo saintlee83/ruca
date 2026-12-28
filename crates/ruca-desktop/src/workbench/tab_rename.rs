@@ -242,7 +242,7 @@ impl Desktop {
                         doc.path == file
                             && !doc.read_only
                             && doc.identity == identity
-                            && !doc.changed_on_disk(&e.root)
+                            && !doc.changed(&e.root, path).unwrap_or(true)
                     })
                 });
                 if !unchanged

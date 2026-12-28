@@ -47,6 +47,13 @@ pub(super) struct Selected {
 }
 
 impl Selected {
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        let edited = self.edit.as_ref().is_some_and(Edit::changed);
+        if edited || !self.draft.trim().is_empty() {
+            places.push(format!("Bot’s item #{}", self.number));
+        }
+    }
+
     pub(super) fn new(number: u64) -> Self {
         Self {
             number,
@@ -435,6 +442,12 @@ pub(super) fn questions(ui: &mut Ui, listed: &Listed) -> Option<Visit> {
 }
 
 impl Needs {
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        if let Some(item) = &self.selected {
+            item.unsent(places);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn failure(&self) -> Option<&str> {
         self.selected.as_ref()?.error.as_deref()

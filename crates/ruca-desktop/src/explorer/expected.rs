@@ -3,11 +3,11 @@
 
 use super::{Explorer, MAX_DOCUMENTS, moved};
 use crate::{
-    document::{Document, MAX_BYTES},
+    document::{Document, MAX_BYTES, kept::Kept},
     job::Job,
 };
 use std::{
-    io,
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,6 +30,10 @@ struct File {
     due: bool,
     /// Why it could not be opened.
     failed: Option<String>,
+    /// The window waited for it in vain. The worker still brings it.
+    slow: bool,
+    /// The unsaved text of an earlier visit, which opens over what is on disk.
+    kept: Option<Arc<Kept>>,
 }
 
 pub(super) const FULL: &str = "Close an editor tab before opening another file.";
@@ -46,8 +50,39 @@ impl Explorer {
                 path,
                 due: true,
                 failed: None,
+                slow: false,
+                kept: None,
             }),
         }
+    }
+
+    /// Leaves a file to the worker that the window waited for in vain.
+    pub(super) fn expect_slowly(&mut self, path: &Path) {
+        self.expect(path.to_owned());
+        let mut files = self.expected.files.iter_mut();
+        if let Some(file) = files.find(|file| file.path == path) {
+            file.slow = true;
+        }
+    }
+
+    /// The same with unsaved text that was kept of it. The first one of a file is taken.
+    pub(crate) fn expect_kept(&mut self, path: PathBuf, kept: Arc<Kept>) {
+        self.expect(path.clone());
+        if let Some(file) = self.expected.files.iter_mut().find(|f| f.path == path) {
+            file.kept.get_or_insert(kept);
+        }
+    }
+
+    /// The unsaved text of this file that waits to be opened.
+    pub(crate) fn kept_of(&self, path: &Path) -> Option<Arc<Kept>> {
+        let mut files = self.expected.files.iter();
+        files.find(|file| file.path == path)?.kept.clone()
+    }
+
+    /// Whether unsaved text of a file at or under `path` waits to be opened.
+    pub(super) fn waits_unsaved(&self, path: &Path) -> bool {
+        let mut files = self.expected.files.iter();
+        files.any(|file| file.kept.is_some() && file.path.starts_with(path))
     }
 
     /// Whether a tab stands for a file that is not open, or not yet.
@@ -92,10 +127,17 @@ impl Explorer {
         }
     }
 
+    pub(super) fn expected_let_go(&mut self) {
+        self.expected.reading = None;
+    }
+
     /// Takes in what a worker read, then has it read what is due.
     pub(crate) fn poll_expected(&mut self, ctx: &eframe::egui::Context) {
         if let Some(answer) = self.expected.reading.as_ref().and_then(Job::poll) {
             self.expected.reading = None;
+            if (answer.as_ref()).is_err_and(|e| e.kind() == ErrorKind::TimedOut) {
+                self.expect_again();
+            }
             // A worker that died reads again after the next change.
             self.arrived(answer.unwrap_or_default());
         }
@@ -109,7 +151,7 @@ impl Explorer {
             return;
         }
         let root = Arc::downgrade(&self.root);
-        self.expected.reading = Some(Job::start(ctx, move || {
+        self.expected.reading = Some(Job::on(ctx, &self.path, move || {
             let mut bytes = 0;
             let read = due.into_iter().map(|path| {
                 let root = root.upgrade().filter(|_| bytes < READ_BYTES);
@@ -146,27 +188,63 @@ impl Explorer {
     }
 
     fn take_expected(&mut self, at: usize, found: io::Result<Document>) {
-        let file = &mut self.expected.files[at];
-        match found {
-            Ok(_) if self.documents.len() >= MAX_DOCUMENTS => file.failed = Some(FULL.into()),
-            Ok(mut doc) => {
+        match self.with_kept(at, found) {
+            Ok(_) if self.documents.len() >= MAX_DOCUMENTS => {
+                self.expected.files[at].failed = Some(FULL.into());
+            }
+            Ok(doc) => {
                 if self.expected.files.remove(at).due {
-                    doc.take_in(doc.look().run(&self.root));
+                    self.looks.insert(doc.path.clone());
                 }
                 self.documents.push(doc);
             }
-            Err(e) => file.failed = Some(e.to_string()),
+            Err(e) => self.expected.files[at].failed = Some(e.to_string()),
         }
+    }
+
+    /// What was read of a file, with the text that was kept of it.
+    fn with_kept(&self, at: usize, found: io::Result<Document>) -> io::Result<Document> {
+        let file = &self.expected.files[at];
+        match &file.kept {
+            // One that changed since it was read can be there again: it is read once more.
+            Some(kept) if found.is_ok() || !file.due => {
+                Document::restored(found, &file.path, kept, &self.root)
+            }
+            _ => found,
+        }
+    }
+
+    /// Reads a file that waits, once the user opens it another way.
+    pub(super) fn read_waiting(&mut self, path: &Path, anyway: bool) -> io::Result<Document> {
+        let anyway = anyway && !self.waits_unsaved(path);
+        let found = self.read(path, anyway);
+        let mut files = self.expected.files.iter();
+        let Some(at) = files.position(|file| file.path == path) else {
+            return found;
+        };
+        // It was read now.
+        let due = std::mem::take(&mut self.expected.files[at].due);
+        let doc = self.with_kept(at, found);
+        if doc.is_ok() {
+            self.expected.files.remove(at);
+        } else {
+            self.expected.files[at].due = due;
+        }
+        doc
     }
 
     /// Opens a file that comes in view before the worker had it. One that failed waits for the
     /// next change.
     pub(crate) fn open_expected(&mut self, path: &Path) {
         let mut files = self.expected.files.iter();
-        if let Some(at) = files.position(|f| f.path == path && f.failed.is_none()) {
-            self.expected.files[at].due = false;
-            let found = Document::open_as(&self.root, path.to_owned(), false);
-            self.take_expected(at, found);
+        if let Some(at) = files.position(|f| f.path == path && f.failed.is_none() && !f.slow) {
+            match self.read(path, false) {
+                Err(e) if e.kind() == ErrorKind::TimedOut => self.expect_slowly(path),
+                found => {
+                    self.expected.files[at].due = false;
+                    self.take_expected(at, found);
+                }
+            }
         }
     }
 

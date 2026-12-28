@@ -80,9 +80,21 @@ impl FileCopy {
     /// Native Quit can bypass the close-request frame. The worker uses no UI
     /// callbacks, so waiting for it here cannot depend on another event loop pass.
     pub(crate) fn finish_writes(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            let _ = pending.worker.join();
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let began = Instant::now();
+        let mut pause = Duration::from_millis(5);
+        while !pending.worker.is_finished() {
+            std::thread::sleep(pause);
+            if began.elapsed() > crate::reach::LIMIT {
+                pause = Duration::from_millis(500);
+                if ruca_workspace::reach::answers(&pending.workspace).is_err() {
+                    return;
+                }
+            }
         }
+        let _ = pending.worker.join();
     }
 
     pub(crate) fn finish_frame(&mut self, ctx: &Context) {
@@ -130,6 +142,7 @@ impl Desktop {
         let Some(explorer) = &self.explorer else {
             return Ok(());
         };
+        ruca_workspace::reach::answers(explorer.path())?;
         self.file_copy.clear();
         let source = Selection::new(explorer, paths)?;
         if source.needs_scan() {
@@ -498,6 +511,8 @@ impl Desktop {
         // What was just pasted is picked before the tree lists it.
         let inside = folder(path).or_else(|| {
             let tree = self.explorer.as_ref().filter(|tree| !tree.settled())?;
+            let workspace = self.workspace.as_deref()?;
+            ruca_workspace::reach::answers(workspace).ok()?;
             Some(tree.root.symlink_metadata(path).ok()?.is_dir())
         })?;
         Some(if inside { path } else { path.parent()? }.to_owned())

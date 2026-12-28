@@ -4,6 +4,7 @@
 use super::{Bot, Chats, TransactionBehavior, Uuid, db_err, inbox, invalid, io, now, params};
 use crate::chat::{attachments, groups, idle_compaction, rewind, titles, vault_titles};
 use rusqlite::{Connection, OptionalExtension, Transaction};
+use std::{ffi::OsString, path::PathBuf};
 
 #[cfg(test)]
 mod tests;
@@ -224,14 +225,19 @@ fn refuse(db: &Connection, key: &str) -> io::Result<()> {
 }
 
 /// A chat that loses its bot or group keeps its messages and `name`, and nothing starts in it
-/// by itself any more. One without any message is removed, which the answer says.
+/// by itself any more. One without any message is removed, and the answer is the folder it was in.
 pub(in crate::chat) fn release(
     tx: &Connection,
     chat: &str,
     name: Option<&str>,
-) -> io::Result<bool> {
+) -> io::Result<Option<PathBuf>> {
     let run = |sql: &str| tx.execute(sql, [chat]).map_err(db_err);
     if count(tx, "SELECT count(*) FROM turns WHERE chat=?", chat)? == 0 {
+        let cwd: Option<Vec<u8>> = tx
+            .query_row("SELECT cwd FROM chats WHERE id=?", [chat], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        let cwd = cwd.map_or(Ok(OsString::new()), |cwd| serde_json::from_slice(&cwd))?;
         run(
             "DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE chat=?)",
         )?;
@@ -247,7 +253,7 @@ pub(in crate::chat) fn release(
         run("DELETE FROM chats WHERE id=?")?;
         // It had some until a rewind that could still be undone.
         rewind::end(tx, chat)?;
-        return Ok(true);
+        return Ok(Some(cwd.into()));
     }
     if let Some(name) = name {
         titles::keep(tx, chat.parse().map_err(io::Error::other)?, name)?;
@@ -276,7 +282,7 @@ pub(in crate::chat) fn release(
     if inbox::has(tx, "chat_prompt_cache")? {
         idle_compaction::forget(tx, chat)?;
     }
-    Ok(false)
+    Ok(None)
 }
 
 impl Chats {
@@ -311,7 +317,8 @@ impl Chats {
     }
 
     /// Returns the chats that are gone, those without any message.
-    pub fn delete_bot(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<Uuid>> {
+    /// Returns its chats that had no message and are gone, with their folders.
+    pub fn delete_bot(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<(Uuid, PathBuf)>> {
         let key = id.to_string();
         self.settle_bot(&key)?;
         let tx =
@@ -387,8 +394,8 @@ impl Chats {
                 "home" => format!("{} · Home Chat", bot.role.name),
                 _ => name,
             });
-            if release(&tx, &chat, name.as_deref())? {
-                gone.push(chat.parse().map_err(io::Error::other)?);
+            if let Some(cwd) = release(&tx, &chat, name.as_deref())? {
+                gone.push((chat.parse().map_err(io::Error::other)?, cwd));
             }
         }
         tx.execute(

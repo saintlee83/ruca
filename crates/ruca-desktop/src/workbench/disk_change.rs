@@ -215,7 +215,8 @@ impl Comparison {
         // Recheck the shown bytes and file identity before either decision.
         if retry
             || (action.is_some()
-                && matches!(&self.read, Read::Ready(disk, _) if disk.changed_on_disk(root)))
+                && matches!(&self.read, Read::Ready(disk, _)
+                    if disk.changed(root, &self.workspace).unwrap_or(true)))
         {
             self.refresh(ctx, root);
             return Some(Action::Compare);
@@ -245,6 +246,10 @@ impl Desktop {
                 draft,
                 updated: false,
             });
+            return;
+        }
+        if let Err(err) = ruca_workspace::reach::answers(workspace) {
+            self.error = Some(err.to_string());
             return;
         }
         match Document::open(&explorer.root, doc.path.clone()) {

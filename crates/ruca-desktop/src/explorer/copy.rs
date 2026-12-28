@@ -7,7 +7,7 @@ use cap_std::{
     time::SystemTime,
 };
 use ruca_sessions::Uuid;
-use ruca_workspace::file_import::publish::move_new;
+use ruca_workspace::{file_import::publish::move_new, reach};
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -215,6 +215,7 @@ impl DragRows {
                 "Choose up to 256 items with at most 256 KiB of paths.",
             ));
         }
+        reach::answers(workspace)?;
         let root = &explorer.root;
         same_root(root, workspace)?;
         let mut items = Vec::new();
@@ -250,6 +251,7 @@ impl DragRows {
         keep_descendants: bool,
         into: Option<&Path>,
     ) -> io::Result<Vec<(PathBuf, bool)>> {
+        reach::answers(workspace)?;
         if workspace != explorer.path || Identity::of(&explorer.root.dir_metadata()?) != self.root {
             return Err(io::Error::other("The source workspace changed."));
         }
@@ -381,6 +383,7 @@ pub(super) fn reserved_name(name: &OsStr) -> OsString {
 
 impl Destination {
     pub fn new(explorer: &Explorer, path: &Path) -> io::Result<Self> {
+        reach::answers(&explorer.path)?;
         // Even a missing file can have an unsaved editor at that name.
         let reserved = explorer
             .documents

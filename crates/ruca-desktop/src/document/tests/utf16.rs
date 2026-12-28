@@ -25,11 +25,11 @@ fn byte_order_marks_are_metadata_and_survive_repeated_saves() -> io::Result<()> 
         assert_eq!(doc.text, "첫🙂\n다음\n");
         assert!(!doc.changed_on_disk(&root) && !doc.dirty());
         doc.text.push_str("끝𝄞");
-        doc.save_prepared(&root, true, None, None)?;
+        doc.save_prepared(&root, tmp.path(), true, None, None)?;
         assert_eq!(root.read(&path)?, utf16("첫🙂\r\n다음\r\n끝𝄞\r\n", little));
         assert!(!doc.changed_on_disk(&root) && !doc.dirty());
         doc.text.push('!');
-        doc.save_prepared(&root, false, Some(false), None)?;
+        doc.save_prepared(&root, tmp.path(), false, Some(false), None)?;
         assert_eq!(root.read(&path)?, utf16("첫🙂\n다음\n끝𝄞\n!", little));
         assert!(!doc.changed_on_disk(&root));
         doc.text.clear();
@@ -81,7 +81,7 @@ fn a_change_in_only_the_encoding_is_a_conflict_even_inside_the_save_lock() -> io
     root.write("text", &original)?;
     let mut doc = Document::open(&root, "text".into())?;
     doc.text.push_str("편집");
-    doc.check_save(&root)?;
+    doc.check_save(&root, tmp.path())?;
     root.write("text", &changed)?;
     assert!(doc.changed_on_disk(&root));
     let disk = Document::open(&root, "text".into())?;

@@ -1,5 +1,6 @@
 use super::{Desktop, Project, Tab, controls, egui};
-use std::path::PathBuf;
+use ruca_workspace::reach;
+use std::{io, path::PathBuf};
 
 #[derive(Clone)]
 pub(crate) struct FailedOpen {
@@ -74,6 +75,16 @@ pub(crate) fn opens_rendered(settings: &crate::state::Settings, path: &std::path
         && crate::diff::preview_of(path) == Some(crate::diff::Preview::Markdown)
 }
 
+/// The end of what is said of a file whose save the window did not wait for.
+pub(crate) const NOT_YET: &str = "The file is not saved yet. Your edits stay in this window.";
+
+fn not_saved(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::TimedOut => format!("{error} {NOT_YET}"),
+        _ => error.to_string(),
+    }
+}
+
 impl Desktop {
     pub fn has_edits(&self) -> bool {
         self.explorer
@@ -83,12 +94,13 @@ impl Desktop {
 
     pub fn save_file(&mut self, ctx: &egui::Context) -> bool {
         if let Some(explorer) = &mut self.explorer
-            && let Some(doc) = explorer.documents.get_mut(explorer.active)
-            && let Err(error) = doc.check_save(&explorer.root)
+            && let Err(error) = explorer.check_save()
         {
-            self.error = Some(error.to_string());
+            self.error = Some(not_saved(&error));
             return false;
         }
+        // The note is asked by its file for its name.
+        self.poll_saves();
         if self.request_markdown_name() {
             return false;
         }
@@ -109,7 +121,7 @@ impl Desktop {
             .explorer
             .as_mut()
             .and_then(|e| e.save(self.settings.final_newline, crlf, None).err())
-            .map(|e| e.to_string());
+            .map(|e| not_saved(&e));
         let saved = self.error.is_none();
         if saved {
             self.review.invalidate();
@@ -293,12 +305,13 @@ impl Desktop {
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
         // One worktree of a cleanup is deleted to its end too, and one being made is finished.
-        if self.file_copy.pasting()
+        // None of it goes on where the disk does not answer.
+        let under_way = self.file_copy.pasting()
             || self.note_pictures.saving()
             || self.cleanup.deleting()
             || self.deleting_worktree()
-            || self.finishes_checkout(ctx, requested)
-        {
+            || self.finishes_checkout(ctx, requested);
+        if under_way && !self.silent() {
             if requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
@@ -321,6 +334,10 @@ impl Desktop {
                 return;
             }
         }
+        let ends = |nav: &Navigation| self.ends(nav);
+        if requested && ends(&Navigation::Close) || self.next.as_ref().is_some_and(ends) {
+            self.save_boxes();
+        }
         if requested {
             let dirty = self.has_edits()
                 || self.loses_unsent(ctx, &Navigation::Close)
@@ -333,7 +350,7 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 // A minimized window can be closed too, and would ask where nobody sees it.
                 crate::single_instance::bring_forward(ctx);
-                self.form = None;
+                self.put_form_aside();
                 self.next = Some(Navigation::Close);
             }
         }
@@ -516,6 +533,10 @@ impl Desktop {
                 if self.workspace.as_ref() != Some(&workspace) {
                     return;
                 }
+                if let Err(e) = reach::answers(&workspace) {
+                    self.error = Some(e.to_string());
+                    return;
+                }
                 if !self
                     .explorer
                     .as_ref()
@@ -629,7 +650,7 @@ impl Desktop {
 
     /// Resolve unsaved documents before launching a replacement. Leave this
     /// process only after the replacement was successfully started.
-    fn restart(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
+    fn restart(&mut self, ctx: &egui::Context) -> io::Result<()> {
         // The replacement reads the catalog when it opens.
         self.end_saves(crate::sidebar::END_LIMIT);
         if !cfg!(test) {
@@ -648,7 +669,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io};
+    use std::fs;
 
     #[test]
     fn saving_one_editor_leaves_its_dirty_sibling_and_line_endings_alone() -> io::Result<()> {

@@ -23,6 +23,8 @@ pub(crate) struct AgentLaunch {
     prompt: String,
     chat: bool,
     handoff: Option<Box<handoff::Flow>>,
+    /// The prompt as Ruca filled it in.
+    began: String,
 }
 
 impl AgentLaunch {
@@ -42,6 +44,13 @@ impl AgentLaunch {
             prompt: String::new(),
             chat: false,
             handoff: None,
+            began: String::new(),
+        }
+    }
+
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if !self.prompt.trim().is_empty() && self.prompt != self.began {
+            places.push("Prompt of a new agent".into());
         }
     }
 }
@@ -85,7 +94,8 @@ impl Desktop {
         let mut launch = AgentLaunch::new(workspace);
         launch.second = Some(second);
         launch.permission = "ask";
-        launch.prompt = prompt;
+        launch.prompt.clone_from(&prompt);
+        launch.began = prompt;
         self.agent_launch = Some(launch);
     }
 
@@ -102,6 +112,7 @@ impl Desktop {
         let template = self.settings.recipe(self.rules_in(&workspace), action);
         let mut launch = AgentLaunch::new(workspace);
         launch.prompt = crate::recipes::render(template, prompt);
+        launch.began.clone_from(&launch.prompt);
         launch.recovery = matches!(action, "fixCommitFailure" | "fixPushFailure");
         let default = self.agent_preferences.default_tui_agent.as_deref();
         let agent = self
@@ -413,6 +424,8 @@ impl Desktop {
                 if let Some(flow) = &mut launch.handoff {
                     flow.keep();
                 }
+                // Review notes are the user's, and count as sent from now on.
+                let own = launch.prompt != launch.began || launch.review_notes.is_some();
                 let draft = self.open_chat_draft_in_group(workspace.clone(), second);
                 draft.start_with(
                     provider,
@@ -424,6 +437,9 @@ impl Desktop {
                     Some(launch.permission.to_owned()),
                     launch.prompt.trim().to_owned(),
                 );
+                if !own {
+                    draft.generated(launch.prompt.trim());
+                }
                 if let Some(choice) = choice {
                     draft.apply_codex_choice(choice);
                 }
@@ -540,8 +556,11 @@ mod tests {
         let prompt = h.state().agent_launch.as_ref().unwrap().prompt_id;
         h.ctx.memory_mut(|m| m.request_focus(prompt));
         h.run_steps(2);
+        let asked = crate::unsent::tests::asked;
+        assert!(asked(&h).is_empty(), "as Ruca filled it in");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
+        assert_eq!(asked(&h), ["Prompt of a new agent"]);
         assert_eq!(h.state().error, None);
         let written = h.state().agent_launch_prompt().unwrap().to_owned();
         assert!(written.contains('\n'), "{written:?}");

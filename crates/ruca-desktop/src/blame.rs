@@ -188,7 +188,7 @@ impl Blame {
         self.asked.clone_from(&line);
         if let Some((workspace, path, line)) = line {
             let before = self.source.clone().zip(self.answer.clone());
-            self.job = Some(Job::start(ctx, move || {
+            self.job = Some(Job::on(ctx, &workspace.clone(), move || {
                 // An agent changes other files all the time, and blame can take seconds.
                 let now = source(&workspace, &path)?;
                 if let Some(before) = before.filter(|(source, _)| *source == now) {

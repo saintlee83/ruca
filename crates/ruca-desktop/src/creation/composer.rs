@@ -34,6 +34,10 @@ impl Composer {
             .join("\n\n")
     }
 
+    pub(crate) fn written(&self) -> bool {
+        !self.restore().trim().is_empty()
+    }
+
     pub(super) fn keep_draft(&mut self) {
         self.text = self.restore();
         self.queued.clear();

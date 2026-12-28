@@ -22,6 +22,8 @@ pub(crate) struct AgentFork {
     name: String,
     branch: String,
     draft: String,
+    /// The same as Ruca wrote it.
+    began: String,
     problem: Option<String>,
     creation: Option<Job<Outcome>>,
     /// The project's own folder for new worktrees.
@@ -73,6 +75,12 @@ fn branch_name(name: &str) -> String {
 }
 
 impl AgentFork {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if self.draft != self.began && !self.draft.trim().is_empty() {
+            places.push(crate::unsent::titled("Prompt of a fork", &self.name));
+        }
+    }
+
     fn prepare(app: &Desktop, workspace: &Path, index: usize, pane: Uuid) -> io::Result<Self> {
         let project = app
             .project
@@ -121,6 +129,7 @@ impl AgentFork {
             branch = format!("{base}-{suffix}");
             suffix += 1;
         }
+        ruca_workspace::reach::answers(workspace)?;
         Ok(Self {
             origin: Origin {
                 project: project.clone(),
@@ -133,6 +142,7 @@ impl AgentFork {
             },
             name,
             branch,
+            began: draft.clone(),
             draft,
             problem: None,
             creation: None,
@@ -409,8 +419,12 @@ impl Desktop {
         self.rows_stale = true;
         // Seed the tab before selecting the workspace. Its first visit must
         // never trigger the startup shell, prompt execution or setup scripts.
-        self.open_chat_draft_in_group(path.clone(), false)
-            .start_with(fork.origin.provider, None, None, fork.draft);
+        let own = fork.draft != fork.began;
+        let chat = self.open_chat_draft_in_group(path.clone(), false);
+        chat.start_with(fork.origin.provider, None, None, fork.draft);
+        if !own {
+            chat.generated(&fork.began);
+        }
         if self.project.as_ref() == Some(&fork.origin.project) {
             self.workspaces.retain(|w| w.path != path);
             self.workspaces.push(created.workspace);
@@ -542,7 +556,7 @@ mod tests {
         let mut app = Desktop::new(crate::Store::new(root.path().join("state")))?;
         let project = app.store.add(&around)?;
         let workspace = app.store.create_worktree(&project, "source", None)?;
-        let fork = AgentFork {
+        let mut fork = AgentFork {
             origin: Origin {
                 checkout: Checkout::read(&project.path, &workspace.path)?,
                 project,
@@ -554,7 +568,8 @@ mod tests {
             },
             name: String::new(),
             branch: "topic/fork".into(),
-            draft: String::new(),
+            draft: "generated".into(),
+            began: "generated".into(),
             problem: None,
             creation: None,
             folder: None,
@@ -563,6 +578,12 @@ mod tests {
         assert_eq!(fork.destination(&app), beside);
         app.settings.workspace_directory = ".ruca/trees".into();
         assert_eq!(fork.destination(&app), beside);
+        let mut places = vec![];
+        fork.unsent(&mut places);
+        assert!(places.is_empty(), "nobody wrote it");
+        (fork.name, fork.draft) = ("Fork".into(), "generated and more".into());
+        fork.unsent(&mut places);
+        assert_eq!(places, ["Prompt of a fork: Fork"]);
         Ok(())
     }
 }

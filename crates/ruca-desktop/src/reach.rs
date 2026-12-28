@@ -1,5 +1,6 @@
 //! Another workspace is opened once its disk answers. Till then the window stays as it is, and the
 //! user can go somewhere else: opening one reads from its disk on the window's thread.
+//! While the disk of the open one does not answer, that is said, and what is shown stays.
 use crate::{Desktop, Navigation, Page, Project, job::Job, sidebar::Rows, toast};
 use eframe::egui;
 use ruca_workspace::reach;
@@ -13,6 +14,13 @@ use std::{
 /// nothing else is done in time.
 pub(crate) const LIMIT: Duration = Duration::from_secs(3);
 const WAITING: &str = "waiting-for-disk";
+const SILENT: &str = "silent-disk";
+/// How often the disk of the workspace in front is asked beside the frames.
+const ASK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// How long that may take. Nobody waits for it, and a slow disk is no silent one.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// One that is only slow answers by then, and nothing is said of it.
+const SAY_AFTER: Duration = Duration::from_secs(2);
 
 /// The project if it is known, and the folder.
 type Place = (Option<Project>, PathBuf);
@@ -38,6 +46,18 @@ pub(crate) struct Reach {
     way: Option<Way>,
     /// The page that comes back with the window's first workspace.
     page: Page,
+    open: Open,
+}
+
+/// The disk of the open workspace.
+#[derive(Default)]
+struct Open {
+    root: Option<PathBuf>,
+    asking: Option<Job<()>>,
+    next: Option<Instant>,
+    /// Since when it does not answer.
+    silent: Option<Instant>,
+    told: bool,
 }
 
 /// How long a frame waits for the answer. Most come before that, so nothing is seen of it.
@@ -55,6 +75,28 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn glance() -> Duration {
     GLANCE.get()
+}
+
+/// Whether a call failed because the disk is gone, and not because of the file it was about.
+pub(crate) fn cut_off(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    // Windows: the path or the name of the network was not found or is gone, or the network failed.
+    // Elsewhere: input or output failed, or the device is gone.
+    let codes = if cfg!(windows) {
+        [53, 59, 64]
+    } else {
+        [5, 6, 19]
+    };
+    let network = matches!(
+        e.kind(),
+        TimedOut
+            | HostUnreachable
+            | NetworkUnreachable
+            | NetworkDown
+            | NotConnected
+            | StaleNetworkFileHandle
+    );
+    network || e.raw_os_error().is_some_and(|code| codes.contains(&code))
 }
 
 impl Reach {
@@ -76,6 +118,98 @@ impl Reach {
 }
 
 impl Desktop {
+    /// Finds out whether the disk of the open workspace still answers, says so when it does not,
+    /// and has everything read again once it does.
+    pub(crate) fn follow_silence(&mut self, ctx: &egui::Context) {
+        // On Windows what is read cannot be deleted.
+        let deleting = cfg!(windows) && self.deleting_worktree();
+        let open = &mut self.reach.open;
+        let root = self.workspace.as_ref().filter(|_| self.explorer.is_some());
+        if open.root.as_ref() != root {
+            if open.told {
+                toast::dismiss(ctx, SILENT);
+            }
+            *open = Open {
+                root: root.cloned(),
+                ..Default::default()
+            };
+        }
+        let Some(root) = &open.root else {
+            return;
+        };
+        if toast::acted(ctx, SILENT) {
+            if let Err(e) = reach::ask_again(root) {
+                self.error = Some(e.to_string());
+            }
+            (open.silent, open.told) = (Some(Instant::now()), false);
+        }
+        if open.asking.as_ref().is_some_and(|job| job.poll().is_some()) {
+            open.asking = None;
+        }
+        let now = Instant::now();
+        if !reach::silent(root) {
+            if open.silent.take().is_some() {
+                if std::mem::take(&mut open.told) {
+                    toast::dismiss(ctx, SILENT);
+                }
+                self.review.let_go();
+                if let Some(explorer) = &mut self.explorer {
+                    explorer.let_go();
+                }
+                self.gone_files = Default::default();
+                // A look from before can hang for good.
+                self.watched = None;
+                self.read_again(ctx);
+                self.invalidate_explorer_search();
+                return;
+            }
+            if !self.follows_disk || deleting || !ctx.input(|i| i.focused) || open.asking.is_some()
+            {
+                return;
+            }
+            let wait = open
+                .next
+                .get_or_insert(now + ASK_EVERY)
+                .saturating_duration_since(now);
+            if wait.is_zero() {
+                open.next = None;
+                let root = root.clone();
+                open.asking = Some(Job::start(ctx, move || {
+                    reach::be_quick(PATIENCE);
+                    reach::answers(&root)
+                }));
+            } else {
+                ctx.request_repaint_after(wait);
+            }
+            return;
+        }
+        // It wakes the window as soon as the disk answers.
+        if open.asking.is_none() {
+            let root = root.clone();
+            open.asking = Some(Job::start(ctx, move || reach::answers(&root)));
+        }
+        let wait = SAY_AFTER.saturating_sub(open.silent.get_or_insert(now).elapsed());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        } else if !open.told {
+            open.told = true;
+            let name = root.file_name().unwrap_or(root.as_os_str());
+            toast::action(
+                ctx,
+                format!("The disk of {} does not answer", name.display()),
+                "Its files are shown as they were read last. Edits that are not saved stay in this window.",
+                "Retry",
+                SILENT,
+                f64::INFINITY,
+            );
+        }
+    }
+
+    /// Whether the open workspace is known to be on a disk that does not answer.
+    pub(crate) fn silent(&self) -> bool {
+        self.workspace.as_deref().is_some_and(reach::silent)
+    }
+
     /// Where the navigation opens another workspace, unless its files were made just now.
     fn leads_to(&self, navigation: &Navigation) -> Option<Place> {
         // These go on in the one that is open, without opening it again.

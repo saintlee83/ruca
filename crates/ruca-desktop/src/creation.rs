@@ -120,7 +120,16 @@ impl Desktop {
         toast::dismiss(ctx, REOPEN_DRAFT);
         self.creation_error = None;
         let mut gone: Vec<_> = self.benches.keys().cloned().collect();
-        gone.retain(|path| !self.out_of_reach(path) && !path.exists());
+        let mut silent = false;
+        gone.retain(|path| {
+            // Many can be on one disk, and each would be waited for.
+            if silent || self.out_of_reach(path) {
+                return false;
+            }
+            let there = ruca_workspace::reach::there(path);
+            silent = matches!(&there, Err(e) if e.kind() == std::io::ErrorKind::TimedOut);
+            matches!(there, Ok(false))
+        });
         self.creation = Some(Creation {
             gone,
             branch: branch.clone(),

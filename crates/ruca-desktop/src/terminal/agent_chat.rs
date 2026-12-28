@@ -61,6 +61,10 @@ pub(super) struct LinkedChat {
 }
 
 impl LinkedChat {
+    pub(super) fn written(&self) -> bool {
+        !self.draft.trim().is_empty()
+    }
+
     pub(super) fn new(source: TerminalChat) -> Box<Self> {
         Self::of(Some(source), source.provider(), source.thread().to_string())
     }
@@ -222,6 +226,11 @@ impl LinkedChat {
 }
 
 impl Terminal {
+    /// Whether the message box of its chat view has something.
+    pub(crate) fn unsent_message(&self) -> bool {
+        self.linked_chat.as_ref().is_some_and(|view| view.written())
+    }
+
     pub(crate) fn chat_source(&self) -> Option<TerminalChat> {
         self.linked_chat.as_ref().and_then(|view| view.source)
     }
@@ -243,7 +252,7 @@ impl Terminal {
     }
 
     pub(crate) fn verify_live_chat(&self, workspace: &Path) -> io::Result<()> {
-        if self.cwd != workspace.canonicalize()?
+        if self.cwd != ruca_workspace::reach::real(workspace)?
             || self.session.with(|session| session.info())?.state != ruca_sessions::State::Running
             || self.session.with(|session| session.terminal_chat())? != self.chat_source()
         {
@@ -284,7 +293,7 @@ impl Terminal {
             .linked_chat
             .as_mut()
             .ok_or_else(|| io::Error::other("No original conversation."))?;
-        if self.cwd != workspace.canonicalize()? || self.session.status()?.is_some() {
+        if self.cwd != ruca_workspace::reach::real(workspace)? || self.session.status()?.is_some() {
             return Err(io::Error::other(
                 "This terminal is no longer running in this workspace.",
             ));
@@ -489,7 +498,8 @@ impl Terminal {
             return (nothing, None);
         };
         if view.folder.0 != folder {
-            let real = ruca_workspace::canonical_path(&folder);
+            let real = ruca_workspace::reach::real(&folder);
+            let real = real.map(|real| ruca_workspace::simplified_path(&real).to_owned());
             view.folder = (folder.clone(), real.unwrap_or(folder));
         }
         let cwd = view.folder.1.clone();

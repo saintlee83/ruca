@@ -62,7 +62,7 @@ fn saves_and_what_happens_on_disk_leave_the_edits_right() -> io::Result<()> {
     let path = tmp.path().join("file");
     doc.text.push_str("two");
     assert!(doc.dirty());
-    doc.save_prepared(&root, true, None, None)?;
+    doc.save_prepared(&root, tmp.path(), true, None, None)?;
     assert_eq!(dirty(&doc), (false, 0), "saved");
     // Back to what the file had before it was saved is an edit now.
     doc.text.replace_with("one\ntwo");
@@ -84,7 +84,7 @@ fn saves_and_what_happens_on_disk_leave_the_edits_right() -> io::Result<()> {
     doc.text.push_str("three");
     fs::write(&path, "theirs")?;
     for formatted in [None, Some("formatted\n".to_owned())] {
-        let saved = doc.save_prepared(&root, true, Some(false), formatted);
+        let saved = doc.save_prepared(&root, tmp.path(), true, Some(false), formatted);
         assert!(saved.is_err());
         assert_eq!(doc.text, "one\ntwo\nthree");
         assert!(dirty(&doc).0 && doc.stale);

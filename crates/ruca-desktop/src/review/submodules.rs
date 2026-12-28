@@ -107,7 +107,7 @@ impl Modules {
                 let dir = path.to_owned();
                 self.identifying = Some((
                     generation,
-                    Job::start(ctx, move || {
+                    Job::on(ctx, path, move || {
                         let nested = nested_repositories(&dir, &files);
                         Ok((submodule::tracked(&dir, names).unwrap_or_default(), nested))
                     }),
@@ -135,7 +135,7 @@ impl Modules {
             self.pending = Some((
                 key.clone(),
                 rows.serial,
-                Job::start(ctx, move || {
+                Job::on(ctx, path, move || {
                     submodule::expanded_status(&dir, Path::new(&read.path), read.staged)
                 }),
             ));

@@ -48,6 +48,10 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    pub fn written(&self) -> bool {
+        !self.message.trim().is_empty()
+    }
+
     /// Whether it is committing in this checkout, or about to.
     fn holds(&self, worktree: &Path) -> bool {
         let steps = self.run.iter().flat_map(|run| &run.steps);
