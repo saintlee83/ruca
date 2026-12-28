@@ -1078,6 +1078,13 @@ impl Room {
                 if !self.pictures.is_empty() {
                     self.pictures.draft_row(ui, editable);
                 }
+                if editable
+                    && !ime
+                    && let Some(replaced) =
+                        (self.documents).paste_large(ui, field, &self.draft, Some(to))
+                {
+                    composer::remove(ui, field, &mut self.draft, replaced);
+                }
                 send = composer::show(
                     ui,
                     field,
@@ -1120,7 +1127,7 @@ impl Room {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let words = !self.draft.trim().is_empty()
-                            || self.pictures.has_notes()
+                            || !self.pictures.is_empty()
                             || !self.documents.is_empty();
                         let ready = editable
                             && !pasted

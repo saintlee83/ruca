@@ -1,6 +1,10 @@
 //! One connection to the chats that a window keeps open, to see cheaply whether anything changed.
-use super::{Chats, DATABASE, Store, current_wal_schema, db_err, io, schedule};
+use super::{
+    Chats, DATABASE, OptionalExtension, Store, TURN, Turn, Uuid, current_wal_schema, db_err, io,
+    page, read_turn, schedule,
+};
 use crate::terminal_recovery::{FileId, entry_id};
+use std::collections::HashMap;
 
 /// What the chats stood at. Nothing was written between two equal ones, by anybody.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +80,83 @@ impl Kept {
         };
         Ok((&open.chats, stand))
     }
+}
+
+/// What the turns that a window shows were like when it read them.
+#[derive(Default)]
+pub struct Known(HashMap<u64, Mark>);
+
+/// Whose turn it is and its state, when it was over, the bytes of its answer, error and steps, and
+/// whether the context was cleared after it. SQLite tells all that without reading the texts.
+type Mark = (String, String, [i64; 4], bool);
+
+impl Chats {
+    /// Like [`Chats::history`], for a window that shows `turns` already, as `known` has them. Only
+    /// what can have changed since is read: a turn that is over is at most added to.
+    pub fn history_again(
+        &self,
+        known: &mut Known,
+        turns: &[Turn],
+        id: Uuid,
+        before: Option<u64>,
+        limit: u16,
+    ) -> io::Result<Vec<Turn>> {
+        self.info(id)?;
+        self.reconcile(id)?;
+        let cleared = self.cleared()?;
+        let mut q = self
+            .db
+            .prepare(&format!(
+                "SELECT number,session,state,coalesce(finished,-1),octet_length(answer),
+                    coalesce(octet_length(error),-1),octet_length(steps),{cleared}
+                 FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?"
+            ))
+            .map_err(db_err)?;
+        let marks = q
+            .query_map(page(id, before, limit), |r| {
+                let numbers = [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?];
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, numbers, r.get(7)?)))
+            })
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<(u64, Mark)>>>)
+            .map_err(db_err)?;
+        let mut q = self
+            .db
+            .prepare(&format!(
+                "SELECT {TURN},{cleared} FROM turns WHERE number=?"
+            ))
+            .map_err(db_err)?;
+        let mut fresh = Vec::with_capacity(marks.len());
+        for (number, mark) in marks.iter().rev() {
+            let over = !matches!(&*mark.1, "queued" | "running");
+            let same = over && known.0.get(number) == Some(mark);
+            let shown = turns.iter().find(|turn| same && turn.number == *number);
+            if let Some(turn) = shown {
+                fresh.push(turn.clone());
+                continue;
+            }
+            #[cfg(test)]
+            READ.set(READ.get() + 1);
+            // It may be gone since. What it got since is read again next time.
+            let read = q.query_row([number], |r| Ok(read_turn(r))).optional();
+            fresh.extend(read.map_err(db_err)?.transpose()?);
+        }
+        known.0 = marks.into_iter().collect();
+        Ok(fresh)
+    }
+
+    /// Whether something happened since the last look that nobody writes down: the worker of a turn
+    /// died, or one of the `holds` on queued messages ran out.
+    pub fn passed(&self, id: Uuid, holds: usize) -> io::Result<bool> {
+        let written = self.db.total_changes();
+        self.reconcile(id)?;
+        Ok(self.db.total_changes() != written || self.queue_holds(id)?.len() != holds)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many turns were read whole.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

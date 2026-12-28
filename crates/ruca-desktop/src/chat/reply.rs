@@ -1,7 +1,10 @@
 //! Live reply selections stay with their chat in this window. Once sent,
 //! the prompt itself carries the quote, just like a saved queue entry.
 
-use super::{Provider, Queued, Uuid, controls, icons, theme};
+use super::{
+    Provider, Queued, Uuid, controls, documents::Destination, drafts::Slot, icons, queue::Action,
+    theme,
+};
 use crate::{icons::Icon, skills::offers::Offer};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use ruca_sessions::chat::{
@@ -13,6 +16,8 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
+
+mod edit;
 
 /// Keep Orca's provider command tokens and the agent's own commands and skills at the start
 /// of the prompt. A path such as /src/app.rs is still ordinary message text.
@@ -104,10 +109,15 @@ impl Replies {
     }
 
     /// Capture one selection, so a later Reply click survives this send.
-    /// `pasted` says the message has attached text, which can be all of the reply.
-    pub fn compose(&self, chat: Option<Uuid>, body: &str, pasted: bool) -> (String, Option<Uuid>) {
+    /// `attached` says the message has pictures or files, which can be all of the reply.
+    pub fn compose(
+        &self,
+        chat: Option<Uuid>,
+        body: &str,
+        attached: bool,
+    ) -> (String, Option<Uuid>) {
         match self.current(chat) {
-            Some(target) if pasted || !body.trim().is_empty() => {
+            Some(target) if attached || !body.trim().is_empty() => {
                 (target.quote.wrap(body), Some(target.token))
             }
             _ => (body.to_owned(), None),
@@ -269,12 +279,20 @@ pub(super) struct Edit {
     quote: Option<Quote>,
     mentions: Vec<Mention>,
     files: Vec<files::Attached>,
+    images: Vec<Uuid>,
+    /// The words it began with, and how many files and pictures.
+    was: (String, usize, usize),
+    more: edit::More,
+    /// Keeps the words as a draft of their own.
+    pub slot: Slot,
     pub markdown: bool,
 }
 impl Edit {
     pub fn new(queued: &Queued) -> Self {
         let (text, mentions) = super::split_mentions(&queued.prompt);
         let (quote, text) = Quote::split(text);
+        let files = files::split(&queued.prompt).1;
+        let images = queued.image_attachments.clone();
         Self {
             id: queued.id,
             revision: queued.revision,
@@ -282,12 +300,16 @@ impl Edit {
             words: text.to_owned(),
             quote,
             mentions,
-            files: files::split(&queued.prompt).1,
+            was: (text.to_owned(), files.len(), images.len()),
+            files,
+            images,
+            more: Default::default(),
+            slot: Default::default(),
             markdown: true,
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> (bool, bool) {
+    pub fn show(&mut self, ui: &mut Ui, to: Option<Destination<'_>>) -> Option<Action> {
         if let Some(quote) = &self.quote
             && matches!(strip(ui, quote, false), Strip::Cancel)
         {
@@ -295,35 +317,47 @@ impl Edit {
         }
         let id = ui.id().with(("queued-draft", self.id));
         let ime = super::composer::composing(ui, id);
+        let editable = !self.saving();
+        let to = self.place(to);
+        self.attached(ui, id, to, editable, ime);
         super::composer::show(
             ui,
             id,
             &mut self.words,
-            true,
+            editable,
             super::composer::Field::QueueEdit,
             ime,
             self.markdown,
         );
+        self.slot.edited(ui, id, &self.words);
+        self.slot.status(ui, false);
         ui.horizontal(|ui| {
-            let save = ui
-                .add_enabled(
-                    !self.words.trim().is_empty() || !self.files.is_empty(),
-                    egui::Button::new("Save").small(),
-                )
-                .clicked();
-            (save, ui.small_button("Cancel").clicked())
+            self.buttons(ui, id, to, editable);
+            let save = egui::Button::new("Save").small();
+            if ui.add_enabled(self.ready(), save).clicked() {
+                return self.save(ui.ctx(), to);
+            }
+            let cancel = egui::Button::new("Cancel").small();
+            let cancel = ui.add_enabled(editable, cancel).clicked();
+            cancel.then_some(Action::Cancel)
         })
         .inner
     }
 
-    pub fn message(&self) -> String {
+    /// Its words with the quote, and the lines on what they mention.
+    fn text(&self) -> (String, String) {
         let mut mentions = self.mentions.clone();
         mentions.retain(|mention| self.words.contains(&mention.token()));
         let text = match &self.quote {
             Some(quote) => quote.wrap(&self.words),
             None => self.words.clone(),
         };
-        text + &notes(&mentions) + &files::notes(&self.files)
+        (text, notes(&mentions))
+    }
+
+    pub fn message(&self) -> String {
+        let (text, notes) = self.text();
+        self.says(text) + &notes + &files::notes(&self.files)
     }
 }
 

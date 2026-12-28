@@ -47,6 +47,17 @@ impl Filling {
         asks(&self.form.server, FORM)
     }
 
+    /// What the user typed, with what it is for.
+    pub fn written(&self) -> impl Iterator<Item = String> {
+        let entries = self.form.fields.iter().zip(&self.entries);
+        entries.filter_map(|(field, entry)| match entry {
+            Entry::Typed(typed) if *entry != field.start && !typed.trim().is_empty() => {
+                Some(format!("{}: {typed}", field.name()))
+            }
+            _ => None,
+        })
+    }
+
     pub fn show(&mut self, ui: &mut Ui, subagent: bool, ready: bool) -> Option<Answer> {
         let Self {
             form,

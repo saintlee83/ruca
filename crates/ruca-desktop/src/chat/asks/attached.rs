@@ -139,8 +139,7 @@ impl Files {
         }
         if let Some(files) = image_paste::pasted_files(ctx, field, Some(field)) {
             self.add(ctx, sessions, files);
-        } else if pictures::pasted(ui)
-            && let Some(request) = image_paste::chat_request(ctx, field, field)
+        } else if let Some(Some(request)) = pictures::pasted(ui, field, field)
             && let Some(read) = pictures::reader(ctx, request)
         {
             self.full = false;

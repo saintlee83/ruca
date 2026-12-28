@@ -1,8 +1,9 @@
 //! Undoing a rewind. The turns that it took back are not copied: they stay in the chat database
 //! with all that belongs to them, under the ID of no chat, where no list, search or count finds
-//! them. They go for good as soon as the chat goes on without them.
+//! them. They go for good once the agent got a message without them: one that never reached it
+//! changes nothing, and stays in the chat when the others come back before it.
 use super::{
-    super::{live, now},
+    super::{files::DIRECTORY, live, now},
     *,
 };
 
@@ -19,11 +20,19 @@ pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_rewind_undos(
     of_chat TEXT PRIMARY KEY,away TEXT NOT NULL,thread TEXT,through INTEGER,
     requested INTEGER,compacted INTEGER,used INTEGER,last INTEGER,fork TEXT,files TEXT,at INTEGER NOT NULL);";
 
-/// The rewinds since ?1 whose chat is still as they left it.
+/// The rewinds since ?1 whose chat is still as they left it, but for messages that did not reach
+/// the agent: those have no answer, and no place in a session of the agent's. Codex forks before
+/// it gets the message, so the chat can have the fork by then.
 const OFFERED: &str = "FROM chat_rewind_undos u JOIN chats c ON c.id=u.of_chat
-    WHERE u.at>?1 AND c.thread IS NULL
-        AND u.last IS (SELECT max(number) FROM turns WHERE chat=c.id)
-        AND u.fork IS (SELECT message FROM chat_rewinds WHERE chat=c.id)";
+    WHERE u.at>?1
+        AND coalesce(u.last,0)=(SELECT coalesce(max(number),0) FROM turns
+            WHERE chat=c.id AND number<=coalesce(u.last,0))
+        AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.chat=c.id AND t.number>coalesce(u.last,0)
+            AND (t.state='completed' OR t.answer<>'' OR t.steps<>'[]'
+                OR t.session IN (SELECT session FROM chat_turn_ends)))
+        AND (c.thread IS NULL AND u.fork IS (SELECT message FROM chat_rewinds WHERE chat=c.id)
+            OR c.thread IS NOT NULL AND c.provider='codex'
+                AND EXISTS(SELECT 1 FROM turns WHERE chat=c.id AND number>coalesce(u.last,0)))";
 
 /// A rewind that can be undone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,12 +43,19 @@ pub struct Undo {
     pub prompt: String,
     pub images: Vec<Uuid>,
     files: Option<Uuid>,
+    last: u64,
 }
 
 impl Undo {
     /// The workspace's files went back too.
     pub fn has_files(&self) -> bool {
         self.files.is_some()
+    }
+
+    /// Whether what a rewind to `turn` takes away comes back with this undo too, which it ends
+    /// otherwise.
+    pub fn takes(&self, turn: u64) -> bool {
+        turn > self.last
     }
 }
 
@@ -73,12 +89,45 @@ fn hand_over(tx: &Connection, from: &str, since: u64, to: &str) -> io::Result<()
 
 /// Takes the turns of a chat out of it, from number `turn` on. What `chats` and the tables with a
 /// row for each chat say is kept, and still to be changed.
+///
+/// This ends the undo of the rewind before, unless all that goes now is messages that did not reach
+/// the agent since: the undo of that one brings them back too.
 pub(super) fn put_away(
     tx: &Connection,
     chat: &str,
     turn: u64,
     files: Option<Uuid>,
 ) -> io::Result<()> {
+    let files = files.map(|name| name.to_string());
+    let sql = format!("SELECT u.away {OFFERED} AND u.of_chat=?2 AND coalesce(u.last,0)<?3");
+    let away = match away(tx, &sql, params![since(), chat, turn])?.pop() {
+        Some(away) => {
+            tx.execute(
+                "UPDATE chat_rewind_undos SET files=coalesce(files,?) WHERE of_chat=?",
+                params![files, chat],
+            )
+            .and_then(|_| tx.execute("DELETE FROM chat_rewinds WHERE chat=?", [chat]))
+            .map_err(db_err)?;
+            away
+        }
+        None => {
+            end(tx, chat)?;
+            keep(tx, chat, files)?
+        }
+    };
+    for attached in [PICTURES, FILES, MADE] {
+        tx.execute(
+            &format!("UPDATE chat_attachments SET chat=?3 WHERE chat=?1 AND id IN {attached}"),
+            params![chat, turn, away],
+        )
+        .map_err(db_err)?;
+    }
+    hand_over(tx, chat, turn, &away)
+}
+
+/// Keeps what a rewind changes about the chat itself. Gives what stands for it in the rows of the
+/// turns that go.
+fn keep(tx: &Connection, chat: &str, files: Option<String>) -> io::Result<String> {
     let away = Uuid::new_v4().to_string();
     let used = if inbox::has(tx, "chat_context_usage")? {
         "(SELECT used FROM chat_context_usage WHERE chat=id)"
@@ -93,20 +142,12 @@ pub(super) fn put_away(
                 (SELECT compacted FROM chat_prompt_cache WHERE chat=id),{used},?3,?4
              FROM chats WHERE id=?1"
         ),
-        params![chat, away, files.map(|name| name.to_string()), now()],
+        params![chat, away, files, now()],
     )
     .map_err(db_err)?;
-    for attached in [PICTURES, FILES, MADE] {
-        tx.execute(
-            &format!("UPDATE chat_attachments SET chat=?3 WHERE chat=?1 AND id IN {attached}"),
-            params![chat, turn, away],
-        )
-        .map_err(db_err)?;
-    }
-    hand_over(tx, chat, turn, &away)?;
     tx.execute("UPDATE chat_rewinds SET chat=? WHERE chat=?", [&away, chat])
         .map_err(db_err)?;
-    Ok(())
+    Ok(away)
 }
 
 /// Keeps how the rewind left the chat: it can be undone until that changes.
@@ -192,20 +233,21 @@ pub(in crate::chat) fn end(tx: &Connection, chat: &str) -> io::Result<()> {
 impl Chats {
     /// The rewind of this chat that can be undone, if there is one.
     pub fn rewind_undo(&self, chat: Uuid) -> io::Result<Option<Undo>> {
-        type Row = (String, Option<String>, String, String);
+        type Row = (String, Option<String>, String, String, u64);
         let row: Option<Row> = self
             .db
             .query_row(
                 &format!(
-                    "SELECT away,files,prompt,image_ids FROM (SELECT u.away,u.files {OFFERED}
+                    "SELECT away,files,prompt,image_ids,last FROM
+                        (SELECT u.away,u.files,coalesce(u.last,0) AS last {OFFERED}
                         AND u.of_chat=?2) JOIN turns ON chat=away ORDER BY number LIMIT 1"
                 ),
                 params![since(), chat.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(db_err)?;
-        let Some((away, files, prompt, images)) = row else {
+        let Some((away, files, prompt, images, last)) = row else {
             return Ok(None);
         };
         Ok(Some(Undo {
@@ -214,6 +256,7 @@ impl Chats {
             prompt,
             images: serde_json::from_str(&images)?,
             files: files.and_then(|name| name.parse().ok()),
+            last,
         }))
     }
 
@@ -290,11 +333,52 @@ impl Chats {
             ] {
                 tx.execute(sql, [&chat]).map_err(db_err)?;
             }
+            // Before the end: nothing else brings them back if Ruca dies after it, and if it does not
+            // come to that, the next turn hides them again.
+            self.move_files(away, &chat, |_| true);
             tx.commit().map_err(db_err)
         })
     }
 
-    /// Deletes what was kept for rewinds that can't be undone any more. It runs before each turn,
+    /// Moves the copies of a chat's files. One that is open on Windows stays where it is.
+    fn move_files(&self, from: &str, to: &str, which: impl Fn(&str) -> bool) {
+        let root = self.store.root.join(DIRECTORY);
+        let (from, to) = (root.join(from), root.join(to));
+        for copy in fs::read_dir(&from).into_iter().flatten().flatten() {
+            if copy.file_name().to_str().is_some_and(&which)
+                && crate::private::directory(&to).is_ok()
+            {
+                let _ = fs::rename(copy.path(), to.join(copy.file_name()));
+            }
+        }
+        // Only an empty one goes.
+        let _ = fs::remove_dir(from);
+    }
+
+    /// Before the agent of this turn could find the files of messages that it does not know any
+    /// more. Those come back with the messages. What a fork has too stays, as its messages name
+    /// the place.
+    pub(in crate::chat) fn hide_files_put_away(&self, turn: Uuid) -> io::Result<()> {
+        let sql = "SELECT u.of_chat,u.away,a.id FROM turns t
+             JOIN chat_rewind_undos u ON u.of_chat=t.chat JOIN chat_attachments a ON a.chat=u.away
+             WHERE t.session=? AND a.id NOT IN (SELECT from_id FROM chat_fork_files)";
+        let hidden = self
+            .db
+            .prepare(sql)
+            .and_then(|mut q| {
+                q.query_map([turn.to_string()], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(String, String, String)>>>()
+            })
+            .map_err(db_err)?;
+        if let Some((chat, away, _)) = hidden.first() {
+            self.move_files(chat, away, |id| hidden.iter().any(|(.., gone)| gone == id));
+        }
+        Ok(())
+    }
+
+    /// Deletes what was kept for rewinds that can't be undone any more. It runs after each turn,
     /// and now and then while the app does.
     pub fn tidy_undos(&self) -> io::Result<()> {
         let over = |db: &Connection| {

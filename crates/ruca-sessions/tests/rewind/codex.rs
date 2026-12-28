@@ -136,18 +136,38 @@ fn after_an_undo_codex_goes_on_in_its_own_thread() -> io::Result<()> {
             assert!(forks(chat)?.is_empty());
 
             // The chat was a fork that had not begun yet.
-            chat.rewind(&two)?;
+            let id = chat.chats()?.fork(chat.id, chat.turns()?[0].number)?;
+            let dir = chat.dir.clone();
+            let fork = Chat { dir, id };
             fs::write(chat.dir.join("broken"), "")?;
-            let failed = chat.send("again")?;
+            let failed = fork.send("again")?;
             assert_eq!(failed.state, "failed");
-            fs::remove_file(chat.dir.join("broken"))?;
-            let waits = chat.chats()?.pending_fork(chat.id)?;
+            let waits = fork.chats()?.pending_fork(id)?;
             assert!(waits.is_some());
+            fork.rewind(&failed)?;
+            fork.undo()?;
+            assert_eq!(fork.chats()?.pending_fork(id)?, waits);
+            assert_eq!(fork.said()?, ["one", "again"]);
+
+            // A message that did not reach Codex leaves the undo as it is, also if it is taken back.
+            chat.rewind(&two)?;
+            assert_eq!(chat.send("again")?.state, "failed");
+            fs::remove_file(chat.dir.join("broken"))?;
+            fs::write(chat.dir.join("silent"), "")?;
+            let failed = chat.send("silent")?;
+            assert_eq!((&*failed.state, &*failed.answer), ("failed", ""));
+            fs::remove_file(chat.dir.join("silent"))?;
+            // Codex had made its fork by then.
+            assert_ne!(chat.thread()?.as_ref(), Some(&first));
+            assert!(chat.thread()?.is_some());
             chat.rewind(&failed)?;
             chat.undo()?;
-            assert_eq!(chat.chats()?.pending_fork(chat.id)?, waits);
-            assert_eq!(chat.said()?, ["one", "again"]);
+            assert_eq!(chat.said()?, ["one", "two", "three", "again", "silent"]);
+            assert_eq!(chat.thread()?.as_ref(), Some(&first));
+            assert_eq!(chat.send("four")?.answer, "one two three four");
+            chat.rewind(&two)?;
             assert_eq!(chat.send("then")?.answer, "one then");
+            assert_eq!(chat.chats()?.rewind_undo(chat.id)?, None);
             Ok(())
         },
     )

@@ -95,7 +95,12 @@ fn the_files_go_back_with_the_chat_or_neither_does() -> io::Result<()> {
             };
             assert_eq!(count(), 4);
             chat.send("five")?;
-            assert_eq!(count(), 2);
+            // The worker tidies up after the turn has its end.
+            let end = Instant::now() + Duration::from_secs(90);
+            while count() != 2 {
+                assert!(Instant::now() < end, "{} snapshots are left", count());
+                thread::sleep(Duration::from_millis(20));
+            }
             files(chat, &one)?;
             for gone in [three, four] {
                 refused(chat, &gone, "No file snapshot was saved")?;

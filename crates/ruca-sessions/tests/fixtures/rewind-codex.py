@@ -84,6 +84,8 @@ def run(thread, prompt, say):
 
 if "exec" in sys.argv:
     prompt = sys.stdin.read()
+    if Path("silent").exists():
+        sys.exit("Codex lost its way")
     thread = sys.argv[-2] if "resume" in sys.argv else start()
     if not path(thread).exists():
         sys.exit("no rollout found")

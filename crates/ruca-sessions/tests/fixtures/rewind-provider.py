@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Offline Claude with sessions on disk. It answers with the messages it knows of."""
+"""Offline Claude with sessions on disk. It answers with the messages it knows of. As Claude, it
+writes a message down before it answers, and goes on after one it did not answer with words of its own."""
+import datetime
 import json
 import os
 from pathlib import Path
@@ -39,7 +41,9 @@ if session is None or "--fork-session" in sys.argv:
 
 
 def keep(**row):
-    row = {"uuid": str(uuid.uuid4()), "parent_tool_use_id": None, **row}
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    row = {"uuid": str(uuid.uuid4()), "parentUuid": rows[-1]["uuid"] if rows else None, "timestamp": at,
+           "parent_tool_use_id": None, **row}
     rows.append(row)
     with open(folder / f"{session}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -51,7 +55,12 @@ def emit(**value):
 
 
 emit(type="system", subtype="init")
+if rows and rows[-1]["type"] == "user":
+    keep(type="assistant", message={"content": [{"type": "text", "text": "No response requested."}]})
 keep(type="user", said=prompt)
+if prompt.startswith("hold"):
+    Path(prompt).touch()
+    signal.pause()
 if prompt == "summarize":
     emit(**keep(type="system", subtype="compact_boundary"))
 if prompt.startswith("edit "):

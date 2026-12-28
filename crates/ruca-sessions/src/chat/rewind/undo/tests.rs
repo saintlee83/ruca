@@ -115,6 +115,82 @@ fn a_rewind_can_be_undone_until_the_chat_goes_on() -> io::Result<()> {
     Ok(())
 }
 
+/// What a message without an answer and without a place in the agent's session leaves as it is.
+#[test]
+fn a_message_that_did_not_reach_the_agent_leaves_the_undo() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let lost = |prompt: &str| -> io::Result<u64> {
+        let turn = f.turn(chat, prompt, &[])?;
+        let failed = "UPDATE turns SET state='failed',answer='' WHERE number=?";
+        f.sql(failed, [turn.0]);
+        f.sql(
+            "DELETE FROM chat_turn_ends WHERE session=?",
+            [turn.1.to_string()],
+        );
+        Ok(turn.0)
+    };
+    f.turn(chat, "one", &[])?;
+    let picture = f.picture()?;
+    let two = f.turn(chat, "two", &[picture])?;
+    let folder = chats.store.root.join("chat-files");
+    crate::private::directory(&folder)?;
+    let copy = folder.join(chat.to_string()).join(picture.to_string());
+    crate::private::directory(copy.parent().unwrap())?;
+    fs::write(&copy, "A copy for the agent")?;
+
+    let undo = f.back(chat, two.0)?;
+    let three = lost("three")?;
+    assert!(undo.takes(three) && !undo.takes(two.0 - 1));
+    // The agent of this one does not find what was in the messages that went.
+    let session = "SELECT session FROM turns WHERE number=?";
+    let session: String = chats.db.query_row(session, [three], |r| r.get(0)).unwrap();
+    chats.hide_files_put_away(session.parse().unwrap())?;
+    assert!(!copy.exists());
+    chats.tidy_undos()?;
+    chats.tidy_files();
+    assert_eq!(chats.rewind_undo(chat)?.as_ref(), Some(&undo));
+
+    // An undo that ends too soon does not leave the copy where nobody finds it.
+    let cut_short = "PRAGMA foreign_keys=ON;
+        CREATE TABLE cut(id INTEGER PRIMARY KEY,
+            n INTEGER REFERENCES cut(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER cut_short AFTER DELETE ON chat_rewind_undos
+        BEGIN INSERT INTO cut(n) VALUES(99); END;";
+    chats.db.execute_batch(cut_short).unwrap();
+    assert!(chats.undo_rewind(&undo, None).is_err());
+    assert_eq!(chats.rewind_undo(chat)?.as_ref(), Some(&undo));
+    assert!(copy.exists());
+    let whole = "DROP TRIGGER cut_short; DROP TABLE cut; PRAGMA foreign_keys=OFF";
+    chats.db.execute_batch(whole).unwrap();
+    chats.hide_files_put_away(session.parse().unwrap())?;
+    assert!(!copy.exists());
+
+    // Taken back itself, it goes to the others.
+    assert_eq!(f.back(chat, three)?, undo);
+    lost("four")?;
+    chats.undo_rewind(&undo, None)?;
+    assert_eq!(f.asked(chat)?, ["one", "two", "three", "four"]);
+    assert_eq!(fs::read_to_string(&copy)?, "A copy for the agent");
+    f.over(&undo);
+
+    // One with an answer, or that the agent has written down, ends it.
+    for reached in [
+        "UPDATE turns SET answer='Well' WHERE number=?",
+        "INSERT INTO chat_turn_ends SELECT session,'t','m','\"home\"' FROM turns WHERE number=?",
+        "UPDATE turns SET state='completed' WHERE number=?",
+    ] {
+        f.turn(chat, "between", &[])?;
+        let five = f.turn(chat, "five", &[])?.0;
+        let undo = f.back(chat, five)?;
+        let six = lost("six")?;
+        assert!(chats.rewind_undo(chat)?.is_some());
+        f.sql(reached, [six]);
+        f.over(&undo);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_half_reply_goes_with_its_turn_and_not_before() -> io::Result<()> {
     let f = Fixture::new()?;
