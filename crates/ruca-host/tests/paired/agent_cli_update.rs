@@ -13,7 +13,7 @@ async fn agent_update_grants_manual_version_gate_and_completion_events() -> Resu
     let codex = tools.path().join("codex");
     let script = "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 11\nprintf 'codex-cli 0.125.0\\n'\n";
     fs::write(&codex, script)?;
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&codex)?;
     let runtime = profile.path().join("runtime");
     let mobile = profile.path().join("mobile");
     let mut cli = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
@@ -120,7 +120,7 @@ async fn a_selected_installation_and_consent_grant_cannot_run_an_automatic_updat
     }
     let claude = tools.join("claude");
     fs::write(&claude, "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 17\n")?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&claude)?;
     let command = || {
         let mut cli = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
         cli.env("HOME", &home)

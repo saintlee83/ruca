@@ -515,6 +515,7 @@ pub(super) mod tests {
     mod close_focus;
     mod divider_state;
     mod explorer_shell;
+    mod move_pane;
     #[cfg(unix)]
     mod named_shell;
     mod pane_details;

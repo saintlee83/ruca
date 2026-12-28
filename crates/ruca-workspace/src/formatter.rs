@@ -273,13 +273,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_rustfmt_of_rustup_is_the_one_of_the_default_toolchain() -> io::Result<()> {
-        use std::{fs, os::unix::fs::PermissionsExt, os::unix::fs::symlink};
+        use std::{fs, os::unix::fs::symlink};
         let root = tempfile::tempdir()?;
         let dir = root.path().canonicalize()?;
         let program = |name: &str, script: &str| -> io::Result<PathBuf> {
             let path = dir.join(name);
             fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            crate::test_program::executable(&path)?;
             // macOS checks a new script before its first run, which can take long.
             Command::new(&path).stdin(Stdio::null()).output()?;
             Ok(path)

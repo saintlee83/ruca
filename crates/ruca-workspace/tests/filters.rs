@@ -14,6 +14,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
+
 fn git(path: &Path, args: &[&str]) {
     let who = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
     let mut git = Command::new("git");
@@ -106,13 +110,12 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
 #[cfg(unix)]
 fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> {
     use ruca_workspace::{git_program, set_git_search_path};
-    use std::os::unix::fs::PermissionsExt;
     let (repo, bin) = (root.join("shell"), root.join("shell-bin"));
     let planted = repo.join("bin");
     let helper = |dir: &Path, text: &str| -> io::Result<()> {
         let helper = dir.join("ruca-test-helper");
         fs::write(&helper, format!("#!/bin/sh\n{text}\n"))?;
-        fs::set_permissions(helper, fs::Permissions::from_mode(0o755))
+        crate::program::executable(helper)
     };
     for dir in [&repo, &bin, &planted] {
         fs::create_dir(dir)?;
@@ -187,13 +190,12 @@ fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> 
 /// As `git lfs install --local` sets it up, with a stand-in for the program on the PATH.
 #[cfg(unix)]
 fn a_local_git_lfs_works(root: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let (repo, bin) = (root.join("local"), root.join("bin"));
     for dir in [&repo, &bin] {
         fs::create_dir(dir)?;
     }
     fs::write(bin.join("git-lfs"), "#!/bin/sh\ntr a-z A-Z\n")?;
-    fs::set_permissions(bin.join("git-lfs"), fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(bin.join("git-lfs"))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs = [bin].into_iter().chain(std::env::split_paths(&path));
     // SAFETY: as above.

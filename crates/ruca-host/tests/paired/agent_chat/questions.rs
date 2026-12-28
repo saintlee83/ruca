@@ -101,7 +101,6 @@ fn launch_personal_turn() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn only_a_provider_confirmed_choice_can_return_a_paired_receipt() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempdir()?;
     let profile = tmp.path().join("profile");
     let root = tmp.path().join("work");
@@ -113,7 +112,7 @@ async fn only_a_provider_confirmed_choice_can_return_a_paired_receipt() -> Resul
         &cli,
         include_bytes!("../../../../ruca-sessions/tests/fixtures/question-provider.py"),
     )?;
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&cli)?;
     Store::new(profile.clone()).add_as(&root, ProjectKind::Folder)?;
     let chats = Sessions::at(&profile)?.chats()?;
     let chat = chats.create(&root, Provider::Claude)?;

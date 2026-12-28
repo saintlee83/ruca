@@ -1,7 +1,9 @@
 //! A terminal tab: one session, or sessions split into resizable panes.
 
 mod divider;
+mod moving;
 pub(crate) use divider::{Divider, Ratio};
+pub use moving::{Goal, Move};
 
 use crate::controls::{self, menu_row};
 use crate::icons::Icon;
@@ -285,6 +287,8 @@ pub(crate) struct PaneContext<'a> {
     pub others: &'a [std::path::PathBuf],
     pub fork_agents: Option<&'a [ruca_terminal::agents::Agent]>,
     pub chat: crate::chat::cli::Place<'a>,
+    /// The panes of the tab, which a split says itself while it is drawn.
+    pub layout: Option<&'a Split<Uuid>>,
 }
 
 pub enum Action {
@@ -303,6 +307,7 @@ pub enum Action {
     File(crate::chat::FileAction, std::path::PathBuf),
     /// Gives the panes of a row or a column the same size again.
     Equalize,
+    Move(Move),
     /// Copy the containing tab's key together with the clicked leaf's ID.
     CopyPaneId,
     AddQuickCommand,
@@ -371,6 +376,11 @@ impl Split<Terminal> {
         workspace: PaneContext<'_>,
     ) -> Option<(Uuid, Action)> {
         let split = matches!(self, Self::Branch { .. });
+        let layout = split.then(|| self.map(&|pane| pane.id()));
+        let workspace = PaneContext {
+            layout: layout.as_ref(),
+            ..workspace
+        };
         if !split {
             // The last pane left has nothing to stand in front of.
             self.leaves_mut()
@@ -407,8 +417,8 @@ impl Split<Terminal> {
                 ui.ctx().request_repaint();
                 None
             }
-            Some((_, Action::Split { .. })) => {
-                // The new pane has to be seen.
+            Some((_, Action::Split { .. } | Action::Move(_))) => {
+                // The new pane, or the others around the moved one, have to be seen.
                 self.leaves_mut()
                     .iter_mut()
                     .for_each(|t| t.expanded = false);
@@ -732,7 +742,7 @@ fn pane_body(
                     ui.close();
                 }
             }
-            pane_menu(ui, terminal, split, &mut action);
+            pane_menu(ui, terminal, workspace.layout, &mut action);
         });
     }
     action.map(|action| (terminal.id(), action))
@@ -797,7 +807,12 @@ fn command_row(ui: &mut Ui, icon: Icon, label: &str, command: Command, enabled: 
 }
 
 /// Shared by a pane's header and its terminal's context menu.
-fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
+fn pane_menu(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    layout: Option<&Split<Uuid>>,
+    action: &mut Option<Action>,
+) {
     let ctx = ui.ctx().clone();
     let keys = |command| shortcuts::shared_keys(&ctx, command);
     if let Some((icon, label)) = terminal.switch_action()
@@ -806,7 +821,7 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
         *action = Some(Action::SwitchChat);
         ui.close();
     }
-    if split {
+    if let Some(layout) = layout {
         let icon = Icon::named("PanelsTopLeft");
         let equalize = Command::EqualizePanes;
         if command_row(ui, icon, "Equalize Pane Sizes", equalize, true) {
@@ -824,6 +839,7 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
             terminal.grab_focus();
             ui.close();
         }
+        moving::menu(ui, terminal.id(), layout, action);
         ui.separator();
     }
     if command_row(ui, Icon::Pencil, "Set Title…", Command::SetPaneTitle, true) {
@@ -1020,7 +1036,7 @@ fn header(
                 bar.context_menu(|ui| {
                     context_items(ui, terminal, workspace, action);
                     ui.separator();
-                    pane_menu(ui, terminal, split, action);
+                    pane_menu(ui, terminal, workspace.layout, action);
                 });
             });
         });

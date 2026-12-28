@@ -204,7 +204,7 @@ async fn approved_single_flight_renames_only_the_linked_ref_preserving_index_wor
             &hook,
             format!("#!/bin/sh\necho invoked > '{}'\nexit 7\n", marker.display()),
         )?;
-        fs::set_permissions(hook, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(hook)?;
     }
     let mobile = f.store.profile_dir().join("phone");
     let (_host, link) = f.serve("runtime", Some(&mobile))?;

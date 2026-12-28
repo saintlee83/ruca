@@ -11,12 +11,15 @@ use ruca_workspace::{
 use std::{
     ffi::OsString,
     fs, io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
+
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 
 static SLOW: AtomicBool = AtomicBool::new(false);
 
@@ -78,7 +81,7 @@ fn a_fetch_waits_for_the_ssh_agent_of_the_login_shell() -> io::Result<()> {
     );
     for (path, text) in [(&rustup, &*script), (&toolchain, "")] {
         fs::write(path, text)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        program::executable(path)?;
     }
     Command::new(&rustup).stdin(Stdio::null()).output()?;
     let link = root.path().join("rustfmt");

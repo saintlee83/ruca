@@ -1,7 +1,6 @@
 use super::*;
 use crate::settings::Pane;
 use egui_kittest::kittest::Queryable;
-use std::os::unix::fs::PermissionsExt;
 
 fn installed(root: &Path) -> io::Result<Vec<String>> {
     let text = fs::read_to_string(root.join("settings.json"))?;
@@ -90,7 +89,7 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     fs::write(&claude, "#!/usr/bin/env claude-runtime\n")?;
     fs::write(&runtime, "#!/bin/sh\necho '2.1.357 (Claude Code)'\n")?;
     for program in [&claude, &runtime] {
-        fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(program)?;
     }
     let mut path = std::ffi::OsString::from(&root);
     path.push(":");
