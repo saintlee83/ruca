@@ -25,10 +25,15 @@ struct Repo {
 }
 
 /// Says something, tells that it is there, and does not end by itself, nor does its child.
-const HANGS: &str = "echo looking at the files; sleep 600 & echo $! > \"$BESIDE/child.new\"; mv \"$BESIDE/child.new\" \"$BESIDE/child\"; wait";
+const HANGS: &str = "echo looking at the files; BESIDE=\"$BESIDE\" sh -c 'echo $$ > \"$BESIDE/child.new\"; mv \"$BESIDE/child.new\" \"$BESIDE/child\"; exec sleep 600'";
 
 impl Repo {
     fn new() -> Self {
+        Self::of("files")
+    }
+
+    /// An older Git makes one of files all the same.
+    fn of(references: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let beside = crate::canonical_path(dir.path()).unwrap();
         let path = beside.join("repo");
@@ -38,7 +43,9 @@ impl Repo {
             beside,
             path,
         };
-        repo.git(&["init", "-q", "-b", "main"]);
+        let mut init = git::git(&repo.path);
+        init.env("GIT_DEFAULT_REF_FORMAT", references);
+        git::checked(init.args(["init", "-q", "-b", "main"]).output().unwrap()).unwrap();
         for (key, value) in [
             ("user.name", "Test"),
             ("user.email", "t@example.invalid"),
@@ -211,17 +218,31 @@ fn a_commit_that_was_made_before_the_stop_is_told_as_made() {
     );
 }
 
+/// Has the hook of a commit leave a lock, and start a Git that waits for a program that does not
+/// listen to any signal.
+fn locked(repo: &Repo) -> PathBuf {
+    repo.write("file", "staged\n");
+    repo.git(&["add", "file"]);
+    repo.script(
+        repo.beside.join("deaf"),
+        &format!("trap '' INT TERM\n{HANGS}"),
+    );
+    repo.hook(
+        "pre-commit",
+        ": > .git/index.lock\ngit -c \"alias.waits=!$BESIDE/deaf\" waits",
+    )
+}
+
 #[test]
 fn what_does_not_listen_is_killed_and_its_lock_goes() {
     let repo = Repo::new();
-    repo.write("file", "staged\n");
-    repo.git(&["add", "file"]);
-    let hook = repo.hook(
-        "pre-commit",
-        &format!("trap '' TERM\n: > .git/index.lock\n{HANGS}\nsleep 600"),
-    );
+    let hook = locked(&repo);
     let commit = |online: &Online| commit_staged_online(&repo.path, "try", Some(online));
-    let (said, _) = repo.stopped(commit);
+    let (said, _) = repo.stopped(|online| {
+        let done = commit(online);
+        assert!(online.git_killed());
+        done
+    });
     assert_eq!(said, "Stopped. Nothing was committed.");
     assert!(!repo.path.join(".git/index.lock").exists());
     fs::remove_file(hook).unwrap();
@@ -230,33 +251,68 @@ fn what_does_not_listen_is_killed_and_its_lock_goes() {
 
 #[test]
 fn a_lock_that_another_git_can_hold_stays_and_is_named() {
+    for killed in [true, false] {
+        let repo = Repo::new();
+        // An alias stands in for a Git that works here for long.
+        let mut other = killed.then(|| {
+            locked(&repo);
+            git::git(&repo.path)
+                .args(["-c", "alias.works=!read end", "works"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        if !killed {
+            // One in a container cannot be seen, but none of this command was killed.
+            repo.write("file", "staged\n");
+            repo.git(&["add", "file"]);
+            repo.hook("pre-commit", &format!(": > .git/index.lock\n{HANGS}"));
+        }
+        let commit = |online: &Online| commit_staged_online(&repo.path, "try", Some(online));
+        let (said, _) = repo.stopped(commit);
+        let lock = repo.path.join(".git/index.lock");
+        assert!(lock.exists(), "{killed}");
+        if let Some(other) = &mut other {
+            assert!(other.try_wait().unwrap().is_none());
+            drop(other.stdin.take());
+            other.wait().unwrap();
+        }
+        let named = format!("Git's lock file {} is in the way.", lock.display());
+        assert!(said.contains(&named), "{said}");
+    }
+}
+
+#[test]
+fn a_hook_brings_back_what_it_put_aside_as_after_ctrl_c() {
     let repo = Repo::new();
-    repo.write("file", "staged\n");
-    repo.git(&["add", "file"]);
-    repo.hook("pre-commit", &format!(": > .git/index.lock\n{HANGS}"));
-    // An alias stands in for a Git that works here for long.
-    let mut other = git::git(&repo.path)
-        .args(["-c", "alias.works=!read end", "works"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let commit = |online: &Online| commit_staged_online(&repo.path, "try", Some(online));
-    let (said, _) = repo.stopped(commit);
-    let lock = repo.path.join(".git/index.lock");
-    assert!(lock.exists());
-    assert!(other.try_wait().unwrap().is_none());
-    drop(other.stdin.take());
-    other.wait().unwrap();
-    let named = format!("Git's lock file {} is in the way.", lock.display());
-    assert!(said.contains(&named), "{said}");
+    repo.write("base", "staged\n");
+    repo.git(&["add", "base"]);
+    repo.write("base", "not staged\n");
+    // As the pre-commit tool does. Other signals just end it.
+    repo.hook(
+        "pre-commit",
+        &format!(
+            "mv base \"$BESIDE/aside\"\ntrap 'mv \"$BESIDE/aside\" base; exit 1' INT\n{HANGS}"
+        ),
+    );
+    repo.stopped(|online| commit_staged_online(&repo.path, "try", Some(online)));
+    assert_eq!(repo.read("base"), "not staged\n");
 }
 
 #[test]
 fn a_merge_that_git_had_not_noted_yet_is_taken_back_with_the_changes_it_set_aside() {
-    let repo = Repo::new();
+    for (references, staged) in [("files", false), ("files", true), ("reftable", false)] {
+        taken_back(&Repo::of(references), staged);
+    }
+}
+
+fn taken_back(repo: &Repo, staged: bool) {
     let theirs = repo.apart();
     repo.git(&["config", "merge.autostash", "true"]);
     repo.write("base", "mine\n");
+    if staged {
+        repo.git(&["add", "base"]);
+    }
     let hook = repo.hook("pre-merge-commit", HANGS);
     let merge = |online: &Online| {
         change_branch_online(
@@ -266,11 +322,16 @@ fn a_merge_that_git_had_not_noted_yet_is_taken_back_with_the_changes_it_set_asid
         )
     };
     let (said, _) = repo.stopped(merge);
-    assert_eq!(
-        said,
-        "Stopped. Nothing was merged. Your uncommitted changes, which it had set aside, are back."
+    assert!(
+        said.starts_with("Stopped. Nothing was merged."),
+        "{staged}: {said}"
+    );
+    assert!(
+        said.ends_with(" Your uncommitted changes, which it had set aside, are back."),
+        "{said}"
     );
     assert_eq!(repo.read("base"), "mine\n");
+    // Git itself brings it back like that.
     assert_eq!(repo.git(&["status", "--porcelain"]), " M base");
     assert_eq!(repo.git(&["stash", "list"]), "");
 
@@ -374,6 +435,8 @@ fn a_rebase_stopped_before_its_first_or_after_its_last_step_is_not_left_open() {
         let repo = Repo::new();
         let theirs = repo.apart();
         repo.git(&["config", "rebase.autostash", "true"]);
+        repo.git(&["config", "rebase.updateRefs", "true"]);
+        repo.git(&["branch", "below", "side~1"]);
         repo.write("base", "mine\n");
         repo.hook(hook, HANGS);
         let (told, _) = repo.stopped(|online| {
@@ -393,7 +456,84 @@ fn a_rebase_stopped_before_its_first_or_after_its_last_step_is_not_left_open() {
         assert_eq!(repo.read("base"), "mine\n");
         let rebased = repo.subjects() == "three two one theirs base";
         assert_eq!(rebased, hook == "post-rewrite");
+        // Also the branch that it takes along.
+        assert_eq!(
+            repo.git(&["rev-parse", "below"]),
+            repo.git(&["rev-parse", "side~1"])
+        );
     }
+}
+
+#[test]
+fn a_rebase_that_git_noted_only_in_part_is_left_or_can_be_aborted() {
+    // Detached, before anything. By patches, as it left the branch, and at its second patch.
+    for (hook, patches) in [
+        ("pre-rebase", false),
+        ("pre-rebase", true),
+        ("post-checkout", true),
+        ("applypatch-msg", true),
+    ] {
+        let repo = Repo::new();
+        let theirs = repo.apart();
+        repo.git(&["config", "rebase.autostash", "true"]);
+        if patches {
+            repo.git(&["config", "rebase.backend", "apply"]);
+        } else {
+            repo.git(&["switch", "-q", "--detach"]);
+        }
+        repo.write("base", "mine\n");
+        let begun = hook == "applypatch-msg";
+        let second = "if [ ! -e \"$BESIDE/one\" ]; then : > \"$BESIDE/one\"; exit 0; fi\n";
+        repo.hook(hook, &format!("{}{HANGS}", if begun { second } else { "" }));
+        let (said, _) = repo.stopped(|online| {
+            change_branch_online(
+                &repo.path,
+                BranchAction::Rebase { base: &theirs },
+                Some(online),
+            )
+        });
+        if begun {
+            assert_eq!(
+                said,
+                "Stopped. The rebase is still open at step 2 of 3. Abort it, as a skip can leave the commit out that it was at."
+            );
+            let abort = BranchAction::Abort(SequenceOperation::Rebase);
+            change_branch(&repo.path, abort).unwrap();
+        } else {
+            assert_eq!(
+                said,
+                "Stopped. Nothing was rebased. Your uncommitted changes, which it had set aside, are back.",
+                "{hook}"
+            );
+        }
+        assert_eq!(paused::read(&repo.path).unwrap(), None);
+        let on = if patches { "side" } else { "" };
+        assert_eq!(repo.git(&["branch", "--show-current"]), on, "{hook}");
+        assert_eq!(repo.subjects(), "three two one base");
+        assert_eq!(repo.read("base"), "mine\n");
+        assert_eq!(repo.git(&["stash", "list"]), "");
+    }
+}
+
+#[test]
+fn a_rebase_that_cannot_go_back_to_its_branch_says_so() {
+    let repo = Repo::new();
+    let theirs = repo.apart();
+    let side = repo.git(&["rev-parse", "side"]);
+    repo.git(&["config", "rebase.backend", "apply"]);
+    // An edit made meanwhile to a file that the branch does not have.
+    repo.hook("post-checkout", &format!("echo edited > theirs\n{HANGS}"));
+    let (said, _) = repo.stopped(|online| {
+        let rebase = BranchAction::Rebase { base: &theirs };
+        change_branch_online(&repo.path, rebase, Some(online))
+    });
+    let id = repo.git(&["rev-parse", "--short", "HEAD"]);
+    let told = format!(
+        "Stopped. Nothing was rebased. side has all its commits, but is not checked out any more: HEAD is at {id} theirs. Switch to side."
+    );
+    assert!(said.starts_with(&told), "{said}");
+    assert_eq!(repo.git(&["rev-parse", "side"]), side);
+    assert_eq!(repo.read("theirs"), "edited\n");
 }
 
 #[test]

@@ -76,6 +76,9 @@ pub struct Online {
     /// Git stays in the process group of Ruca, which has the terminal.
     #[cfg_attr(not(unix), allow(dead_code))]
     beside: bool,
+    /// A Git did not end as it was asked to, and can have left its locks.
+    #[cfg(unix)]
+    git_killed: AtomicBool,
     wake: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -126,6 +129,11 @@ impl Online {
         self.stopped.load(Ordering::Relaxed)
             || self.leaving.load(Ordering::Relaxed)
             || crate::INTERRUPTED.load(Ordering::Relaxed)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn git_killed(&self) -> bool {
+        self.git_killed.load(Ordering::Relaxed)
     }
 
     fn halted(&self, server: bool) -> bool {
@@ -208,7 +216,9 @@ impl Online {
                 let gone = if self.beside {
                     crate::provision::end(&mut child).is_ok()
                 } else {
-                    end(&mut child)
+                    let end = end(&mut child);
+                    self.git_killed.fetch_or(end.git_killed, Ordering::Relaxed);
+                    end.gone
                 };
                 #[cfg(not(unix))]
                 let gone = {

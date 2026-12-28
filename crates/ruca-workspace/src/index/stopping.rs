@@ -56,8 +56,8 @@ pub(super) fn watched<T>(
 ) -> io::Result<T> {
     // Only a process group can be stopped as a whole.
     #[cfg(unix)]
-    if online.is_some() {
-        return group::watched(worktree, doing, change);
+    if let Some(online) = online {
+        return group::watched(worktree, online, doing, change);
     }
     change()
 }
