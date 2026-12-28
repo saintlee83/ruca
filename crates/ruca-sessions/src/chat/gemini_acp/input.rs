@@ -14,7 +14,7 @@ use std::{
 
 /// Over its protocol Gemini knows a few commands of its own, among them one that installs an
 /// extension without asking, and none that the user or an extension made.
-pub(super) fn is_command(prompt: &Message) -> bool {
+pub(in crate::chat) fn is_command(prompt: &Message) -> bool {
     // Gemini passes over a byte order mark too.
     let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
     matches!(prompt, Message::Stdin(text) if text.trim_start_matches(blank).starts_with(['/', '$']))

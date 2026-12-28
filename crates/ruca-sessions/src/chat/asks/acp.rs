@@ -110,7 +110,7 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         input,
         turn: vec![],
         once: true,
-        words: false,
+        words: true,
     }))
 }
 

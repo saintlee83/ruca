@@ -4,7 +4,10 @@
 use super::{Chat, Chats, Job, Store, Uuid, controls, egui, pictures, theme};
 use crate::toast;
 use eframe::egui::RichText;
-use ruca_sessions::chat::{attachments::MAX_BYTES, rewind::Rewind};
+use ruca_sessions::chat::{
+    attachments::MAX_BYTES,
+    rewind::{RETOLD, Rewind},
+};
 use ruca_workspace::file_snapshots::Changed;
 use std::{
     io,
@@ -192,6 +195,12 @@ fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
         format!(
             "{:?} starts with your next message as in a new chat.",
             shown.agent
+        )
+    } else if shown.retells() {
+        format!(
+            "{0:?} can't go back in its own session, so your next message starts a new one and brings along the text of this chat before this message, the newest {1} KB at most. {0:?} won't know what its tools returned, any pictures, or what was said outside this chat, such as in a terminal.",
+            shown.agent,
+            RETOLD / 1000
         )
     } else {
         format!(

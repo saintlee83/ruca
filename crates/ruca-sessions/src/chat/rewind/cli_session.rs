@@ -256,7 +256,7 @@ fn time(at: &Value) -> Option<u64> {
     moment(at.as_str()?)
 }
 
-fn moment(at: &str) -> Option<u64> {
+pub(super) fn moment(at: &str) -> Option<u64> {
     let at: jiff::Timestamp = at.parse().ok()?;
     at.as_millisecond().try_into().ok()
 }

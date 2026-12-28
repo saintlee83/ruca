@@ -503,7 +503,7 @@ async fn session_handoff_matches_the_granted_row_and_reuses_one_private_snapshot
         peer.call(make, request.clone()).await?["error"]["code"],
         "session_handoff_busy"
     );
-    drop(lock);
+    lock.unlock()?;
     fs::write(
         &file,
         format!("{}\n{}", text("the real request"), text("new second turn")),

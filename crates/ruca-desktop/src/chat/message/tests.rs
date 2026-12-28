@@ -106,6 +106,53 @@ fn two_code_blocks_wrap_independently_and_copy_the_original_text() -> io::Result
 }
 
 #[test]
+fn a_block_that_grows_keeps_its_colors_while_a_worker_reads_the_rest() {
+    use crate::workbench::text_layout::colors::STARTED;
+    use std::time::{Duration, Instant};
+    let line = "def b(): return 'one'  # two\n";
+    let started = STARTED.get();
+    let mut h = Harness::builder().build_ui_state(
+        |ui, code: &mut String| {
+            let job = colored(ui, Id::new("block"), code, "py");
+            ui.label(job);
+        },
+        line.to_owned(),
+    );
+    // How often the color changes, in the whole text.
+    let changes = |h: &Harness<'_, String>| {
+        let shapes = h.output().shapes.iter();
+        let mut jobs = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(&text.galley.job),
+            _ => None,
+        });
+        let job = jobs.next().expect("the code");
+        assert_eq!(job.text, *h.state());
+        let mut colors: Vec<_> = job.sections.iter().map(|s| s.format.color).collect();
+        colors.dedup();
+        colors.len()
+    };
+    let read = |h: &mut Harness<'_, String>, most: usize| {
+        let until = Instant::now() + Duration::from_secs(90);
+        while changes(h) < most {
+            assert!(Instant::now() < until, "no colors");
+            std::thread::sleep(Duration::from_millis(5));
+            h.run_steps(1);
+        }
+    };
+    read(&mut h, 4);
+    assert_eq!(STARTED.get(), started + 1);
+    let one = changes(&h);
+    for _ in 0..200 {
+        h.state_mut().push_str(line);
+        h.run_steps(1);
+        assert!(changes(&h) >= one);
+    }
+    // A reply that is written is not read once for each piece that comes.
+    assert!(STARTED.get() < started + 200);
+    read(&mut h, 201 * (one - 1));
+}
+
+#[test]
 fn identical_link_labels_retain_the_clicked_target_across_code_and_reference_definitions()
 -> io::Result<()> {
     let temp = tempfile::tempdir()?;
