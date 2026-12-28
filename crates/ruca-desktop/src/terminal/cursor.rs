@@ -32,7 +32,7 @@ pub(super) fn paint(
     let (shape, blink) = look(style, prefs);
     if active && blink {
         // Half a second shown, half hidden.
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        crate::status_bar::animate(ui.ctx(), Duration::from_millis(500));
         if !((ui.input(|i| i.time) * 2.0) as u64).is_multiple_of(2) {
             return;
         }

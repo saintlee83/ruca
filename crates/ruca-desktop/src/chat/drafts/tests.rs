@@ -427,6 +427,36 @@ fn a_local_edit_beats_a_late_load_without_overwriting_the_saved_text() -> io::Re
 }
 
 #[test]
+fn what_an_edit_left_comes_into_one_of_the_panes_on_its_chat() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut window = super::Window::default();
+    window.sync(&Context::default(), root.path(), &mut true);
+    let flush = || window.worker.as_ref().unwrap().client.flush();
+    let chat = Uuid::new_v4();
+    let pane = || {
+        let (mut edit, mut composer) = (Slot::default(), Slot::default());
+        let host = window.host(Some(Uuid::new_v4()));
+        composer.attach(host, root.path(), None, None, "");
+        let host = host.map(|host| host.of_edit(chat));
+        edit.attach(host, root.path(), None, None, "");
+        flush();
+        (edit, composer)
+    };
+    for words in ["one, better", "one, better still"] {
+        pane().0.wrote(words);
+        flush();
+        let (mut first, second) = (pane(), pane());
+        assert_eq!(first.0.left_over(&first.1).as_deref(), Some(words));
+        assert_eq!(second.0.left_over(&second.1), None);
+        first.0.clear();
+        flush();
+        let third = pane();
+        assert_eq!(third.0.left_over(&third.1), None);
+    }
+    Ok(())
+}
+
+#[test]
 fn no_plaintext_scope_metadata_and_oversize_expired_or_excess_rows_are_discarded() -> io::Result<()>
 {
     let one = tempfile::tempdir()?;

@@ -544,7 +544,7 @@ impl Desktop {
             .map_or(0, |d| d.as_millis() as u64);
         if page.listed.is_none() {
             if page.read_error.is_none() {
-                ui.centered_and_justified(|ui| ui.spinner());
+                ui.centered_and_justified(crate::motion::spinner);
             }
         } else if page.view == View::Runs {
             egui::Frame::new()
@@ -1236,10 +1236,6 @@ impl Desktop {
         self.finish_run_now();
         self.finish_nightly_tidy_up(ctx);
         self.follow_automation_notices(ctx);
-        // A test's worker would be the test binary: nothing is ever dispatched there.
-        if cfg!(test) {
-            return;
-        }
         if let Some(job) = &self.dispatching
             && let Some(result) = job.poll()
         {
@@ -1250,7 +1246,6 @@ impl Desktop {
                         // Look again soon: the agent starts once its precheck or setup ended well.
                         let soon = Duration::from_secs(3);
                         self.dispatched_at = Instant::now().checked_sub(PASS_EVERY - soon);
-                        ctx.request_repaint_after(soon);
                     }
                     if pass.started {
                         self.listings_stale = true;
@@ -1265,11 +1260,18 @@ impl Desktop {
                 Err(e) => self.error = Some(format!("Automations: {e}")),
             }
         }
-        if self.dispatching.is_some()
-            || self
-                .dispatched_at
-                .is_some_and(|at| at.elapsed() < PASS_EVERY)
-        {
+        if self.dispatching.is_some() {
+            return;
+        }
+        let ago = self.dispatched_at.map_or(PASS_EVERY, |at| at.elapsed());
+        let wait = PASS_EVERY.saturating_sub(ago);
+        if !wait.is_zero() {
+            // Every frame drops what was asked for before it, and nothing else may ask for one.
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        // A test's worker would be the test binary: nothing is ever dispatched there.
+        if cfg!(test) {
             return;
         }
         self.dispatched_at = Some(Instant::now());
@@ -1306,7 +1308,6 @@ impl Desktop {
                 troubles: chats.schedule_troubles(since)?,
             })
         }));
-        ctx.request_repaint_after(PASS_EVERY);
     }
 }
 

@@ -1,6 +1,9 @@
 //! `[[Note]]`: followed in the rendered document, and written with the list below the caret.
 use super::{typing::*, *};
-use crate::input_method_tests::{Mac, korean};
+use crate::{
+    controls::spoken::tests::heard,
+    input_method_tests::{Mac, korean},
+};
 use egui::ImeEvent;
 use egui_kittest::kittest::NodeT;
 use std::time::{Duration, Instant};
@@ -193,6 +196,41 @@ fn the_names_are_listed_while_one_is_typed() -> io::Result<()> {
     assert!(!shown(&h, "start.md").contains("[[ozz|"));
     press(&mut h, ESCAPE);
     assert!(!source(&h, "start.md").has_focus());
+    Ok(())
+}
+
+#[test]
+fn the_marked_note_is_said_and_that_there_are_more_than_shown() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let notes = ["Road.md", "docs/Road map.md"];
+    let mut h = workspace(temp.path(), "start.md", "", &notes)?;
+    set(&mut h, "start.md", "See |\n");
+    write(&mut h, "[[");
+    let said = heard(&mut h, 8);
+    assert!(
+        said.len() == 1 && said[0].starts_with("Road, Road.md, 1 of "),
+        "{said:?}"
+    );
+    for text in ["roa", "d"] {
+        h.input_mut().events.push(Event::Text(text.into()));
+        assert_eq!(heard(&mut h, 8), [""; 0], "the mark did not move");
+    }
+    h.key_press(Key::ArrowDown);
+    assert_eq!(heard(&mut h, 8), ["Road map, docs/Road map.md, 2 of 2"]);
+    press(&mut h, ESCAPE);
+    let folder = h.state().workspace.clone().unwrap();
+    for at in 0..60 {
+        fs::write(folder.join(format!("Many {at}.md")), "")?;
+    }
+    list(&mut h);
+    write(&mut h, "]] [[");
+    heard(&mut h, 8);
+    h.input_mut().events.push(Event::Text("many".into()));
+    let said = heard(&mut h, 8);
+    assert!(
+        said.iter().any(|said| said.ends_with(" of 60 notes")),
+        "{said:?}"
+    );
     Ok(())
 }
 

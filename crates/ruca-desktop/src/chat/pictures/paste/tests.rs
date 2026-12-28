@@ -133,6 +133,37 @@ fn held(h: &mut Window) -> mpsc::Sender<Vec<u8>> {
 }
 
 #[test]
+fn a_paste_of_words_and_a_picture_brings_both_and_is_not_sent_with_its_enter() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    image_paste::inject_beside(&h.ctx, Box::new(|| Ok(png())));
+    let paste = |h: &Window| clipboard::paste_event(&h.ctx, Some("See".into()), false).unwrap();
+    let text = paste(&h);
+    assert_eq!(text, Event::Paste("See".into()));
+    h.input_mut().events.extend([text, enter()]);
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    assert_eq!(draft(&h, 0).composer(), "See");
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    assert!(draft(&h, 0).pending.is_none());
+    // The next words come alone, and an editor takes no picture.
+    let text = paste(&h);
+    h.input_mut().events.push(text);
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), "SeeSee");
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    // One whose field was left before its frame is gone.
+    image_paste::inject_beside(&h.ctx, Box::new(|| panic!("nobody asked for it")));
+    let _left = paste(&h);
+    h.ctx.memory_mut(|m| m.request_focus(Id::new("elsewhere")));
+    h.run_steps(3);
+    focus(&mut h, 0);
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn text_keeps_priority_and_only_one_marker_adds_an_unsent_image_before_enter() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, _) = window(root.path(), false)?;

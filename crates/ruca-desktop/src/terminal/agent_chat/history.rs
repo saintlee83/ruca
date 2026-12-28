@@ -48,15 +48,18 @@ impl History {
     }
 
     /// Takes in what a look found, and looks again when it is time, or at once when the agent set
-    /// to work or stopped. Hands over the turns when they have changed.
+    /// to work or stopped. Hands over the turns when they have changed. The next look comes by
+    /// itself only while the agent is `busy` or just was.
     pub(super) fn follow(
         &mut self,
         ctx: &egui::Context,
         provider: Provider,
         id: &str,
         working: bool,
+        busy: bool,
     ) -> Option<Shown> {
         let mut shown = None;
+        let mut again = working || busy;
         if let Some(job) = &self.job {
             let result = job.poll()?;
             self.job = None;
@@ -66,7 +69,7 @@ impl History {
             });
             match read {
                 // OpenCode was writing: the next look finds all of it.
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => again = true,
                 Ok(read) => {
                     (self.found, self.problem) = (true, None);
                     shown = read;
@@ -84,7 +87,12 @@ impl History {
                 }
             }
         }
-        if working == self.working && self.looked.is_some_and(|at| at.elapsed() < EVERY) {
+        if working == self.working
+            && let Some(at) = self.looked.filter(|at| at.elapsed() < EVERY)
+        {
+            if again {
+                ctx.request_repaint_after(EVERY.saturating_sub(at.elapsed()));
+            }
             return shown;
         }
         (self.looked, self.working) = (Some(Instant::now()), working);

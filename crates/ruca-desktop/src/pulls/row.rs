@@ -99,7 +99,7 @@ impl Dialog {
                         }
                         let Some(detail) = &mut self.detail else {
                             ui.horizontal(|ui| {
-                                ui.spinner();
+                                crate::motion::spinner(ui);
                                 ui.weak("Reading the pull request…");
                             });
                             return;

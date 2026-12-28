@@ -114,6 +114,21 @@ impl Chat {
         self.until(|turn| !["queued", "running"].contains(&&*turn.state))
     }
 
+    /// Stops a message that the agent has written down, but not answered yet.
+    fn hold(&self, prompt: &str) -> io::Result<()> {
+        self.start(prompt)?;
+        let end = Instant::now() + Duration::from_secs(90);
+        while !self.dir.join(prompt).exists() {
+            assert!(Instant::now() < end, "{prompt} did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_file(self.dir.join(prompt))?;
+        self.chats()?.cancel(self.id)?;
+        let turn = self.until(|turn| turn.state != "running")?;
+        assert_eq!(turn.answer, "");
+        Ok(())
+    }
+
     fn turns(&self) -> io::Result<Vec<Turn>> {
         self.chats()?.history(self.id, None, 100)
     }
@@ -260,14 +275,39 @@ fn after_an_undo_the_agent_goes_on_in_its_own_session() -> io::Result<()> {
             chat.undo()?;
             assert_eq!(chat.send("five")?.answer, "one two three four cli five");
 
-            // A message that failed ends it all the same, and what was kept goes as it starts.
+            // A message that did not reach Claude leaves it as it is, and what went comes back.
+            let kept = chat.said()?;
             chat.rewind(&three)?;
             fs::write(chat.dir.join("broken"), "")?;
-            assert_eq!(chat.send("again")?.state, "failed");
+            let again = chat.send("again")?;
+            assert_eq!(again.state, "failed");
+            fs::remove_file(chat.dir.join("broken"))?;
+            chat.undo()?;
+            assert_eq!(chat.said()?[..5], kept);
+            assert_eq!(chat.said()?[5], "again");
+            assert_eq!(chat.thread()?, first);
+            assert_eq!(chat.send("six")?.answer, "one two three four cli five six");
+            // So does one that is stopped, or taken back too. The undo then brings back all.
+            chat.rewind(&three)?;
+            chat.hold("hold")?;
+            let hold = chat.turns()?.pop().unwrap();
+            chat.rewind(&hold)?;
+            assert_eq!(chat.said()?, ["one", "two"]);
+            chat.undo()?;
+            assert_eq!(chat.said()?.len(), 8);
+            assert_eq!(chat.thread()?, first);
+            // One that Claude got ends it, and what was kept goes with its end.
+            chat.rewind(&three)?;
+            assert_eq!(chat.send("again")?.answer, "one two again");
             assert_eq!(chat.chats()?.rewind_undo(chat.id)?, None);
             let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
-            let kept = "SELECT count(*) FROM turns WHERE prompt IN ('three','four','five')";
-            assert_eq!(db.query_row(kept, [], |r| r.get(0)), Ok(0));
+            let kept = "SELECT count(*) FROM turns WHERE prompt IN ('three','four','five','hold')";
+            // The worker tidies up once its turn has ended.
+            let end = Instant::now() + Duration::from_secs(90);
+            while db.query_row(kept, [], |r| r.get(0)) != Ok(0) {
+                assert!(Instant::now() < end, "still kept");
+                thread::sleep(Duration::from_millis(20));
+            }
             Ok(())
         },
     )
@@ -401,6 +441,54 @@ fn a_turn_that_cannot_start_leaves_the_way_back_open() -> io::Result<()> {
             chat.rewind(&failed)?;
             assert_eq!(chat.said()?, ["one"]);
             assert_eq!(chat.send("better")?.answer, "one better");
+            Ok(())
+        },
+    )
+}
+
+/// Stopped before its first words, the agent has the message all the same, in its own file.
+#[test]
+fn a_message_after_one_that_was_stopped_at_once_can_be_taken_back() -> io::Result<()> {
+    alone(
+        "a_message_after_one_that_was_stopped_at_once_can_be_taken_back",
+        |chat| {
+            // The first one of all leaves no session to go on with.
+            chat.hold("hold first")?;
+            let better = chat.send("better")?;
+            assert_eq!(better.answer, "better");
+            let shown = chat.review(&better)?;
+            assert!(shown.starts_over());
+
+            chat.hold("hold it")?;
+            chat.hold("hold on")?;
+            let held = chat.turns()?;
+            let two = chat.send("two")?;
+            assert_eq!(two.answer, "better hold it hold on two");
+            let thread = chat.thread()?.unwrap();
+            // Claude knows the stopped ones, and nothing of what went.
+            chat.rewind(&two)?;
+            let other = chat.send("other")?;
+            assert_eq!(other.answer, "better hold it hold on other");
+            assert_eq!(chat.resumed()?[1], thread);
+            // Also between the two, and where Claude has said nothing since.
+            chat.rewind(&held[3])?;
+            assert_eq!(chat.said()?, ["hold first", "better", "hold it"]);
+            assert_eq!(chat.send("three")?.answer, "better hold it three");
+            chat.hold("hold")?;
+            chat.hold("hold")?;
+            let last = chat.turns()?.pop().unwrap();
+            chat.rewind(&last)?;
+            assert_eq!(chat.send("four")?.answer, "better hold it three hold four");
+
+            // Past a clear, Claude's file says nothing of what was before the message.
+            chat.hold("hold")?;
+            chat.hold("hold")?;
+            let last = chat.turns()?.pop().unwrap();
+            let chats = chat.chats()?;
+            let version = chats.chat_context(chat.id)?.version.unwrap();
+            chats.clear_chat_context(chat.id, &version, Uuid::new_v4())?;
+            chat.send("fresh")?;
+            chat.refused(&last, "no record of where Claude was")?;
             Ok(())
         },
     )

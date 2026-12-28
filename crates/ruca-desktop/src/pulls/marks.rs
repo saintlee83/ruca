@@ -226,7 +226,7 @@ impl Marks {
                 .add_enabled(self.sending.is_none(), egui::Button::new(label).small())
                 .clicked();
             if matches!(&self.sending, Some((node, _)) if *node == thread.node) {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         });
         if clicked {
@@ -291,7 +291,7 @@ impl Marks {
                 });
             });
             if matches!(&self.sending, Some((at, _)) if at == node) {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         });
         if let Some(mark) = mark {

@@ -424,15 +424,19 @@ impl Find {
                 self.step(forward);
             }
             let n = self.total();
+            let told = |ui: &mut Ui, text: egui::RichText| {
+                let label = ui.label(text.clone().weak());
+                controls::say_label(&label, ui, text.text());
+                label
+            };
             if let Some(error) = &self.error {
-                ui.label(egui::RichText::new("Search incomplete").weak().small())
-                    .on_hover_text(error);
+                told(ui, egui::RichText::new("Search incomplete").small()).on_hover_text(error);
             } else if n > 0 {
-                ui.label(egui::RichText::new(format!("{}/{n}", self.index + 1)).weak());
+                told(ui, format!("{}/{n}", self.index + 1).into());
             } else if self.due.is_some() || self.pending.is_some() {
-                ui.label(egui::RichText::new("Searching…").weak());
+                told(ui, "Searching…".into());
             } else if !self.query.trim().is_empty() {
-                ui.label(egui::RichText::new("No results").weak());
+                told(ui, "No results".into());
             }
             ui.add_enabled_ui(n > 0, |ui| {
                 for (forward, icon, label, hint) in [
@@ -937,7 +941,15 @@ mod tests {
         h.input_mut()
             .events
             .push(egui::Event::Text("missing".into()));
-        wait(&mut h, "No results");
+        let mut said = vec![];
+        for _ in 0..500 {
+            said.extend(crate::controls::spoken::tests::heard(&mut h, 1));
+            if said.iter().any(|said| said == "No results") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(said.last().unwrap(), "No results");
         assert_eq!(h.state().find.query, "missing");
         h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         h.run_steps(1);

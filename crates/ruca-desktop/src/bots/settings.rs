@@ -80,7 +80,7 @@ impl Desktop {
                 }
             }
             if self.bot_list.loading() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             if self.bot_list.rows.is_empty() && !self.bot_list.loading() {
                 quiet(ui, "No bots yet.");

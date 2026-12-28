@@ -371,7 +371,7 @@ impl Draft {
                 }
             }
             if let Some(run) = &self.writer.run {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 ui.label(RichText::new(format!("{} is writing…", run.agent)).weak());
             }
             if self.writer.focused_stop == Some(!running) {

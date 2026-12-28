@@ -522,6 +522,17 @@ impl Suggest {
             } else {
                 format!("{}, {}", row.title, row.detail)
             };
+            if here == Some(at) {
+                let list = ui.id().with("suggestions");
+                let count = self.rows.len();
+                match &row.tab {
+                    Some(_) if self.button => {
+                        let label = format!("Switch to tab: {}", row.title);
+                        controls::say_row(ui, list, &label, at, count);
+                    }
+                    _ => controls::say_row(ui, list, &label, at, count),
+                }
+            }
             hit.widget_info(|| {
                 let kind = egui::WidgetType::SelectableLabel;
                 egui::WidgetInfo::selected(kind, true, here == Some(at), &label)

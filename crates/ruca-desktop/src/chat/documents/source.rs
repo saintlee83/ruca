@@ -26,6 +26,9 @@ use std::{
     sync::Arc,
 };
 
+pub(super) const PASTED: &str = "Pasted text";
+pub(super) const PASTED_FILE: &str = "Pasted text.txt";
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Source {
     Workspace(PathBuf),
@@ -239,7 +242,7 @@ impl Source {
                 file.file_name().and_then(|s| s.to_str()).unwrap_or("file")
             }
             Self::Stored { name, .. } | Self::Kept { name, .. } => name,
-            Self::Pasted { .. } => "Pasted text",
+            Self::Pasted { .. } => PASTED,
         }
     }
 
@@ -327,8 +330,12 @@ impl Source {
         size: u64,
         stamp: Option<&Revision>,
     ) -> io::Result<pictures::File> {
+        let mut name = self.name();
         let bytes = if let Self::Kept { bytes, .. } = self {
             bytes.clone()
+        } else if let Self::Pasted { text, .. } = self {
+            name = PASTED_FILE;
+            text.clone().into()
         } else {
             let changed = || {
                 io::Error::other("An attached file changed. Attach the copy again before sending.")
@@ -345,7 +352,7 @@ impl Source {
             bytes.into()
         };
         Ok(pictures::File {
-            name: files::name(self.name()),
+            name: files::name(name),
             bytes,
             existing: 0,
         })

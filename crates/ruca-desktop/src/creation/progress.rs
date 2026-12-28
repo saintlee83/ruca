@@ -191,7 +191,7 @@ impl Progress {
             }
         };
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.));
+            ui.add(crate::motion::Spinner::new().size(14.));
             let width = (ui.available_width() - if cancelled { 0. } else { 142. }).max(40.);
             ui.add_sized(
                 [width, 26.],

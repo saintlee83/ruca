@@ -7,7 +7,7 @@ use super::{Job, Store, Uuid, Workspace, controls, egui, hidden, pictures::media
 use crate::icons::Icon;
 use cap_std::fs::Dir;
 use egui::{Id, RichText, Ui};
-use ruca_sessions::chat::{Chats, Conversation, files};
+use ruca_sessions::chat::{Chats, Conversation, files, groups};
 use source::{Permission, Review, Source};
 use std::{
     collections::HashMap,
@@ -17,10 +17,13 @@ use std::{
 };
 
 const MAX_FILES: usize = files::MAX;
-const TOO_MANY: &str = "Choose at most 16 files.";
+pub(super) const TOO_MANY: &str = "Choose at most 16 files.";
 const MAX_PROMPT: usize = 128 * 1024;
 /// Orca's threshold: a paste this long becomes an attachment.
 const LONG_PASTE: usize = 32 * 1024;
+/// The longest paste that becomes a file.
+const MAX_PASTE: usize = 16 * 1024 * 1024;
+const PASTE_TOO_LARGE: &str = "This text is larger than 16 MiB and was not pasted. It is still on the clipboard: save it as a file and attach that.";
 const PASTE_TOO_LONG: &str = "This paste puts your message over the 128 KiB limit for one message. Shorten it before sending.";
 pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
 pub(super) const LIMIT_NOTICE: &str = "Only complete UTF-8 documents up to 64 KiB can be included.";
@@ -66,6 +69,14 @@ pub(super) enum Copies {
 }
 
 impl Copies {
+    /// The most text one message takes there.
+    fn limit(self) -> usize {
+        match self {
+            Self::Bots => groups::TEXT_LIMIT,
+            Self::Chat | Self::Nobody => MAX_PROMPT,
+        }
+    }
+
     fn hint(self) -> &'static str {
         match self {
             Self::Bots => ROOM_COPIES,
@@ -95,11 +106,14 @@ impl Destination<'_> {
     }
 }
 
+/// The file that was checked, what is sent of it, and the hidden characters that went.
+type Checked = (Source, Permission, Option<hidden::Removal>);
+
 struct Pick {
     id: Uuid,
     source: Source,
     approved: Option<Permission>,
-    checking: Option<Job<Permission>>,
+    checking: Option<Job<Checked>>,
 }
 
 #[derive(Default)]
@@ -114,6 +128,8 @@ enum Action {
     Reference,
     Copy,
     Review,
+    /// Pasted text in the message, or as a file with it.
+    Paste(Permission),
 }
 
 impl From<Copy> for Pick {
@@ -129,6 +145,40 @@ impl From<Copy> for Pick {
 }
 
 impl Pick {
+    /// Whether it is pasted text that is part of the message.
+    fn is_text(&self) -> bool {
+        matches!(self.source, Source::Pasted { .. })
+            && matches!(self.approved, Some(Permission::Contents { .. }))
+    }
+
+    fn name(&self) -> &str {
+        match self.source {
+            Source::Pasted { .. } if !self.is_text() => source::PASTED_FILE,
+            _ => self.source.name(),
+        }
+    }
+
+    /// The other way to send pasted text, if it can go that way.
+    fn other_way(&self, to: Copies) -> Option<(&'static str, Permission)> {
+        let Source::Pasted { text, .. } = &self.source else {
+            return None;
+        };
+        let size = text.len();
+        match &self.approved {
+            Some(Permission::Copy { .. }) => {
+                let fits = header(self.source.name()).len() + size <= to.limit();
+                let text = text.clone();
+                let contents = Permission::Contents { text, stamp: None };
+                fits.then_some(("Include as text", contents))
+            }
+            Some(Permission::Contents { .. }) if to != Copies::Nobody => {
+                let size = size as u64;
+                Some(("Send as a file", Permission::Copy { size, stamp: None }))
+            }
+            _ => None,
+        }
+    }
+
     fn copyable(&self, to: Destination<'_>) -> bool {
         match self.source {
             Source::External(..) => to.copies != Copies::Nobody,
@@ -137,11 +187,11 @@ impl Pick {
         }
     }
 
-    /// `copy` says what a copy is, where one can be attached.
-    fn row(&self, ui: &mut Ui, copy: Option<&str>, editable: bool, restore: bool) -> Action {
+    /// `copy`: whether one can be attached.
+    fn row(&self, ui: &mut Ui, to: Copies, copy: bool, editable: bool, restore: bool) -> Action {
         let mut action = Action::None;
         ui.horizontal_wrapped(|ui| {
-            let name = self.source.name();
+            let name = self.name();
             let label = match &self.approved {
                 Some(Permission::Reference { token, .. }) => format!("Reference · {token}"),
                 Some(Permission::Contents { text, .. })
@@ -170,7 +220,7 @@ impl Pick {
             let title = ui.add(egui::Label::new(RichText::new(&label).small()).truncate());
             title.on_hover_text(&label);
             if checking {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             if let Some(token) = self.source.token() {
                 let label = if matches!(self.approved, Some(Permission::Reference { .. })) {
@@ -188,11 +238,17 @@ impl Pick {
                     action = Action::Reference;
                 }
             }
-            if let Some(hint) = copy {
+            if copy {
                 let button = egui::Button::new("Attach a copy").small();
                 let button = ui.add_enabled(editable && !checking, button);
-                if button.on_hover_text(hint).clicked() {
+                if button.on_hover_text(to.hint()).clicked() {
                     action = Action::Copy;
+                }
+            }
+            if let Some((label, permission)) = self.other_way(to) {
+                let button = egui::Button::new(label).small();
+                if ui.add_enabled(editable, button).clicked() {
+                    action = Action::Paste(permission);
                 }
             }
             if matches!(self.source, Source::Kept { .. }) {
@@ -345,18 +401,7 @@ impl Documents {
             id: Uuid::new_v4(),
             text: text.into(),
         };
-        let waiting: usize = self
-            .active
-            .items
-            .iter()
-            .filter_map(|item| match &item.approved {
-                Some(Permission::Contents { text, .. }) => {
-                    Some(header(item.source.name()).len() + text.len())
-                }
-                _ => None,
-            })
-            .sum();
-        if prompt.len() + waiting + header(source.name()).len() + text.len() > MAX_PROMPT {
+        if self.with_text(prompt.len(), text) > MAX_PROMPT {
             self.notice = Some(PASTE_TOO_LONG.into());
             return false;
         }
@@ -367,6 +412,79 @@ impl Documents {
         let added = self.insert(source, Some(contents));
         self.notice = added.as_ref().err().map(|e| e.to_string());
         added.is_ok()
+    }
+
+    /// The size of a message with `typed` bytes, the text that goes with it and `pasted`.
+    fn with_text(&self, typed: usize, pasted: &str) -> usize {
+        let included = self.active.items.iter().filter_map(|item| {
+            let Some(Permission::Contents { text, .. }) = &item.approved else {
+                return None;
+            };
+            Some(header(item.source.name()).len() + text.len())
+        });
+        typed + included.sum::<usize>() + header(source::PASTED).len() + pasted.len()
+    }
+
+    /// Takes a paste that would make the message too long out of this frame, before the field
+    /// lays it out, and keeps it as a file. Gives what it replaces of `typed`.
+    pub fn paste_large(
+        &mut self,
+        ui: &Ui,
+        field: Id,
+        typed: &str,
+        to: Option<Destination<'_>>,
+    ) -> Option<egui::text::CCursorRange> {
+        let to = to.filter(|to| to.copies != Copies::Nobody)?;
+        let long = |event: &egui::Event| matches!(event, egui::Event::Paste(text) if text.len() >= LONG_PASTE);
+        if !ui.memory(|m| m.has_focus(field)) || !ui.input(|i| i.events.iter().any(long)) {
+            return None;
+        }
+        let selection = egui::TextEdit::load_state(ui.ctx(), field)
+            .and_then(|state| state.cursor.char_range())
+            .filter(|range| !range.is_empty());
+        let mut rest = typed.to_owned();
+        if let Some(range) = selection {
+            super::composer::cut(&mut rest, range.as_sorted_char_range());
+        }
+        let mut large = vec![];
+        ui.input_mut(|i| {
+            i.events.retain_mut(|event| match event {
+                egui::Event::Paste(text)
+                    if text.len() >= LONG_PASTE
+                        && self.with_text(rest.len(), text) > to.copies.limit() =>
+                {
+                    large.push(std::mem::take(text));
+                    false
+                }
+                _ => true,
+            });
+        });
+        let mut replaces = None;
+        for text in large {
+            self.notice = None;
+            if text.len() > MAX_PASTE {
+                self.notice = Some(PASTE_TOO_LARGE.into());
+            } else if self.room() == 0 {
+                self.notice = Some(format!("{TOO_MANY} The text is still on the clipboard."));
+            } else {
+                replaces = selection;
+                let id = Uuid::new_v4();
+                let read = Job::start(ui.ctx(), move || {
+                    let (text, removed) = source::cleaned(&text);
+                    let (size, text) = (text.len() as u64, Arc::from(text));
+                    let file = Permission::Copy { size, stamp: None };
+                    Ok((Source::Pasted { id, text }, file, removed))
+                });
+                let text = Arc::default();
+                self.active.items.push(Pick {
+                    id,
+                    source: Source::Pasted { id, text },
+                    approved: None,
+                    checking: Some(read),
+                });
+            }
+        }
+        replaces
     }
 
     pub fn has_pasted(&self) -> bool {
@@ -384,17 +502,14 @@ impl Documents {
     }
 
     fn pastes(&self) -> impl Iterator<Item = &Pick> {
-        self.active
-            .items
-            .iter()
-            .filter(|item| matches!(item.source, Source::Pasted { .. }))
+        self.active.items.iter().filter(|item| item.is_text())
     }
 
     /// The pasted texts, for a draft that takes no attachments.
     pub fn take_pasted(&mut self) -> Vec<Arc<str>> {
         let mut texts = vec![];
         self.active.items.retain(|item| match &item.source {
-            Source::Pasted { text, .. } => {
+            Source::Pasted { text, .. } if item.is_text() => {
                 texts.push(text.clone());
                 false
             }
@@ -436,6 +551,11 @@ impl Documents {
     pub fn add(&mut self, copies: Vec<Copy>, all: bool) {
         self.active.items.extend(copies.into_iter().map(Pick::from));
         self.notice = (!all).then(|| TOO_MANY.into());
+    }
+
+    /// Those chosen for another message come along, however many.
+    pub fn append(&mut self, mut other: Self) {
+        self.active.items.append(&mut other.active.items);
     }
 
     /// Takes out those that `give_back` put in.
@@ -488,7 +608,10 @@ impl Documents {
             if let Some(result) = item.checking.as_ref().and_then(Job::poll) {
                 item.checking = None;
                 match result {
-                    Ok(approval) => item.approved = Some(approval),
+                    Ok((source, approval, removed)) => {
+                        (item.source, item.approved) = (source, Some(approval));
+                        self.removed = removed.or(self.removed.take());
+                    }
                     Err(e) => self.notice = Some(e.to_string()),
                 }
             }
@@ -511,12 +634,12 @@ impl Documents {
                 ui.set_height((size.y - 96.).clamp(180., 660.));
                 ui.horizontal(|ui| {
                     close = controls::ghost_button(ui, true, "Cancel").clicked();
-                    let title = RichText::new(item.source.name()).strong();
+                    let title = RichText::new(item.name()).strong();
                     ui.add(egui::Label::new(title).truncate());
                 });
                 match &dialog.loaded {
                     None => {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     }
                     Some(Err(e)) => {
                         ui.colored_label(ui.visuals().error_fg_color, e.to_string());
@@ -567,7 +690,8 @@ impl Documents {
         let Some(to) = to.filter(|_| !self.is_empty()) else {
             return;
         };
-        if self.active.items.iter().any(|item| item.approved.is_none()) {
+        let undecided = |item: &Pick| item.approved.is_none() && item.checking.is_none();
+        if self.active.items.iter().any(undecided) {
             ui.label(
                 RichText::new(
                     "Choose how to send each file. A reference sends only the relative @path.",
@@ -596,20 +720,23 @@ impl Documents {
                     }
                     let action = ui
                         .push_id(item.id, |ui| {
-                            let copy = item.copyable(to).then(|| to.copies.hint());
-                            item.row(ui, copy, editable, restore)
+                            let copy = item.copyable(to);
+                            item.row(ui, to.copies, copy, editable, restore)
                         })
                         .inner;
                     match action {
                         Action::None => (),
                         Action::Remove => remove = Some(item.id),
+                        Action::Paste(permission) => item.approved = Some(permission),
                         Action::Reference => {
                             self.notice = None;
                             item.approved = None;
                             let source = item.source.clone();
                             let root = to.root();
-                            item.checking =
-                                Some(Job::start(ui.ctx(), move || source.reference(&root?)));
+                            item.checking = Some(Job::start(ui.ctx(), move || {
+                                let agreed = source.reference(&root?)?;
+                                Ok((source, agreed, None))
+                            }));
                         }
                         Action::Copy => {
                             self.notice = None;
@@ -617,7 +744,9 @@ impl Documents {
                             let (source, sessions) = (item.source.clone(), to.sessions.clone());
                             let root = source.root(to);
                             item.checking = Some(Job::start(ui.ctx(), move || {
-                                source.copy(root?.as_ref(), sessions.chats()?.attachment_room()?)
+                                let room = sessions.chats()?.attachment_room()?;
+                                let agreed = source.copy(root?.as_ref(), room)?;
+                                Ok((source, agreed, None))
                             }));
                         }
                         Action::Review => {

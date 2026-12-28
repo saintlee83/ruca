@@ -136,8 +136,10 @@ impl Row {
     pub(super) fn apply(self, card: &mut Card) {
         card.children = self.children;
         card.folded = self.folded && self.children.count > 0;
+        card.waiting = self.own.agents[0] > 0;
         if card.folded {
             card.unread |= self.children.all.unread > 0;
+            card.waiting |= self.children.all.agents[0] > 0;
             card.working |= self.children.all.working;
         }
     }
@@ -242,12 +244,10 @@ impl Toggle {
         );
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
         let detail = summary.description();
-        ui.ctx().accesskit_node_builder(hit.id, |node| {
-            node.set_expanded(!card.folded);
-            if !detail.is_empty() {
-                node.set_description(detail.clone());
-            }
-        });
+        if !detail.is_empty() {
+            ui.ctx()
+                .accesskit_node_builder(hit.id, |node| node.set_description(detail.clone()));
+        }
         let hit = hit.on_hover_text(if detail.is_empty() {
             name
         } else {
@@ -360,6 +360,9 @@ impl Desktop {
     }
 
     pub(crate) fn toggle_children(&mut self) {
+        if self.list_cursor.is_some() && self.marked_in_sight().is_none() {
+            return;
+        }
         let Some(key) = self.child_fold() else {
             return;
         };

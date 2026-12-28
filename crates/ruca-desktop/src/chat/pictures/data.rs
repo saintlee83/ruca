@@ -359,6 +359,15 @@ impl File {
     }
 }
 
+/// What a message says that has only pictures: no agent takes one without words, and its title
+/// and notices need some too.
+pub(in crate::chat) fn alone(pictures: usize) -> &'static str {
+    match pictures {
+        1 => "See the attached picture.",
+        _ => "See the attached pictures.",
+    }
+}
+
 /// Produce every copy before starting any upload. Keep the user's prompt
 /// intact and use the same numbering in the preview, image and note text.
 pub(in crate::chat) fn prepare(
@@ -395,6 +404,9 @@ pub(in crate::chat) fn prepare(
         }
         files.push(marked);
     }
+    if prompt.trim().is_empty() && !files.is_empty() {
+        prompt = alone(files.len()).to_owned();
+    }
     if prompt.len() > 128 * 1024 {
         return Err(io::Error::other(
             "The message and image notes exceed 128 KiB.",
@@ -412,13 +424,32 @@ pub(in crate::chat) fn deliver(
     queue: bool,
     worker: &Path,
 ) -> io::Result<Option<Queued>> {
+    let more = (mentions, vec![], copies);
+    attach(chats, chat, prompt, more, picks, |text, ids| {
+        if queue {
+            return chats.queue_add_with_images(chat, text, ids).map(Some);
+        }
+        chats.send_with_images(chat, &text, worker, ids)?;
+        Ok(None)
+    })
+}
+
+/// Stores the copies and pictures of a message, and leaves none if it is not `sent`. `laid`: the
+/// files it has already.
+pub(in crate::chat) fn attach<T>(
+    chats: &Chats,
+    chat: Uuid,
+    prompt: String,
+    (mentions, mut laid, copies): (&str, Vec<files::Attached>, Vec<File>),
+    picks: Vec<(File, Vec<Note>)>,
+    sent: impl FnOnce(String, &[Uuid]) -> io::Result<T>,
+) -> io::Result<T> {
     let (mut text, files) = prepare(prompt, picks)?;
     // Last, where they are told from the message.
     text.push_str(mentions);
     let mut ids = Vec::new();
     let mut kept = Vec::new();
     let result = (|| {
-        let mut laid = Vec::new();
         for file in copies {
             let id = file.upload(chats, chat)?;
             kept.push(id);
@@ -429,11 +460,7 @@ pub(in crate::chat) fn deliver(
             ids.push(file.upload(chats, chat)?);
         }
         chats.renew_attachments(chat, &[&kept[..], &ids].concat())?;
-        if queue {
-            return chats.queue_add_with_images(chat, text, &ids).map(Some);
-        }
-        chats.send_with_images(chat, &text, worker, &ids)?;
-        Ok(None)
+        sent(text, &ids)
     })();
     if result.is_err() {
         // An adapter can fail after a turn has already taken custody. Never

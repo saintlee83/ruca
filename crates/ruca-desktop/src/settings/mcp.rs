@@ -78,7 +78,7 @@ impl Configs {
                 .clicked();
             }
             if self.reading.is_some() || self.creating.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         };
         group_with(ui, TITLE, beside, |ui| {

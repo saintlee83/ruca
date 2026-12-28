@@ -441,7 +441,7 @@ fn the_palette_lists_what_has_something_to_act_on() -> io::Result<()> {
     let mut listed = |query: &str, title: &str| {
         h.state_mut().palette = Some(query.into());
         h.run_steps(4);
-        let found = h.query_by_label_contains(title).is_some();
+        let found = h.query_all_by_label_contains(title).next().is_some();
         h.state_mut().palette = None;
         h.run_steps(2);
         found

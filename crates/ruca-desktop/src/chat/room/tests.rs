@@ -1,6 +1,7 @@
 //! A room drawn on its own over a scratch profile. No agent is started: the scripted worker is
 //! a folder, which cannot run, and answers are written straight into the store.
 use super::*;
+use crate::controls::spoken::tests::heard;
 use cap_std::fs::Dir;
 use egui_kittest::{
     Harness,
@@ -595,6 +596,20 @@ fn a_file_is_sent_whole_or_the_draft_and_its_files_stay() -> io::Result<()> {
 }
 
 #[test]
+fn a_paste_too_large_for_a_post_becomes_a_file() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    f.write("See ");
+    let long = "x".repeat(groups::TEXT_LIMIT);
+    f.h.input_mut().events.push(egui::Event::Paste(long));
+    f.h.run_steps(3);
+    wait(&mut f.h, |h| h.state().room.documents.ready());
+    assert_eq!(f.h.state().room.draft, "See ");
+    f.h.get_by_label("Copy · Pasted text.txt · 64.0 KB");
+    assert!(f.h.query_by_label("Include as text").is_none());
+    Ok(())
+}
+
+#[test]
 fn a_reference_is_refused_when_a_bot_works_in_another_folder() -> io::Result<()> {
     let (here, there) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let bot = |name: &str, folder: &tempfile::TempDir| (name.to_owned(), folder.path().to_owned());
@@ -631,14 +646,14 @@ fn a_picture_reaches_every_answering_bot_and_is_shown_in_the_room() -> io::Resul
     let ctx = f.h.ctx.clone();
     f.h.state_mut().room.pictures.pick(&ctx, [picture])?;
     wait(&mut f.h, |h| h.state().room.pictures.ready());
-    f.write("@everyone look");
+    // It needs no words.
+    f.h.state_mut().replies.insert(f.group, Replies::All);
+    f.h.run_steps(2);
     f.h.get_by_label("Send").click();
-    wait(&mut f.h, |h| {
-        h.state().room.sending.is_none() && h.state().room.draft.is_empty()
-    });
-    assert!(f.h.state().room.pictures.is_empty());
+    wait(&mut f.h, |h| h.state().room.pictures.is_empty());
     let history = f.history()?;
     assert_eq!(history.len(), 1);
+    assert_eq!(history[0].text, "See the attached picture.");
     assert_eq!(history[0].replies.len(), 2);
     for reply in &history[0].replies {
         let turns = f.chats.history(reply.chat.parse().unwrap(), None, 1)?;
@@ -914,5 +929,40 @@ fn a_room_waits_for_selected_text_and_goes_on_from_the_end() -> io::Result<()> {
     f.h.key_press(egui::Key::Escape);
     f.h.run_steps(5);
     assert!(seen(&f, "Over") && f.h.state().room.at_end);
+    Ok(())
+}
+
+#[test]
+fn a_member_s_answer_that_ends_in_view_is_said() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    let [sage, ivy] = f.bots;
+    f.post("Old", &[(sage, "completed", "Long ago", None)])?;
+    f.post(
+        "New",
+        &[(sage, "running", "", None), (ivy, "running", "", None)],
+    )?;
+    f.refresh();
+    let said = |f: &mut Fixture, count: usize| {
+        let limit = Instant::now() + Duration::from_secs(60);
+        let mut said = vec![];
+        while said.len() < count {
+            assert!(Instant::now() < limit, "{said:?}");
+            said.extend(heard(&mut f.h, 1));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        said.extend(heard(&mut f.h, 8));
+        said
+    };
+    assert_eq!(said(&mut f, 0), [""; 0]);
+    let end = |f: &Fixture, bot: Uuid, state: &str, error: Option<&str>| {
+        let sql = "UPDATE turns SET state=?,error=? WHERE state='running' AND chat IN \
+                   (SELECT chat FROM bot_group_chats WHERE bot=?)";
+        let changed = f.db.execute(sql, params![state, error, bot.to_string()]);
+        assert_eq!(changed.unwrap(), 1);
+    };
+    end(&f, sage, "completed", None);
+    assert_eq!(said(&mut f, 1), ["Sage finished"]);
+    end(&f, ivy, "failed", Some("No such model"));
+    assert_eq!(said(&mut f, 1), ["Ivy failed: No such model"]);
     Ok(())
 }

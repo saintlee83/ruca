@@ -81,7 +81,7 @@ pub(super) fn question<T: Send + 'static>(
             match &asked.plan {
                 None => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label(waiting);
                     });
                 }

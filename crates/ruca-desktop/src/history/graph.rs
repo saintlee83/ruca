@@ -441,7 +441,7 @@ impl Graph {
                 self.load(&ctx);
             }
             if self.listing.is_some() || self.mutation.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         });
         if let Some(scope) = next_scope {

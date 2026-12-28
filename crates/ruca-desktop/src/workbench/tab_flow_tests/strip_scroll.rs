@@ -23,17 +23,17 @@ fn full(root: &Path, down: bool) -> io::Result<(Window, PathBuf)> {
 }
 
 /// The body of a tab, which its close button is at the end of.
-fn tab(h: &Window, name: &str) -> Pos2 {
+pub(super) fn tab(h: &Window, name: &str) -> Pos2 {
     h.get_by_label(&format!("Close {name}")).rect().center() - vec2(30., 0.)
 }
 
-fn names(h: &Window, path: &Path, second: bool) -> Vec<String> {
+pub(super) fn names(h: &Window, path: &Path, second: bool) -> Vec<String> {
     let tabs = &h.state().benches[path];
     let strip = tabs.group_indices(second).into_iter();
     strip.map(|at| tabs.title(at)).collect()
 }
 
-fn point(h: &mut Window, at: Pos2, pressed: Option<bool>) {
+pub(super) fn point(h: &mut Window, at: Pos2, pressed: Option<bool>) {
     let events = &mut h.input_mut().events;
     events.push(Event::PointerMoved(at));
     events.extend(pressed.map(|pressed| Event::PointerButton {
@@ -117,8 +117,11 @@ fn escape_leaves_a_dragged_tab_where_it_was() -> io::Result<()> {
 fn a_tab_dragged_past_the_outer_end_of_a_strip_goes_to_that_end() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut h, path) = full(temp.path(), false)?;
-    // Out of the window, or over a sidebar.
-    for (name, x) in [("left-1.png", -20.), ("right-1.png", 1460.)] {
+    h.state_mut().sidebar_open = true;
+    h.state_mut().right_sidebar_open = true;
+    h.run_steps(4);
+    // Over the sidebars.
+    for (name, x) in [("two.txt", 60.), ("four.txt", 1430.)] {
         let from = tab(&h, name);
         point(&mut h, from, Some(true));
         point(&mut h, from + vec2(12., 0.), None);
@@ -127,8 +130,8 @@ fn a_tab_dragged_past_the_outer_end_of_a_strip_goes_to_that_end() -> io::Result<
         point(&mut h, pos2(x, from.y), Some(false));
         h.run_steps(4);
     }
-    assert_eq!(names(&h, &path, false).first().unwrap(), "left-1.png");
-    assert_eq!(names(&h, &path, true).last().unwrap(), "right-1.png");
+    assert_eq!(names(&h, &path, false).first().unwrap(), "two.txt");
+    assert_eq!(names(&h, &path, true).last().unwrap(), "four.txt");
     Ok(())
 }
 
@@ -184,16 +187,19 @@ fn drag_in(down: bool) -> io::Result<()> {
     h.run_steps(3);
 
     // Let go over the other strip, it goes to that group, which keeps its place.
-    let to = tab(&h, "right-3.png");
+    let other = tab(&h, "right-1.png");
+    let to = other + vec2(10., 0.);
     let from = tab(&h, "left-19.png");
     point(&mut h, from, Some(true));
     point(&mut h, from + vec2(12., 0.), None);
     point(&mut h, to, None);
     h.run_steps(20);
-    assert_eq!(tab(&h, "right-3.png"), to);
+    assert_eq!(tab(&h, "right-1.png"), other);
     point(&mut h, to, Some(false));
     h.run_steps(4);
-    assert!(names(&h, &path, true).contains(&"left-19.png".to_owned()));
+    let right = names(&h, &path, true);
+    let at = right.iter().position(|name| name == "right-1.png").unwrap();
+    assert_eq!(right[at + 1], "left-19.png");
     // The groups stay beside or below each other.
     assert_eq!(h.state().benches[&path].group.as_ref().unwrap().down, down);
 

@@ -1,7 +1,8 @@
 //! Bind queue controls to a single review of this chat. A second window can
 //! pause, reorder or claim a message between the frame and the click.
 use super::{
-    Chat, Icon, Job, Pending, Queued, Quote, Store, Uuid, controls, egui, io, reply, steers,
+    Chat, Icon, Job, Pending, Queued, Quote, Store, Uuid, controls, documents::Destination, egui,
+    io, reply, steers,
 };
 use egui::{Align, Layout, RichText};
 use ruca_sessions::chat::files::split;
@@ -61,6 +62,28 @@ impl Lease {
         Ok(())
     }
 
+    /// What a save that goes on beside the window shows to the store.
+    pub fn keys(&mut self) -> io::Result<(Store, Uuid, Uuid)> {
+        self.maintain()?;
+        Ok((self.store.clone(), self.chat, self.editor))
+    }
+
+    /// Lets go of the message until the edit goes on.
+    pub fn rest(&mut self) {
+        if self.held
+            && let Ok(chats) = self.store.chats()
+        {
+            let _ = chats.queue_hold(
+                self.chat,
+                self.item,
+                self.revision,
+                self.editor,
+                EditAction::Release,
+            );
+        }
+        (self.held, self.refresh) = (false, Instant::now());
+    }
+
     fn save(&mut self, message: String) -> io::Result<()> {
         self.maintain()?;
         self.store.chats()?.attended().queue_edit_held(
@@ -77,17 +100,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.held
-            && let Ok(chats) = self.store.chats()
-        {
-            let _ = chats.queue_hold(
-                self.chat,
-                self.item,
-                self.revision,
-                self.editor,
-                EditAction::Release,
-            );
-        }
+        self.rest();
     }
 }
 
@@ -108,7 +121,11 @@ pub(super) enum Action {
     Delete(usize),
     Edit(usize),
     Save,
+    /// It is in the queue by now.
+    Saved,
     Cancel,
+    /// The message is not there any more as it was.
+    Return,
     Clear,
     Pause(bool),
     SendNext(Uuid),
@@ -122,6 +139,16 @@ impl State {
         self.holds = review.holds;
         self.active = active;
         review.queue
+    }
+
+    /// How many of the messages are being edited, in any window.
+    pub fn holds(&self) -> usize {
+        self.holds.len()
+    }
+
+    /// Whether the queue was read, and no message in it is being edited.
+    pub fn unheld(&self) -> bool {
+        self.delivery.is_some() && self.holds.is_empty()
     }
 
     fn held(&self, entry: &Queued) -> bool {
@@ -148,18 +175,25 @@ impl State {
         rows: &[Queued],
         editing: &mut Option<reply::Edit>,
         enabled: bool,
+        to: Option<Destination<'_>>,
         mut images: impl FnMut(&mut egui::Ui, &Queued),
     ) -> Option<Action> {
-        if let Some(edit) = editing
-            && (!rows
+        if editing.as_mut().is_some_and(reply::Edit::saved) {
+            return Some(Action::Saved);
+        }
+        let edit = editing.as_mut().filter(|edit| !edit.saving());
+        if let Some(edit) = &edit
+            && !rows
                 .iter()
                 .any(|row| row.id == edit.id && row.revision == edit.revision)
-                || edit
-                    .lease
-                    .as_mut()
-                    .is_some_and(|lease| lease.maintain().is_err()))
         {
-            ui.weak("This queued message changed or the edit expired. Your edit was not sent.");
+            // Not before the queue of this chat was read.
+            return self.delivery.is_some().then_some(Action::Return);
+        }
+        if let Some(edit) = edit
+            && (edit.lease.as_mut()).is_some_and(|lease| lease.maintain().is_err())
+        {
+            ui.weak("This edit can't be saved now: another window may be editing the message. Ruca keeps trying.");
             return ui
                 .horizontal_wrapped(|ui| {
                     if ui.small_button("Copy edit").clicked() {
@@ -220,9 +254,15 @@ impl State {
             ui.weak("A queued message is being edited in another window.");
         }
         // A long queue must leave the composer and transcript accessible.
+        let room = ui.ctx().screen_rect().height();
+        let room = match editing {
+            None => (room * 0.22).clamp(92., 212.),
+            // The words, what is attached and the buttons below them.
+            Some(_) => (room * 0.35).clamp(92., 340.),
+        };
         egui::ScrollArea::vertical()
             .id_salt("saved-chat-queue")
-            .max_height((ui.ctx().screen_rect().height() * 0.22).clamp(92., 212.))
+            .max_height(room)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 // A row that is being edited keeps its place, and so do those around it.
@@ -230,19 +270,14 @@ impl State {
                 let mut order = order::Order::new(rows, movable);
                 for (index, queued) in rows.iter().enumerate() {
                     let row = ui.push_id(queued.id, |ui| {
-                        images(ui, queued);
                         if let Some(editor) =
                             editing.as_mut().filter(|editor| editor.id == queued.id)
                         {
-                            let (save, cancel) = editor.show(ui);
-                            if save {
-                                action = Some(Action::Save);
-                            }
-                            if cancel {
-                                action = Some(Action::Cancel);
-                            }
+                            images(ui, &editor.shown());
+                            action = editor.show(ui, to).or(action.take());
                             return;
                         }
+                        images(ui, queued);
                         let (quote, body) = Quote::split(super::split_mentions(&queued.prompt).0);
                         if let Some(quote) = quote {
                             reply::summary(ui, &quote);
@@ -349,7 +384,16 @@ impl Chat {
                 edit.lease = Some(Lease::acquire(sessions, chat, row)?);
                 self.editing = Some(edit);
             }
-            Action::Cancel => self.editing = None,
+            Action::Cancel | Action::Saved => {
+                if let Some(mut edit) = self.editing.take() {
+                    edit.slot.clear();
+                }
+            }
+            Action::Return => {
+                if let Some(edit) = self.editing.take() {
+                    self.edit_returns(ctx, edit);
+                }
+            }
             Action::Delete(index) => return self.unqueue(ctx, sessions, index),
             Action::Save => {
                 let edit = self.editing.as_mut().ok_or_else(changed)?;
@@ -359,6 +403,7 @@ impl Chat {
                     .filter(|lease| lease.chat == chat)
                     .ok_or_else(changed)?
                     .save(message)?;
+                edit.slot.clear();
                 self.editing = None;
             }
             Action::Clear => {
@@ -534,10 +579,14 @@ mod tests {
             .build_ui_state(
                 move |ui, state: &mut (Chat, Option<Uuid>)| {
                     let chat = &mut state.0;
-                    if let Some(action) =
-                        chat.queue_state
-                            .show(ui, &chat.queued, &mut chat.editing, true, |_, _| {})
-                    {
+                    if let Some(action) = chat.queue_state.show(
+                        ui,
+                        &chat.queued,
+                        &mut chat.editing,
+                        true,
+                        None,
+                        |_, _| {},
+                    ) {
                         // No provider is running. Capture the action for the
                         // selected row, exercise the remaining real store calls.
                         if let Action::SendNext(selected) = action {

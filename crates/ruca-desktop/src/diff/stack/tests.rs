@@ -810,6 +810,8 @@ fn collapsing_a_folder_only_hides_its_tree_rows_and_never_a_similarly_named_sibl
         .map(|path| SPACE.replace("demo.rs", path))
         .join("");
     let mut h = page(&text, true);
+    // It adds nothing to a name that tells the action.
+    crate::fold_words::install(&h.ctx);
     show_tree(&mut h);
     click(&mut h, "Mark src/ui/main.rs as viewed");
     click(&mut h, "src2/main.rs  +1 −1");

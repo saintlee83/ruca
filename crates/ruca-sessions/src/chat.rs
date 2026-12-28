@@ -463,6 +463,37 @@ fn finish_queue_images(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
         .map_err(db_err)?;
     schema.commit().map_err(db_err)
 }
+/// What [`read_turn`] reads, before whether the context was cleared.
+const TURN: &str = "number,session,state,prompt,answer,error,created,image_ids,steps,finished";
+fn read_turn(row: &rusqlite::Row<'_>) -> io::Result<Turn> {
+    let state: String = row.get(2).map_err(db_err)?;
+    let mut steps: Vec<steps::Step> =
+        serde_json::from_str(&row.get::<_, String>(8).map_err(db_err)?)?;
+    subagents::ended(&mut steps, &state);
+    Ok(Turn {
+        number: row.get(0).map_err(db_err)?,
+        session: row
+            .get::<_, String>(1)
+            .map_err(db_err)?
+            .parse()
+            .map_err(io::Error::other)?,
+        state,
+        prompt: row.get(3).map_err(db_err)?,
+        image_attachments: serde_json::from_str(&row.get::<_, String>(7).map_err(db_err)?)?,
+        answer: row.get(4).map_err(db_err)?,
+        error: row.get(5).map_err(db_err)?,
+        created_ms: row.get(6).map_err(db_err)?,
+        steps,
+        finished_ms: row.get(9).map_err(db_err)?,
+        context_cleared: row.get(10).map_err(db_err)?,
+    })
+}
+/// The newest `limit` turns of a chat, or those `before` one: chat, upper bound and limit.
+fn page(id: Uuid, before: Option<u64>, limit: u16) -> impl rusqlite::Params {
+    let last = i64::MAX as u64;
+    let before = before.unwrap_or(last).min(last);
+    (id.to_string(), before, limit.clamp(1, 100))
+}
 impl Chats {
     pub fn create(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
         self.create_with_account(cwd, provider, None)
@@ -570,9 +601,15 @@ impl Chats {
         let cwd = cwd
             .map(|cwd| serde_json::to_vec(cwd.as_os_str()))
             .transpose()?;
+        // One query for both could not use the index on the folder.
+        let of = if cwd.is_some() {
+            "c.cwd=?1"
+        } else {
+            "?1 IS NULL"
+        };
         let sql = titles::select(
             &self.db,
-            "SELECT id,cwd,c.provider,created,coalesce(:native_title,chat_imports.title,
+            &format!("SELECT id,cwd,c.provider,created,coalesce(:native_title,chat_imports.title,
                 (SELECT title FROM bot_work WHERE chat=c.id),
                 (SELECT name FROM bot_threads WHERE chat=c.id)),
                 format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=c.id),
@@ -580,8 +617,8 @@ impl Chats {
                 (SELECT substr(prompt,1,512) FROM turns WHERE chat=c.id ORDER BY number LIMIT 1)
              FROM chats c LEFT JOIN chat_imports ON chat_imports.chat=c.id
              LEFT JOIN chat_account_homes account ON account.chat=c.id
-             WHERE (?1 IS NULL OR c.cwd=?1)
-               AND c.id NOT IN (SELECT chat FROM ended_unstarted_runs) ORDER BY created DESC,id",
+             WHERE {of}
+               AND c.id NOT IN (SELECT chat FROM ended_unstarted_runs) ORDER BY created DESC,id"),
         )?;
         let sql = sleep::awake_list(&self.db, sql)?;
         let mut q = self.db.prepare(&sql).map_err(db_err)?;
@@ -725,50 +762,29 @@ impl Chats {
     pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
         self.info(id)?;
         self.reconcile(id)?;
-        // The table is made by the first clear.
-        let cleared = if self
+        let mut q = self
             .db
-            .table_exists(None, "chat_context_clears")
-            .map_err(db_err)?
-        {
-            "EXISTS(SELECT 1 FROM chat_context_clears c WHERE c.chat=turns.chat AND c.after_turn=turns.number)"
-        } else {
-            "0"
-        };
-        let mut q=self.db.prepare(&format!("SELECT number,session,state,prompt,answer,error,created,image_ids,steps,finished,{cleared} FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?")).map_err(db_err)?;
-        let mut rows = q
-            .query(params![
-                id.to_string(),
-                before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64),
-                limit.clamp(1, 100)
-            ])
+            .prepare(&format!(
+                "SELECT {TURN},{} FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?",
+                self.cleared()?
+            ))
             .map_err(db_err)?;
+        let mut rows = q.query(page(id, before, limit)).map_err(db_err)?;
         let mut turns = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
-            let state: String = row.get(2).map_err(db_err)?;
-            let mut steps: Vec<steps::Step> =
-                serde_json::from_str(&row.get::<_, String>(8).map_err(db_err)?)?;
-            subagents::ended(&mut steps, &state);
-            turns.push(Turn {
-                number: row.get(0).map_err(db_err)?,
-                session: row
-                    .get::<_, String>(1)
-                    .map_err(db_err)?
-                    .parse()
-                    .map_err(io::Error::other)?,
-                state,
-                prompt: row.get(3).map_err(db_err)?,
-                image_attachments: serde_json::from_str(&row.get::<_, String>(7).map_err(db_err)?)?,
-                answer: row.get(4).map_err(db_err)?,
-                error: row.get(5).map_err(db_err)?,
-                created_ms: row.get(6).map_err(db_err)?,
-                steps,
-                finished_ms: row.get(9).map_err(db_err)?,
-                context_cleared: row.get(10).map_err(db_err)?,
-            });
+            turns.push(read_turn(row)?);
         }
         turns.reverse();
         Ok(turns)
+    }
+    /// Whether the context was cleared after a turn, as SQL. The table is made by the first clear.
+    fn cleared(&self) -> io::Result<&'static str> {
+        let there = self.db.table_exists(None, "chat_context_clears");
+        Ok(if there.map_err(db_err)? {
+            "EXISTS(SELECT 1 FROM chat_context_clears c WHERE c.chat=turns.chat AND c.after_turn=turns.number)"
+        } else {
+            "0"
+        })
     }
     fn stop_owned_turns(&self, turns: &[u64], reason: &str) -> io::Result<usize> {
         let mut stopped = 0;
@@ -1106,8 +1122,7 @@ pub(super) fn run_turn_if_requested() -> bool {
         let scrub = bots::own_tools::launch::scrub;
         // Without one the turn goes ahead, and Rewind says that there is none.
         let _ = chats.snapshot_files(sid);
-        // Before the agent could find the files of messages that it does not know any more.
-        let _ = chats.tidy_undos();
+        let _ = chats.hide_files_put_away(sid);
         let result = chats
             .run_provider(sid, true)
             .or_else(|e| match live::unknown(&e) {
@@ -1153,6 +1168,8 @@ pub(super) fn run_turn_if_requested() -> bool {
                 crate::outlast(end)?;
             }
         }
+        // Only now is it known whether the agent got the message, which ends the undo of a rewind.
+        let _ = chats.tidy_undos();
         let _ = chats.tidy_snapshots(sid);
         result
     })();

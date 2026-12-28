@@ -12,7 +12,8 @@ use std::{
 };
 
 pub(super) struct Reservation {
-    owner: Id,
+    /// Where it was pasted. None once it moved to another message box, which takes it as its own.
+    pub(super) owner: Option<Id>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -22,12 +23,14 @@ impl Drop for Reservation {
     }
 }
 
-/// Whether this frame has the marker of a paste that is no text.
-pub(in crate::chat) fn pasted(ui: &Ui) -> bool {
-    ui.input(|i| {
-        let mut events = i.events.iter();
-        events.any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
-    })
+/// The picture that this frame's paste brings, beside its words or instead of any. It is not for
+/// `field` if there is one without a request.
+pub(in crate::chat) fn pasted(ui: &Ui, field: Id, owner: Id) -> Option<Option<image_paste::Claim>> {
+    let beside = image_paste::beside_request(ui.ctx(), field, owner);
+    let marker = |e: &egui::Event| matches!(e, egui::Event::Paste(s) if s.is_empty());
+    let alone = || ui.input(|i| i.events.iter().any(marker));
+    (beside.is_some() || alone())
+        .then(|| beside.or_else(|| image_paste::chat_request(ui.ctx(), field, owner)))
 }
 
 /// What reads the picture of an accepted paste. A failure is told by reading it.
@@ -66,8 +69,13 @@ impl Pictures {
     /// workspace, or account cannot receive the old request.
     pub fn keep_pastes(&mut self, owner: Option<Id>) {
         let before = self.draft.len();
-        self.draft
-            .retain(|pick| pick.paste.as_ref().is_none_or(|p| Some(p.owner) == owner));
+        self.draft.retain_mut(|pick| {
+            let Some(paste) = &mut pick.paste else {
+                return true;
+            };
+            paste.owner = paste.owner.or(owner);
+            owner.is_some() && paste.owner == owner
+        });
         if self.draft.len() != before
             && self
                 .viewer
@@ -118,10 +126,13 @@ impl Pictures {
     /// request is rejected before any bytes are transferred.
     pub fn paste(&mut self, ui: &Ui, field: Id, owner: Id) -> bool {
         let ctx = ui.ctx();
-        if !ui.memory(|m| m.has_focus(field)) || !pasted(ui) {
+        if !ui.memory(|m| m.has_focus(field)) {
             return false;
         }
-        let Some(request) = image_paste::chat_request(ctx, field, owner) else {
+        let Some(request) = pasted(ui, field, owner) else {
+            return false;
+        };
+        let Some(request) = request else {
             // A marker for another input must not submit this draft.
             return true;
         };
@@ -134,7 +145,7 @@ impl Pictures {
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let slot = Reservation {
-            owner,
+            owner: Some(owner),
             cancelled: cancelled.clone(),
         };
         let draw = ctx.clone();

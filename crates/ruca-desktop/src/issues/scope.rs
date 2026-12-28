@@ -428,8 +428,10 @@ impl Batch {
             ui.ctx().request_repaint();
             return None;
         }
+        let pulls = self.kind == Kind::PullRequest;
         if loading {
-            table::loading(ui, self.kind == Kind::PullRequest);
+            table::say(ui, pulls, true, None);
+            table::loading(ui, pulls);
             return None;
         }
         let errors: Vec<_> = selected
@@ -447,10 +449,12 @@ impl Batch {
                 });
         }
         if failed {
+            table::say(ui, pulls, false, None);
             return None;
         }
         let wide = self.order.header(ui, false, 12.);
         let rows = self.rows(selected);
+        table::say(ui, pulls, false, Some(rows.len()));
         if rows.is_empty() {
             controls::empty_state(ui, "No matching tasks in these projects.");
             return None;

@@ -1,7 +1,7 @@
 //! Group cards across projects without losing their workspace identities.
 //! Disclosure keys are independent across project, status and review views.
 use super::*;
-use ruca_workspace::github::pull_details::lifecycle::Standing;
+use ruca_workspace::github::sidebar::Reviews;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,27 +24,11 @@ impl ReviewGroup {
         let reviews = &listing.pulls;
         let chosen = workspace_pull(Some(reviews), workspace.branch.as_deref(), link);
         if let Some((number, pull)) = chosen {
-            let same = |pull: &PullRequest| pull.number == number;
-            // A linked pull request can be finished, whatever this checkout's commit is.
-            let standing = reviews.linked.iter().find(|row| same(&row.pull));
-            let finished = reviews.finished.iter().find(|row| same(&row.pull));
-            let merged = match standing.map(|row| row.standing) {
-                Some(Standing::Merged) => Some(true),
-                Some(Standing::Closed) => Some(false),
-                _ => finished.map(|row| row.merged),
-            };
-            match merged {
-                Some(true) => return Self::Done,
-                Some(false) => return Self::Closed,
-                None => {}
-            }
-            let Some(pull) = pull else {
-                return Self::InProgress;
-            };
-            return if pull.is_draft {
-                Self::InProgress
-            } else {
-                Self::InReview
+            return match standing(reviews, number, pull) {
+                Some(Standing::Merged) => Self::Done,
+                Some(Standing::Closed) => Self::Closed,
+                Some(Standing::Open) => Self::InReview,
+                Some(Standing::Draft) | None => Self::InProgress,
             };
         }
         if let Some(finished) = listing.pulls.finished.iter().find(|row| {
@@ -70,6 +54,32 @@ impl ReviewGroup {
             Self::Closed => "Closed",
         }
     }
+}
+
+/// How a card's pull request stands, as far as the last read tells.
+pub(super) fn standing(
+    reviews: &Reviews,
+    number: u64,
+    pull: Option<&PullRequest>,
+) -> Option<Standing> {
+    let same = |pull: &PullRequest| pull.number == number;
+    // A linked pull request can be finished, whatever this checkout's commit is.
+    let linked = reviews.linked.iter().find(|row| same(&row.pull));
+    if let Some(ended @ (Standing::Merged | Standing::Closed)) = linked.map(|row| row.standing) {
+        return Some(ended);
+    }
+    if let Some(row) = reviews.finished.iter().find(|row| same(&row.pull)) {
+        return Some(if row.merged {
+            Standing::Merged
+        } else {
+            Standing::Closed
+        });
+    }
+    Some(if pull?.is_draft {
+        Standing::Draft
+    } else {
+        Standing::Open
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -172,6 +182,24 @@ impl Desktop {
             })
             .filter(|(_, card)| matches(&self.filter, project, card))
             .collect()
+    }
+
+    /// The workspaces under a project's own header, without those that only Pinned lists.
+    pub(super) fn unpinned<'a>(
+        &'a self,
+        project: &'a Project,
+    ) -> impl Iterator<Item = &'a Workspace> + use<'a> {
+        let shown = self.visible_cards(project);
+        let pins: Vec<PathBuf> = if self.settings.cards.repeat_pinned {
+            vec![]
+        } else {
+            let pins = pinned_paths(self.listed(project).1, &shown);
+            pins.into_iter().map(Path::to_owned).collect()
+        };
+        shown
+            .into_iter()
+            .map(|(w, _)| w)
+            .filter(move |w| !pins.contains(&w.path))
     }
 
     pub(super) fn card_sections<'a>(
@@ -372,9 +400,10 @@ impl Desktop {
         p: &Palette,
         fill: RowFill,
         lane: &Lane,
-        n: usize,
+        cards: &Cards<'_>,
         expanded: bool,
     ) -> (Rect, Response) {
+        let n = cards.len();
         let (label, color) = match lane {
             Lane::Pinned => ("Pinned", None),
             Lane::Status(Some(id)) => self
@@ -443,8 +472,13 @@ impl Desktop {
             },
             p.muted_foreground,
         );
+        if controls::all_needed(ui.ctx()) {
+            let hidden = cards.iter().filter(|_| !expanded);
+            let hidden = hidden.map(|((index, w), _)| (&self.projects[*index], *w));
+            controls::name(&response, &self.header_words(label, hidden, None));
+            controls::folds(&response, expanded);
+        }
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_expanded(expanded);
             node.set_description(format!(
                 "{n} {}. {}",
                 if n == 1 { "workspace" } else { "workspaces" },
@@ -471,7 +505,7 @@ impl Desktop {
         if let Some(job) = self.creation.as_ref().filter(|c| &c.project == project) {
             controls::strip(ui, 28.0, 0.0, |ui| {
                 ui.add_space(8.0);
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 ui.add(
                     Label::new(RichText::new("Creating workspace…").size(12.0).weak())
                         .selectable(false),

@@ -58,7 +58,8 @@ fn held() -> Id {
     Id::new("internal-file-over-page")
 }
 
-fn active(ctx: &Context) -> bool {
+/// Whether what is dragged can still be dropped: nothing covers the window or ended the drag.
+pub(super) fn active(ctx: &Context) -> bool {
     ctx.memory(|m| m.top_modal_layer().is_none())
         && !egui::Popup::is_any_open(ctx)
         && ctx.input(|i| {

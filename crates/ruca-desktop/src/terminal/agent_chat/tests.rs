@@ -720,6 +720,48 @@ fn workspace_card_continues_a_verified_native_thread_without_sending_the_draft()
 }
 
 #[test]
+fn a_chat_in_view_goes_on_with_what_its_terminal_printed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    app.reader = Some(Default::default());
+    let agent = Fixture::new(&app, &path)?;
+    let mut pane = agent.terminal(&app, "Agent")?;
+    pane.show_chat(&path)?;
+    let tab = Tab::Terminal(Split::Leaf(pane));
+    app.benches.insert(path, Tabs::new(vec![tab], 0));
+    // The steps of a window. What asks to be drawn within one counts as asked for at once.
+    let mut h = Harness::builder()
+        .with_step_dt(1.0 / 60.0)
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(4);
+    let flood = "a\r\n".repeat(200_000);
+    agent
+        .db
+        .execute(
+            "INSERT INTO output SELECT position+?1,CAST(?2 AS BLOB) FROM session",
+            params![flood.len(), flood],
+        )
+        .and(agent.db.execute(
+            "UPDATE session SET position=position+?1,revision=revision+1",
+            [flood.len()],
+        ))
+        .unwrap();
+    let limit = Instant::now() + Duration::from_secs(30);
+    let mut parts = 0;
+    while parts < 5 {
+        assert!(Instant::now() < limit);
+        h.step();
+        if agent.pane(&h).session.behind() {
+            let out = &h.output().viewport_output[&egui::ViewportId::ROOT];
+            assert_eq!(out.repaint_delay, Duration::ZERO);
+            parts += 1;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn window_title_prioritizes_agent_bells_in_hidden_splits_and_skips_plain_shells() -> io::Result<()>
 {
     let dir = tempfile::tempdir()?;

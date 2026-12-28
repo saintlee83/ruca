@@ -166,6 +166,8 @@ impl Desktop {
         }
         let query = self.plus_query.trim().to_owned();
         let mut picked = None;
+        // The marked row, its place, and among how many.
+        let mut said: Option<(String, usize, usize)> = None;
         let items = self.plus_items(false);
         if query.is_empty() {
             // Input, create row, installed agents, picker, settings, history.
@@ -207,6 +209,9 @@ impl Desktop {
             }
             for (i, (title, detail, action)) in rows.into_iter().enumerate() {
                 let selected = index == Some(i);
+                if selected {
+                    said = Some((format!("{title}, {detail}"), i, count));
+                }
                 let row = ui.add(
                     egui::Button::new(title)
                         .shortcut_text(detail)
@@ -221,7 +226,8 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|files| files.loading())
             {
-                ui.weak("Searching files…");
+                let wait = "Searching files…";
+                controls::say_label(&ui.weak(wait), ui, wait);
             }
             ui.separator();
         }
@@ -250,6 +256,7 @@ impl Desktop {
                     picked = Some(Action::Item(item.id));
                 }
                 if active {
+                    said = Some((item.label.to_owned(), column, items.len() + 1));
                     button.highlight();
                 }
             }
@@ -260,6 +267,7 @@ impl Desktop {
                     state.customizing = !state.customizing;
                 }
                 if active {
+                    said = Some(("Customize".to_owned(), items.len(), items.len() + 1));
                     customize.highlight();
                 }
             });
@@ -269,10 +277,14 @@ impl Desktop {
         }
         ui.separator();
         let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+        let below = self.agents.len() + 3;
         for (at, agent) in self.agents.iter().enumerate() {
             let mark = icons::agent_widget(agent.id, 14., ink)
                 .unwrap_or_else(|| icons::widget(Icon::Terminal, 14., ink));
             let active = state.row == at + 2;
+            if active {
+                said = Some((agent.id.to_owned(), at, below));
+            }
             let row = egui::Button::image_and_text(mark, agent.id).selected(active);
             let command = Command::NewAgentTab(agent.id);
             let button = shortcuts::menu_row(ui, row, agent.id, command, true);
@@ -300,8 +312,12 @@ impl Desktop {
                 picked = Some(Action::Item(id));
             }
             if active {
+                said = Some((label.to_owned(), self.agents.len() + offset, below));
                 button.highlight();
             }
+        }
+        if let Some((row, at, count)) = said {
+            controls::say_row(ui, input, &row, at, count);
         }
         picked
     }

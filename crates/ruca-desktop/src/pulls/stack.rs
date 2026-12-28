@@ -201,7 +201,7 @@ impl Stack {
             let at = pos2(rect.left() + 28.0, middle);
             controls::text(ui, at, rect.right() - at.x, &place.base, small, ink);
         } else if self.reading.is_some() {
-            ui.spinner();
+            crate::motion::spinner(ui);
         }
         // Under the rows, which must not move just before a click.
         if let Some(error) = &self.error {

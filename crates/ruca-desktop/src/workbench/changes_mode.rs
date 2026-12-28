@@ -215,7 +215,7 @@ impl Mode {
             }
             match self.head.as_ref() {
                 None => {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     ui.weak("Loading changes…");
                 }
                 Some(Err(message)) => {

@@ -66,6 +66,19 @@ fn a_form_says_who_asks_and_sends_only_what_fits() -> io::Result<()> {
         says(h, "You answered the form of the MCP server docs")
             && h.query_by_label("Submit").is_none()
     });
+
+    // One that ends first leaves what was typed in it.
+    let item = f.codex(asked(
+        json!({"mode":"form","message":"More","requestedSchema":{
+        "type":"object","properties":{"a":{"type":"string","title":"Name"},
+            "b":{"type":"string","title":"Place","default":"Here"}}}}),
+    ));
+    until(&mut h, "the next form", |h| says(h, "Name (optional)"));
+    write(&mut h, "Name, optional", "Al");
+    let closed = "UPDATE chat_asks SET state='closed' WHERE item=?";
+    f.db.execute(closed, [&item]).unwrap();
+    until(&mut h, "the words", |h| says(h, "Name: Al"));
+    assert!(!says(&h, "Place: Here"));
     Ok(())
 }
 

@@ -127,6 +127,25 @@ fn a_page_that_does_not_answer_is_named_in_the_strip_below_it_and_nothing_else_c
 }
 
 #[test]
+fn a_loading_line_that_stands_still_has_the_notice_come_all_the_same() -> io::Result<()> {
+    let mut slow = Slow::new()?;
+    slow.pass(Duration::from_secs(2));
+    // Nothing else is in this window to ask for a frame.
+    let ctx = egui::Context::default();
+    let mut wait = Duration::MAX;
+    for _ in 0..3 {
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!slow.browser().slow_notice(ui, ui.max_rect()));
+            });
+        });
+        wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    }
+    assert!(wait <= AFTER - Duration::from_secs(2), "{wait:?}");
+    Ok(())
+}
+
+#[test]
 fn the_notice_goes_however_the_wait_ends() -> io::Result<()> {
     let web = "NSURLErrorDomain";
     for end in [

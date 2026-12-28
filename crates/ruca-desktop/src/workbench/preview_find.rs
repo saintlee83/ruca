@@ -170,7 +170,10 @@ impl Search {
                     if self.matches.truncated { " +" } else { "" }
                 )
             };
-            ui.weak(text);
+            let count = ui.weak(&text);
+            if !self.query.is_empty() {
+                controls::say_label(&count, ui, &text);
+            }
             ui.add_enabled_ui(n > 0, |ui| {
                 for (forward, icon, label, hint) in [
                     (

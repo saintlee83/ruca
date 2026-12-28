@@ -201,7 +201,7 @@ impl Desktop {
                 ui.horizontal(|ui| {
                     if controls::ghost_button(ui,true,"Cancel").clicked() { cancel = true; }
                     if busy {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label("Preparing saved chat context…");
                     } else if controls::primary_button(ui,flow.destination.is_some(),"Review prompt").clicked() {
                         prepare = true;

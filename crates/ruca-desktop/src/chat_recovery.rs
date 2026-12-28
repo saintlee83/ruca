@@ -157,7 +157,7 @@ impl Desktop {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(ui.available_height() / 3.);
             ui.vertical_centered(|ui| {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.add_space(8.);
                 ui.label(cover);
                 ui.weak("This can take a moment when there are many.");

@@ -155,7 +155,7 @@ impl Row {
                 match detail {
                     Details::Requested | Details::Loading(_) => {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            ui.add(crate::motion::Spinner::new().size(12.0));
                             ui.small("Loading check details…");
                         });
                     }

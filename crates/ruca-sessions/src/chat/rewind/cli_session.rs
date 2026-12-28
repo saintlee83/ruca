@@ -20,7 +20,7 @@ use std::{
     path::Path,
 };
 
-mod claude;
+pub(super) mod claude;
 mod codex;
 mod follow;
 pub use follow::CliTurns;
@@ -253,7 +253,11 @@ pub(super) fn lines(
 }
 
 fn time(at: &Value) -> Option<u64> {
-    let at: jiff::Timestamp = at.as_str()?.parse().ok()?;
+    moment(at.as_str()?)
+}
+
+fn moment(at: &str) -> Option<u64> {
+    let at: jiff::Timestamp = at.parse().ok()?;
     at.as_millisecond().try_into().ok()
 }
 

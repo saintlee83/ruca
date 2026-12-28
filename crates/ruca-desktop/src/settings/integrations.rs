@@ -112,7 +112,7 @@ impl Quota {
                 }));
             }
             if self.reading.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             if let Some(result) = &self.result {
                 match result {
@@ -201,7 +201,7 @@ impl Integrations {
                 return;
             }
             None => {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 return;
             }
         };
@@ -286,7 +286,7 @@ impl Integrations {
                 }));
             }
             if self.saving.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             if let Some(error) = &self.save_error {
                 ui.colored_label(p.destructive, error.to_string());
