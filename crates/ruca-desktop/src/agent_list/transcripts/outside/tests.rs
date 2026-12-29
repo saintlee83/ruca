@@ -473,12 +473,23 @@ fn what_another_window_does_with_the_copy_shows_in_this_one() -> io::Result<()> 
     look(&mut h);
     assert_eq!(found(&h), 1);
 
-    sessions.chats()?.search_outside(false)?;
+    sessions.chats()?.clear_search_index()?;
     look(&mut h);
     assert_eq!(
         (found(&h), h.state().agent_list.index.outside()),
         (0, false)
     );
+
+    // Also where Ruca's own chats have no index any more, and before the next look at the files.
+    h.state_mut().agent_search.clear();
+    sessions.chats()?.clear_search_index()?;
+    sessions.chats()?.search_outside(true)?;
+    look(&mut h);
+    assert!(h.state().agent_list.index.outside());
+    sessions.chats()?.clear_search_index()?;
+    h.state_mut().agent_list.read = None;
+    settle(&mut h);
+    assert!(!h.state().agent_list.index.outside());
     Ok(())
 }
 
