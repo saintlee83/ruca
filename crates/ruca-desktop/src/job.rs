@@ -78,10 +78,26 @@ pub(crate) mod calm {
     use super::egui;
     use egui_kittest::Harness;
     use std::{
+        io,
         panic::Location,
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
+
+    /// Windows moves and deletes no file that a worker of the window still reads.
+    pub(crate) fn once_free(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            match act() {
+                Err(e)
+                    if cfg!(windows) && e.raw_os_error() == Some(32) && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                done => return done,
+            }
+        }
+    }
 
     /// Where the jobs of a window were started that still work.
     type Started = Arc<Mutex<Vec<&'static Location<'static>>>>;

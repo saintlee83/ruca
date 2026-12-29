@@ -1,6 +1,7 @@
 //! A crash is a window that is dropped: what the worker was given is on the disk by then, and
 //! nothing else is.
 use super::*;
+use crate::job::calm::once_free;
 use egui::{Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{collections::BTreeMap, fs, io};
@@ -542,14 +543,14 @@ fn text_waits_for_a_workspace_that_is_gone_or_let_go_of() -> io::Result<()> {
     let project = h.state().workspace.clone().unwrap();
     write(&mut h, "typed");
     drop(h);
-    fs::rename(&project, root.join("away"))?;
+    once_free(|| fs::rename(&project, root.join("away")))?;
     let mut h = start(root)?;
     h.run_steps(3);
     assert!(h.state().explorer.is_none());
     assert_eq!(h.state().unsaved_files.left_in(&project).count(), 1);
     drop(h);
     assert_eq!(texts(root), ["typed"]);
-    fs::rename(root.join("away"), &project)?;
+    once_free(|| fs::rename(root.join("away"), &project))?;
     let mut h = start(root)?;
     assert_eq!(doc(&mut h).text, "typed");
 
@@ -805,7 +806,7 @@ fn turning_it_off_deletes_what_is_kept_after_a_question_about_what_is_nowhere_el
     h.state_mut().close_settings(&ctx);
 
     // Now one that no window has.
-    fs::rename(root.join("project"), root.join("away"))?;
+    once_free(|| fs::rename(root.join("project"), root.join("away")))?;
     let mut h = crash(h, root)?;
     settings(&mut h);
     h.get_by_label("Copy text");
@@ -823,7 +824,7 @@ fn turning_it_off_deletes_what_is_kept_after_a_question_about_what_is_nowhere_el
     // Neither a start nor settings that were lost turn it on again.
     drop(h);
     fs::remove_file(root.join("state/desktop.json"))?;
-    fs::rename(root.join("away"), root.join("project"))?;
+    once_free(|| fs::rename(root.join("away"), root.join("project")))?;
     let h = start(root)?;
     assert!(!h.state().unsaved_files.on);
     Ok(())
@@ -874,7 +875,7 @@ fn one_text_whose_workspace_is_gone_is_deleted_after_a_question_that_names_it() 
     drop(h);
 
     let project = root.join("project");
-    fs::rename(&project, root.join("away"))?;
+    once_free(|| fs::rename(&project, root.join("away"))).expect("move the closed project away");
     let mut h = start(root)?;
     settings(&mut h);
     // As it was opened, which can be another way to write the same folder.
@@ -905,7 +906,8 @@ fn one_text_whose_workspace_is_gone_is_deleted_after_a_question_that_names_it() 
     h.get_by_label(&button("other"));
     // Its workspace comes back and is opened from elsewhere while the question is there.
     ask(&mut h, "other");
-    fs::rename(root.join("away"), &project)?;
+    once_free(|| fs::rename(root.join("away"), &project))
+        .expect("restore the project while the question is open");
     h.state_mut().open_workspace(opened.clone(), None);
     h.state_mut().page = crate::Page::Settings;
     // At once, also while the file is still read.

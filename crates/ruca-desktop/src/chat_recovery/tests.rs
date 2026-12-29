@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::window;
+use crate::{job::calm::once_free, tests::window};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::Provider;
 use std::{
@@ -92,19 +92,6 @@ fn a_damaged_file_is_set_aside_after_a_yes_that_names_it() -> io::Result<()> {
         .find(|path| path.to_string_lossy().contains("chats.damaged-"));
     assert_eq!(fs::read(kept.unwrap())?, before);
     Ok(())
-}
-
-/// Windows moves and deletes no file that a worker of the window still reads.
-fn once_free(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(60);
-    loop {
-        match act() {
-            Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            done => return done,
-        }
-    }
 }
 
 /// A disk that was away for a moment, or a backup that was put back.

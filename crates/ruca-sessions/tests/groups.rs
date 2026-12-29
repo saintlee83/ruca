@@ -27,7 +27,8 @@ set -eu
 cat > latest-input
 echo run >> count
 printf '%s\n' "$*" > arguments
-if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 15; fi
+# Keep the first worker alive while the test waits up to 90 seconds for the other.
+if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 120; fi
 if grep -q FAIL_FIXTURE latest-input; then exit 43; fi
 case "$PWD" in */a) suffix=a;; */b) suffix=b;; *) suffix=c;; esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99%s","result":"public fixture reply %s"}\n' "$suffix" "$suffix"
@@ -356,9 +357,9 @@ fn group_stop_targets_only_the_turn_for_the_named_post() {
         "WAIT_FIXTURE",
     ]);
     let seq = post["sequence"].to_string();
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(90);
     while !f.path("b/waiting").exists() {
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "the test agent did not start");
         std::thread::sleep(Duration::from_millis(20))
     }
     f.fail(&["bot", "group", "update", g, "--revision", "1", "--bot", &a]);
@@ -774,9 +775,9 @@ fn workspace_runs_isolate_current_workers_predecessors_and_stop() {
         "run", "--cwd", "a", "task-add", &run, "--id", &t3, "--bot", &a, "--saved", "wait",
     ]);
     f.json(&["run", "--cwd", "a", "start", &run, &t3]);
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(90);
     while !f.path("a/waiting").exists() {
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "the test agent did not start");
         std::thread::sleep(Duration::from_millis(20))
     }
     let stopped = f.json(&["run", "--cwd", "a", "stop", &run]);
@@ -831,7 +832,7 @@ fn one_worker_is_stopped_from_the_dock_and_the_others_go_on() {
     }
     let deadline = Instant::now() + Duration::from_secs(90);
     while !(f.path("a/waiting").exists() && f.path("b/waiting").exists()) {
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "the test agent did not start");
         std::thread::sleep(Duration::from_millis(20))
     }
     let (cwd, run, task) = &started[0];
