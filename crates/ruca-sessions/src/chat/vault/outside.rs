@@ -18,6 +18,8 @@ const PLACES: u32 = 24;
 /// SQLite overwrites the words of so much text at once, which takes 7 seconds for a megabyte.
 /// Where more goes, it only marks them, and [`Outside::forget`] has to write the index anew.
 const LITTLE: u64 = 64 << 10;
+/// Which file of a session counts, as in the list.
+const WRITTEN_LAST: &str = "ORDER BY updated_ms DESC,modified_ms DESC,id LIMIT 1";
 
 /// The file as the copy knows it.
 pub struct Known {
@@ -66,7 +68,7 @@ pub struct Shown {
     pub place: String,
     pub about: String,
     pub user: bool,
-    pub excerpt: Option<String>,
+    pub excerpt: String,
 }
 
 pub struct Outside {
@@ -394,8 +396,7 @@ impl Outside {
              SELECT message,agent,session,coalesce(place,f.cwd)
                FROM best JOIN files f ON id=message>>{PLACES}
                LEFT JOIN folders ON folders.cwd=f.cwd
-             WHERE id=(SELECT id FROM files WHERE agent=f.agent AND session=f.session
-               ORDER BY updated_ms DESC,modified_ms DESC,id LIMIT 1)
+             WHERE id=(SELECT id FROM files WHERE agent=f.agent AND session=f.session {WRITTEN_LAST})
              ORDER BY {order},id"
         );
         self.db
@@ -414,39 +415,49 @@ impl Outside {
             .map_err(db_err)
     }
 
-    /// The session of a match with the place of `query` in it; none if it went meanwhile.
+    /// The session of a match with the place of `query` in it, as it is now: none if it went or
+    /// lost these words since it was found.
     pub fn show(&self, found: &Match, query: &str) -> io::Result<Option<Shown>> {
-        let excerpt: Option<String> = self
+        let file = format!(
+            "SELECT id,path,cwd,about FROM files WHERE agent=? AND session=? {WRITTEN_LAST}"
+        );
+        let file: Option<(i64, String, String, String)> = self
             .db
-            .query_row(
-                "SELECT substr(snippet(said,0,'','','…',18),1,1024) FROM said
-                 WHERE said MATCH ? AND rowid=?",
-                params![phrase(query), found.message],
-                |r| r.get(0),
-            )
+            .query_row(&file, [&found.agent, &found.session], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()
             .map_err(db_err)?;
-        let excerpt = excerpt.map(|text| {
+        let Some((id, path, cwd, about)) = file else {
+            return Ok(None);
+        };
+        let phrase = phrase(query);
+        let place = |from: i64, to: i64| -> io::Result<Option<(i64, String)>> {
+            let sql = "SELECT rowid,substr(snippet(said,0,'','','…',18),1,1024) FROM said
+                       WHERE said MATCH ? AND rowid>=? AND rowid<? LIMIT 1";
+            let place = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            (self.db.query_row(sql, params![phrase, from, to], place))
+                .optional()
+                .map_err(db_err)
+        };
+        let mut said = None;
+        if found.message >> PLACES == id {
+            said = place(found.message, found.message + 1)?;
+        }
+        if said.is_none() {
+            said = place(id << PLACES, (id + 1) << PLACES)?;
+        }
+        Ok(said.map(|(message, text)| {
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            text.chars().take(320).collect()
-        });
-        self.db
-            .query_row(
-                "SELECT path,cwd,about FROM files WHERE id=? AND agent=? AND session=?",
-                params![found.message >> PLACES, found.agent, found.session],
-                |r| {
-                    Ok(Shown {
-                        path: r.get(0)?,
-                        cwd: r.get(1)?,
-                        place: found.place.clone(),
-                        about: r.get(2)?,
-                        user: found.message & 1 == 1,
-                        excerpt,
-                    })
-                },
-            )
-            .optional()
-            .map_err(db_err)
+            Shown {
+                path,
+                cwd,
+                place: found.place.clone(),
+                about,
+                user: message & 1 == 1,
+                excerpt: text.chars().take(320).collect(),
+            }
+        }))
     }
 }
 

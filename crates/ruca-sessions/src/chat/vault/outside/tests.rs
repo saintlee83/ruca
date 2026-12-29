@@ -67,7 +67,7 @@ fn a_session_is_found_by_what_was_said_in_it() -> io::Result<()> {
     let found = &copy.find("discount", true)?[1];
     let shown = copy.show(found, "discount")?.unwrap();
     assert_eq!((shown.user, shown.about.as_str()), (true, "A"));
-    assert_eq!(shown.excerpt.as_deref(), Some("A discount of ten"));
+    assert_eq!(shown.excerpt, "A discount of ten");
     assert_eq!(shown.place, "/work");
     assert!(copy.place([("/work", "/real")])?);
     assert_eq!(copy.find("discount", true)?[1].place, "/real");
@@ -212,6 +212,36 @@ fn of_two_files_of_a_session_the_one_written_last_counts() -> io::Result<()> {
     copy.add(vec![third])?;
     assert!(copy.find("discount", false)?.is_empty());
     assert_eq!(sessions(&copy, "zebra", true), ["a"]);
+    Ok(())
+}
+
+#[test]
+fn a_match_is_shown_as_its_session_is_by_then() -> io::Result<()> {
+    let (_root, _store, chats) = profile()?;
+    let mut copy = copy(&chats);
+    copy.add(vec![session("a", 1, &[(true, "a discount"), (true, "x")])])?;
+    let found = copy.find("discount", false)?.remove(0);
+    let shown = |copy: &Outside| {
+        let shown = copy.show(&found, "discount").unwrap();
+        shown.map(|shown| (shown.user, shown.excerpt))
+    };
+    assert_eq!(shown(&copy), Some((true, "a discount".into())));
+    // Said elsewhere now, then not at all.
+    copy.add(vec![session(
+        "a",
+        2,
+        &[(true, "x"), (false, "no discount")],
+    )])?;
+    assert_eq!(shown(&copy), Some((false, "no discount".into())));
+    copy.add(vec![session("a", 3, &[(true, "x"), (false, "y")])])?;
+    assert_eq!(shown(&copy), None);
+    // Another file of it is the last one by now.
+    let mut second = session("a", 4, &[(true, "the discount")]);
+    second.path += ".new";
+    copy.add(vec![second])?;
+    assert_eq!(shown(&copy), Some((true, "the discount".into())));
+    copy.remove(copy.files()?.values())?;
+    assert_eq!(shown(&copy), None);
     Ok(())
 }
 

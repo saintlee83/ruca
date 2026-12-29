@@ -389,9 +389,7 @@ fn row(found: &Match, shown: Shown) -> Option<Row> {
         queued: 0,
         last_prompt: None,
         first_prompt: None,
-        preview: (shown.excerpt.into_iter())
-            .map(|text| (role.into(), text))
-            .collect(),
+        preview: vec![(role.into(), shown.excerpt)],
         log: Some(text("log")?.into()),
         partial: false,
         subagents: 0,
