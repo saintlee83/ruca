@@ -596,7 +596,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - ✓ [M] Request and remove reviewers — `pulls/people.rs`, `pulls/row.rs` — The Conversation tab shows each reviewer with their review state. A list row opens the same picker. Requested teams can be removed but not added.
 - ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs`, `pulls/row.rs` — An open PR can be merged at the reviewed commit with a method that the repository and its rulesets allow, the repository's default first. If GitHub does not say which, all are offered with a note. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. On a base branch with a merge queue, Merge when ready hands the PR to the queue after a question. Its place is shown, and it can be taken out again. An open PR's list row opens the same actions in a dialog.
-- ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
+- ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`, `pulls/actions/logs.rs` — The prompt has the names, the outcomes and, for the first five GitHub Actions checks, the lines of the failed step around its last failures, without known secrets. Confirm it on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
 
@@ -910,7 +910,7 @@ The [usage guide](usage.md#workspaces) covers these controls. The table describe
 | Prioritize a queued message | Only the reviewed turn can be interrupted. Other messages retain their order. A concurrent edit prevents clearing the queue. |
 | Return to an issue draft | The project, remote and issue select the draft. A removed project cannot receive a submission. |
 | Attach two repositories to a folder | Select each checkout in Source Control. Its files and checks belong to that checkout. Detaching leaves files and branches in place. |
-| Prepare a fix for a failing check | The prompt includes failing check names and outcomes. If the checkout or origin changes, launching stops and the user can copy the prompt. |
+| Prepare a fix for a failing check | The prompt includes failing check names and outcomes and the lines around the last failures in the failed steps' logs, which can be left out. If the checkout or origin changes, launching stops and the user can copy the prompt. |
 | Choose projects in GitHub Tasks | Same-numbered issues keep separate targets. One failed repository does not erase other results. |
 | Enter a malformed keybindings file | Diagnostics explain the error and the last working key map stays active. |
 | Switch sparse Explorer roots | A file outside the selected root can still open. Returning to the previous root keeps uncommitted and unsaved changes. |
