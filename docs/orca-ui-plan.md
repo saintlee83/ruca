@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 29, 2026, **516 of 558 planned desktop UI tasks were complete (92.5%)**. Another 36 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 29, 2026, **517 of 559 planned desktop UI tasks were complete (92.5%)**. Another 36 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -50,7 +50,7 @@ Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keyc
 
 ### 2. Sidebar list chrome and project rows
 
-The default view of the app; backend already exists for every item — 15 tasks (S 12 · M 3 · L 0)
+The default view of the app; backend already exists for every item — 16 tasks (S 12 · M 4 · L 0)
 
 - ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — Uses Orca's wording when there are no bots.
 - ✓ [S] Title the ungrouped list Workspaces, toggle Expand/Collapse all and show Cmd+N on New workspace — `sidebar.rs`, `sidebar/options.rs`.
@@ -65,6 +65,7 @@ The default view of the app; backend already exists for every item — 15 tasks 
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
 - ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings` — By key or right-click the mark opens a menu with Git's words, Retry scan and Copy details.
 - ✓ [M] Start and list the other projects while the disk of one does not answer — `reach.rs, sidebar/listings.rs`, `ruca-workspace/src/reach.rs` — The window waits at most about a second for the last workspace, then opens without it. A silent project says so, with Retry, and keeps its rows, tabs and settings. Another workspace opens once its disk answers, and the open one can be used until then. A notification does not hold the window up either, and a project that is removed meanwhile does not open. On a slow disk the form for a new workspace offers the setup script that was last read.
+- ✓ [M] Cards follow branches, commits and worktrees that agents and terminals change in Git — `sidebar/listings/looks.rs`, `sidebar/listings/git_marks.rs` — Projects that are not open are looked at when a turn or command ends there, when the window returns, and every five minutes.
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — Ruca has no Discord or X destination for the menu.
 - ✓ [S] Step to the next and previous workspace from the other pages and with the sidebar closed — `sidebar.rs step_workspace`, `sidebar/sections.rs listed_order` — Settings keeps the keys to itself.
 
