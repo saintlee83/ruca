@@ -75,6 +75,7 @@ impl Query {
                         generation: status["generation"].as_u64(),
                         truncated: status["truncated"]["candidates"] == true
                             || status["truncated"]["query"] == true,
+                        incomplete: status["truncated"]["freshness"] == true,
                         restarted,
                     });
                 }
@@ -101,6 +102,7 @@ struct Page {
     next: Option<String>,
     generation: Option<u64>,
     truncated: bool,
+    incomplete: bool,
     restarted: bool,
 }
 
@@ -113,6 +115,8 @@ pub struct Results {
     pub rows: Vec<Row>,
     pub generation: Option<u64>,
     pub truncated: bool,
+    /// The index lacked messages.
+    pub incomplete: bool,
     pub restarted: bool,
     pub error: Option<String>,
 }
@@ -165,6 +169,7 @@ impl Results {
                 self.generation = page.generation;
                 self.restarted = page.restarted;
                 self.truncated = page.truncated;
+                self.incomplete = page.incomplete;
                 self.error = None;
             }
             Err(err) => {

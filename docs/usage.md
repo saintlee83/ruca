@@ -1024,7 +1024,11 @@ Ruca moves less if the system asks for that: with **Reduce motion** in the acces
 
 ### Agent history and handoff
 
-Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. **Search sessions** finds sessions by their titles. Choose **Enable** below the field, or **Search inside Ruca's chats** in Settings, to search what was said in Ruca's chats and imported archives too; matches are then sorted by relevance or newest activity, and sessions with a matching title follow. What was said in sessions from outside Ruca is not searched. Use **Show more sessions** or **Load more matches** for the next 25 results.
+Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. **Search sessions** finds sessions by their titles. Choose **Enable** below the field, or **Search inside Ruca's chats** in Settings, to search what was said in Ruca's chats and imported archives too; matches are then sorted by relevance or newest activity, and sessions with a matching title follow. What was said in sessions from outside Ruca is not searched.
+
+Ruca builds an index of the messages for this, the newest first. You can go on working meanwhile, and titles are found as before. With many chats that takes a while: the line below the field and the one in Settings say how far it is, and a search says that more matches can follow. You can turn the search off again at any time, which removes the index. If you quit Ruca before the index is complete, the work goes on when you next open **Agents** or these settings.
+
+Use **Show more sessions** or **Load more matches** for the next 25 results.
 
 With **All**, the list has the newest 2,000 chats. Of the sessions from outside Ruca, it reads the newest 2,000 files of each agent, counted over all folders, also with **Current folder**. If there are more, a line at the end of the list says so. Type a title to find an older one: Ruca then looks through all chats, and reads the older files once while the list fills up. Of an agent with more than 100,000 files and folders some sessions stay unlisted, and the list says that too.
 

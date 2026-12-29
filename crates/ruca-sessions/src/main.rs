@@ -613,11 +613,11 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             )?)?
         ),
         ChatAction::SearchConsent { enable, disable } => {
-            let status = if enable || disable {
-                chats.configure_vault_search(enable)?
-            } else {
-                chats.vault_search_status()?
-            };
+            if enable || disable {
+                chats.configure_vault_search(enable)?;
+                chats.index_messages(|_, _| true)?;
+            }
+            let status = chats.vault_search_status()?;
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
         ChatAction::SearchIndex { clear } => {
