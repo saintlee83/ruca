@@ -1427,20 +1427,25 @@ fn one_that_ended_goes_before_one_that_waits_and_no_draft_is_lost() -> io::Resul
     app.last_draft = draft(&mut app, "waits");
     app.creation = Some(job("waits", waits));
     let deadline = Instant::now() + Duration::from_secs(60);
-    for name in ["one", "two"] {
+    // Either of them can end first.
+    let mut ended = vec![];
+    for _ in 0..2 {
         while app.creation_error.is_none() {
             app.finish_creation(&ctx);
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(app.creation_error.as_deref(), Some(name));
+        let name = app.creation_error.clone().unwrap();
         assert_eq!(said(&app), name);
         // Until the user has dealt with it, nothing takes its place.
         app.finish_creation(&ctx);
         assert_eq!(said(&app), name);
         app.creation_error = None;
         app.last_draft = None;
+        ended.push(name);
     }
+    ended.sort();
+    assert_eq!(ended, ["one", "two"]);
     app.finish_creation(&ctx);
     assert_eq!(said(&app), "waits");
     tell.send(()).unwrap();
