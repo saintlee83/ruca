@@ -2,6 +2,7 @@
 pub mod handoff;
 pub mod lifecycle;
 pub mod listing;
+pub mod outside;
 pub mod runtime_search;
 mod search_control;
 use super::*;
@@ -289,7 +290,10 @@ impl Chats {
         })
     }
 
+    /// Takes the index off the profile until the next search, and the copy of the sessions outside
+    /// Ruca until the user wants that again.
     pub fn clear_search_index(&self) -> io::Result<()> {
+        self.search_outside(false)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         if index_exists(&tx)? {

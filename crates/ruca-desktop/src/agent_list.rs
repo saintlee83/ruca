@@ -17,8 +17,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 pub(crate) use view::View;
 
-/// The search of the messages. The agents' own files are not part of it.
+/// The search of the messages.
 pub(crate) const INSIDE: &str = "Search inside Ruca's chats";
+/// The same for the agents' own files, which the user turns on beside it.
+pub(crate) const OUTSIDE: &str = "Search inside sessions from outside Ruca too";
 
 /// How many chats are listed of all folders, the newest first; the most `vault_list` gives.
 const NEWEST: usize = 2000;
@@ -175,6 +177,7 @@ impl AgentList {
         }
         if now {
             self.scan.again();
+            self.index.again();
         }
         self.work_on_index(ctx, sessions);
         let mut failed = None;
@@ -240,7 +243,7 @@ impl AgentList {
                     && (building || seen.is_some_and(|seen| seen.2 == generation));
                 let search = match counted.filter(|_| same) {
                     Some(counted) => counted,
-                    None => chats.vault_search_status()?.into(),
+                    None => index::Status::read(&chats)?,
                 };
                 let (listing, left_out) = chats.vault_titled(args, None)?;
                 Ok(Some(Read {
@@ -262,12 +265,29 @@ impl AgentList {
         if self.results.incomplete && !self.index.building() {
             self.index.found_behind();
         }
-        if self.index.poll(ctx, sessions) {
+        if self.index.poll(ctx, sessions, &self.scan.roots) {
             // A read of before knows the old state.
             self.job = None;
             self.read = None;
             self.results.again();
         }
+        if std::mem::take(&mut self.index.fresh) {
+            self.results.refresh();
+        }
+    }
+
+    /// Searches what was said for `text`; none is asked for nothing.
+    pub fn search(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        sessions: &ruca_sessions::Store,
+        text: &str,
+        workspace: &Path,
+        view: &View,
+    ) {
+        let outside = self.index.outside();
+        let asked = search::Query::new(text, workspace, self.everywhere, view, outside);
+        self.results.update(ctx, sessions, asked, &self.scan.rows);
     }
 
     /// Looks for a title the user types among the sessions too old for the list as well.

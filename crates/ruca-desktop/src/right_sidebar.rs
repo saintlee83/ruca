@@ -1287,29 +1287,28 @@ impl Desktop {
             self.error = Some(e.to_string());
         }
         let marks = self.open_marks(ui.ctx(), now);
-        Frame::new()
+        let about_outside = Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 let field = self.agent_list.keys.field(ui, &mut self.agent_search);
                 if field.changed() {
                     self.agent_list.shown = crate::agent_list::PAGE;
                 }
-                self.agent_list.index.line(ui, &self.sessions);
-            });
+                self.agent_list.index.line(ui, &self.sessions)
+            })
+            .inner;
+        if about_outside {
+            self.open_settings(ui.ctx(), Some(crate::settings::Pane::Agents));
+        }
         let scroll = self.agent_list.keys.take_scroll();
         let query = self.agent_search.trim();
         let view = &self.settings.agent_history;
         let indexed = self.agent_list.index.searched() && query.chars().any(char::is_alphanumeric);
         self.agent_list.look_for(ui.ctx(), &self.sessions, query);
+        let text = if indexed { query } else { "" };
+        self.agent_list
+            .search(ui.ctx(), &self.sessions, text, workspace, view);
         let results = &mut self.agent_list.results;
-        results.update(
-            ui.ctx(),
-            &self.sessions,
-            if indexed { query } else { "" },
-            workspace,
-            self.agent_list.everywhere,
-            view,
-        );
         if let Some(message) = &results.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
             if ui.small_button("Retry search").clicked() {
@@ -1324,6 +1323,8 @@ impl Desktop {
         }
         if !query.is_empty() && self.agent_list.index.incomplete() {
             ui.weak("Ruca's chats are still being indexed. More matches can follow.");
+        } else if !query.is_empty() && self.agent_list.index.sweeping() {
+            ui.weak("Sessions from outside Ruca are still being indexed. More matches can follow.");
         }
         if view.empty() {
             self.agent_list.keys.finish(ui.ctx(), vec![]);
@@ -1333,8 +1334,7 @@ impl Desktop {
         // Keep matching titles visible during the indexed lookup and
         // after an empty reply. A hit replaces its title-only fallback.
         let indexed = indexed && !self.agent_list.results.rows.is_empty();
-        // The index holds what was said in the store's sessions. Those with the words in their title,
-        // and the others, follow.
+        // The index holds what was said. Sessions with the words in their title only follow.
         let hits: HashSet<_> = (self.agent_list.results.rows.iter().filter(|_| indexed))
             .map(|row| row.chat)
             .collect();

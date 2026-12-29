@@ -28,6 +28,8 @@ pub(super) fn until(h: &mut Window, ready: impl Fn(&Window) -> bool) {
     loop {
         h.run_steps(2);
         if ready(h) {
+            // What came moves a dialog in the next frame, and a press before that misses.
+            h.run_steps(2);
             return;
         }
         assert!(Instant::now() < deadline, "the page never got there");

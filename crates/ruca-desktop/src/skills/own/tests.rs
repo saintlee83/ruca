@@ -190,9 +190,9 @@ fn the_keyboard_installs_and_a_folder_without_a_skill_loses_nothing() -> io::Res
     h.key_press(egui::Key::Enter);
     until(&mut h, |h| h.query_by_label("Installed").is_some());
     assert!(file(&home, ".claude/skills").is_file());
-    // Where it could not look, it says where that was.
-    let codex = home.join(".codex/skills").display().to_string();
-    h.get_by_label(&codex);
+    // Where it could not look, it says where that was. To Windows nothing is there.
+    #[cfg(unix)]
+    h.get_by_label(home.join(".codex/skills").to_str().unwrap());
 
     choose(&mut h, "Replace…", SHARED);
     h.get_by_label_contains("It has no SKILL.md. Ruca adds one");

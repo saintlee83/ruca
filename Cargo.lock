@@ -5425,6 +5425,7 @@ dependencies = [
  "strip-ansi-escapes",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "url",
  "uuid",
  "windows-sys 0.61.2",

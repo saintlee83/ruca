@@ -211,6 +211,7 @@ impl Pane {
                 "Cache timer",
                 "Timer duration",
                 crate::agent_list::INSIDE,
+                crate::agent_list::OUTSIDE,
                 "Clear search data",
             ],
             Self::Chat => &[
@@ -1879,9 +1880,22 @@ impl Desktop {
             if switch.inner {
                 index.turn(ui.ctx(), &self.sessions, on);
             }
+            // Who turned on the search of Ruca's own chats did not agree to a copy of the others.
+            let mut outside = index.outside();
+            let ready = index.on() == Some(true) && !index.changing();
+            let switch = ui.add_enabled_ui(ready, |ui| {
+                controls::switch_row(ui, &mut outside, crate::agent_list::OUTSIDE).changed()
+            });
+            if switch.inner {
+                index.turn_outside(ui.ctx(), &self.sessions, outside);
+            }
+            quiet(
+                ui,
+                "For example those of Claude or Codex in a terminal, which are otherwise found by their titles only. Ruca then keeps a copy of what you and the agent said there in its data on this computer: the newest sessions, up to 256 MB of text (about twice that on the disk), without tool output and without the credentials it recognizes. Turn this or the search off, or clear the search data, to delete the copy.",
+            );
             let state = if index.on().is_none() {
                 "Checking…".into()
-            } else if index.incomplete() {
+            } else if index.incomplete() || index.sweeping() {
                 format!(
                     "{}. Until that is done, a search can miss messages.",
                     index.state()
@@ -1891,10 +1905,6 @@ impl Desktop {
             };
             quiet(ui, &format!("This computer · {state}"));
             index.problem(ui);
-            quiet(
-                ui,
-                "Sessions from outside Ruca, for example from a terminal, are found by their titles only.",
-            );
             controls::rule(ui);
             let clear = egui::Button::new("Clear search data");
             if ui.add_enabled(!index.changing(), clear).clicked() {
@@ -1905,6 +1915,10 @@ impl Desktop {
             let answer =
                 egui::Modal::new(egui::Id::new("clear-search-data")).show(ui.ctx(), |ui| {
                     ui.label(RichText::new("Clear search data on this computer?").strong());
+                    if self.agent_list.index.outside() {
+                        ui.set_max_width(360.);
+                        ui.label("Ruca deletes its copy of sessions from outside Ruca, and no longer searches inside them until you turn that on again.");
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("Clear").clicked() {
                             return Some(true);

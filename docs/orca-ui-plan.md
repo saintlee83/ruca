@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 29, 2026, **519 of 561 planned desktop UI tasks were complete (92.5%)**. Another 36 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 29, 2026, **520 of 562 planned desktop UI tasks were complete (92.5%)**. Another 36 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -335,10 +335,11 @@ Composer behaviour on top of existing queue, attachment and options APIs — 12 
 
 ### 18. Agent sessions, history and hand-off
 
-Agents panel and session moves, built on chat vault and transcript APIs — 10 tasks (S 2 · M 5 · L 3)
+Agents panel and session moves, built on chat vault and transcript APIs — 11 tasks (S 2 · M 6 · L 3)
 
 - ✓ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs, agent_list/transcripts/resume.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, including OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files, with resume in a terminal. Sessions of Claude and Codex can also go on in a new chat, in a fork of the session. A title finds sessions older than the newest 2,000 chats and the newest 2,000 files of each agent, and the list says what it leaves out. It is read again only after a write.
 - ✓ [M] Sort local session search, load additional matches and show the index status in Agents and Session Search settings — `agent_list/search.rs, settings.rs`. The index is built in the background, says how far it is, goes on after a restart and can be turned off meanwhile.
+- ✓ [M] Search what was said in sessions outside Ruca — `chat/vault/outside.rs`, `transcripts/outside.rs` — A switch of its own, off at first, for Claude, Codex, Gemini, Copilot and OpenCode. The copy is a file of its own and goes with the search or its data.
 - ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
 - ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs, agent_list/open.rs, agent_list/keys.rs, agent_list/transcripts/resume.rs, agent_list/transcripts/log.rs, agent_list/transcripts/subagents.rs` — A click goes to the terminal or chat that has the session open, and asks where that is not certain. Rows show that they are open. The menu has Jump to Original Pane, Open Log and Resume in New Chat. The search field takes the arrows and Enter, and Claude's subagents are listed under their session. Deleting provider history remains an open decision. Codex sessions include the plans of Plan mode.
 - ✓ [M] Hand off recent turns or the full transcript from Agents and review the prompt before launching — `launch/handoff.rs`.

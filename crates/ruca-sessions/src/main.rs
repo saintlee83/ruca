@@ -387,7 +387,8 @@ enum ChatAction {
         #[arg(long)]
         disable: bool,
     },
-    /// Inspect the derived text index or remove it until the next search.
+    /// Inspect the derived text index or remove it until the next search. What the search of sessions
+    /// outside Ruca copied goes with it.
     SearchIndex {
         #[arg(long)]
         clear: bool,

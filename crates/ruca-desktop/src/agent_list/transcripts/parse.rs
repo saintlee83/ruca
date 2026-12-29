@@ -1,13 +1,18 @@
 //! What one history file says about its conversation. Agents write these files while they
 //! are read, so a line that does not parse is left out rather than failing the file.
-use super::{super::iso_ms, File, Row, invalid, opencode::Stored, text};
+use super::{
+    super::iso_ms,
+    File, Row, invalid,
+    opencode::{self, Stored},
+    text,
+};
 use crate::terminal::{clean_title, open_regular};
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, chat::import::opencode_text};
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
-    io::{self, Read, Seek, SeekFrom},
+    collections::{BTreeSet, HashMap, VecDeque},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -21,6 +26,17 @@ const DOCUMENT: u64 = 8 * 1024 * 1024;
 pub(super) const WINDOW: u64 = 8 * 1024 * 1024;
 const NAMES: u64 = 4 * 1024 * 1024;
 pub(super) const PREVIEW: usize = 5;
+// shortcut: of a longer log only the end is read for what was said, once more after each change;
+// read on from where the last look ended when agents write such files.
+const LOG: u64 = 64 * 1024 * 1024;
+/// A packed log has to be read from its start, and does not change any more. One that unpacks to
+/// more than this is left out, as its newest messages would be missing.
+const UNPACKED: u64 = 1024 * 1024 * 1024;
+/// The most text of one session, the newest, and of one message.
+pub(super) const SAID: usize = 4 * 1024 * 1024;
+const MESSAGE: usize = 256 * 1024;
+/// The most messages in files of their own, the newest.
+const MESSAGES: usize = 10_000;
 
 /// How turns start that carry the agent's own context instead of what the user typed.
 const CONTEXT: &[&str] = &[
@@ -40,12 +56,91 @@ const CONTEXT: &[&str] = &[
     "this session is being continued from a previous conversation",
 ];
 
+/// What programs put into the user's messages, from tag to tag.
+const TAGS: &[(&str, &str)] = &[
+    ("<system-reminder>", "</system-reminder>"),
+    ("<ide_selection>", "</ide_selection>"),
+    ("<ide_opened_file>", "</ide_opened_file>"),
+    ("<ide_diagnostics>", "</ide_diagnostics>"),
+    ("<codex_internal_context", "</codex_internal_context>"),
+    ("<goal_context", "</goal_context>"),
+    ("<current_datetime>", "</current_datetime>"),
+    ("<INSTRUCTIONS>", "</INSTRUCTIONS>"),
+];
+/// Gemini puts the files that a message names below it, between these lines.
+const FILES: (&str, &str) = (
+    "--- Content from referenced files ---",
+    "--- End of content ---",
+);
+/// How messages start that hold instructions for the agent.
+const INSTRUCTIONS: &[&str] = &["# AGENTS.md instructions", "<skill>\n<name>"];
+
+/// A message of the user's without what programs added to it.
+fn typed(said: &str) -> String {
+    if INSTRUCTIONS.iter().any(|start| said.starts_with(start)) {
+        return String::new();
+    }
+    let mut text = said.to_owned();
+    if let Some(from) = text.find(FILES.0) {
+        let to = text.rfind(FILES.1).filter(|to| *to > from);
+        text.replace_range(from..to.map_or(text.len(), |to| to + FILES.1.len()), "");
+    }
+    for (open, close) in TAGS {
+        let mut rest = text.as_str();
+        let mut kept = String::new();
+        while let Some(from) = rest.find(open)
+            && let Some(to) = rest[from..].find(close)
+        {
+            kept += &rest[..from];
+            rest = &rest[from + to + close.len()..];
+        }
+        if rest.len() < text.len() {
+            kept += rest;
+            text = kept;
+        }
+    }
+    text
+}
+
+/// All that was said: whether by the user, and what.
+pub(super) type Said = Vec<(bool, String)>;
+
+/// The newest of it, up to what is searched of a session.
+#[derive(Default)]
+struct Whole {
+    said: VecDeque<(bool, String)>,
+    size: usize,
+}
+
+impl Whole {
+    fn add(&mut self, user: bool, said: &str) {
+        let mut text = if user { typed(said) } else { said.to_owned() };
+        if text.len() > MESSAGE {
+            // Between two words: half a credential would not be recognized as one.
+            let start = &text[..text.floor_char_boundary(MESSAGE)];
+            text.truncate(start.rfind(char::is_whitespace).unwrap_or_default());
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        self.size += text.len();
+        self.said.push_back((user, text));
+        while self.size > SAID
+            && let Some((_, first)) = self.said.pop_front()
+        {
+            self.size -= first.len();
+        }
+    }
+}
+
 /// The messages of a conversation.
 #[derive(Default)]
 struct Talk {
     count: u64,
     first: Option<String>,
     preview: VecDeque<(String, String)>,
+    /// Only where all of it is wanted.
+    whole: Option<Whole>,
 }
 
 impl Talk {
@@ -54,7 +149,11 @@ impl Talk {
         if user && is_context(&said) {
             return;
         }
-        let Some(line) = clean_title(if user { request(&said) } else { &said }) else {
+        let said = if user { request(&said) } else { &said };
+        if let Some(whole) = &mut self.whole {
+            whole.add(user, said);
+        }
+        let Some(line) = clean_title(said) else {
             return;
         };
         self.count += 1;
@@ -143,8 +242,8 @@ pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
     if let Some(stored) = &file.stored {
         return database(file, stored);
     }
-    let document = file.path.extension().is_some_and(|e| e == "json");
-    let (bytes, end) = read(&file.path, document)?;
+    let is_document = is_document(file);
+    let (bytes, end) = read(&file.path, is_document)?;
     let partial = end.is_some();
     // Nothing of the end was read, so nothing says how the conversation stands now.
     let cut = end.as_ref().is_some_and(Vec::is_empty);
@@ -152,36 +251,144 @@ pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
         id: file_id(file),
         ..Default::default()
     };
-    if document {
-        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-            return Err(invalid());
-        };
-        if file.agent == "opencode" {
-            opencode(&mut session, &value, &file.path);
-        } else {
-            gemini_session(&mut session, &value);
-            for message in value["messages"].as_array().into_iter().flatten() {
-                gemini_session(&mut session, message);
-                gemini_message(&mut session, message);
-            }
-        }
+    if is_document {
+        document(&mut session, file, &bytes)?;
     } else {
         let end = end.unwrap_or_default();
-        let (start, end) = (records(&bytes), records(&end));
-        match file.agent {
-            "claude" => claude(&mut session, start.chain(end), &file.path),
-            "codex" => codex(&mut session, start.chain(end)),
-            "copilot" => start
-                .chain(end)
-                .for_each(|record| copilot(&mut session, &record)),
-            _ => gemini_log(&mut session, start, end),
-        }
+        log(&mut session, file, records(&bytes), records(&end));
     }
     if cut {
         session.updated = None;
         session.talk.preview.clear();
     }
     listed(file, session, partial)
+}
+
+fn is_document(file: &File) -> bool {
+    file.path.extension().is_some_and(|e| e == "json")
+}
+
+fn document(session: &mut Session, file: &File, bytes: &[u8]) -> io::Result<()> {
+    let value = serde_json::from_slice::<Value>(bytes).map_err(|_| invalid())?;
+    if file.agent == "opencode" {
+        opencode(session, &value, &file.path);
+    } else {
+        gemini_session(session, &value);
+        for message in value["messages"].as_array().into_iter().flatten() {
+            gemini_session(session, message);
+            gemini_message(session, message);
+        }
+    }
+    Ok(())
+}
+
+fn log(
+    session: &mut Session,
+    file: &File,
+    start: impl Iterator<Item = Value>,
+    end: impl Iterator<Item = Value>,
+) {
+    match file.agent {
+        "claude" => claude(session, start.chain(end), &file.path),
+        "codex" => codex(session, start.chain(end)),
+        "copilot" => start
+            .chain(end)
+            .for_each(|record| copilot(session, &record)),
+        _ => gemini_log(session, start, end),
+    }
+}
+
+/// The list's row for a file, and what the user and the agent said in all of it, without tools,
+/// thoughts and what programs added.
+pub(super) fn whole(file: &File) -> io::Result<Option<(Row, Said)>> {
+    let mut session = Session {
+        id: file_id(file),
+        ..Default::default()
+    };
+    session.talk.whole = Some(Whole::default());
+    let mut partial = false;
+    if let Some(stored) = &file.stored {
+        for (user, text) in stored.whole()? {
+            session.talk.add(user, &text.into());
+        }
+        let said = session.talk.whole.take().unwrap_or_default().said;
+        return Ok(database(file, stored)?.map(|row| (row, said.into())));
+    }
+    if is_document(file) {
+        document(&mut session, file, &read(&file.path, true)?.0)?;
+        if file.agent == "opencode" {
+            opencode_messages(&mut session, &file.path);
+        }
+    } else {
+        let (mut from, meta) = open_regular(&file.path)?;
+        let failed = std::cell::Cell::new(None);
+        if file.path.extension().is_some_and(|e| e == "zst") {
+            let unpacked =
+                StreamingDecoder::new_with_max_window_size(from, WINDOW).map_err(|_| invalid())?;
+            let mut from = BufReader::new(unpacked.take(UNPACKED));
+            log(
+                &mut session,
+                file,
+                stream(&mut from, &failed),
+                std::iter::empty(),
+            );
+            // What cannot be unpacked is damaged, and is so at the next look too.
+            if failed.take().is_some() || from.get_ref().limit() == 0 {
+                return Err(invalid());
+            }
+        } else {
+            let mut start = Vec::new();
+            partial = meta.len() > LOG + END;
+            if partial {
+                (&mut from).take(END).read_to_end(&mut start)?;
+                whole_lines(&mut start);
+                from.seek(SeekFrom::Start(meta.len() - LOG - 1))?;
+            }
+            // It can grow meanwhile, and then there is another look.
+            let mut from = BufReader::new(from.take(LOG + END));
+            if partial {
+                from.skip_until(b'\n')?;
+            }
+            let end = stream(from, &failed);
+            if partial {
+                log(&mut session, file, records(&start), end);
+            } else {
+                log(&mut session, file, end, std::iter::empty());
+            }
+            if let Some(error) = failed.take() {
+                return Err(error);
+            }
+        }
+    }
+    let said = session.talk.whole.take().unwrap_or_default().said;
+    Ok(listed(file, session, partial)?.map(|row| (row, said.into())))
+}
+
+/// The records of a log, one in memory at a time. One longer than a document may be is passed over.
+fn stream(
+    mut from: impl BufRead,
+    failed: &std::cell::Cell<Option<io::Error>>,
+) -> impl Iterator<Item = Value> {
+    let mut next = move || -> io::Result<Option<Value>> {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if (&mut from).take(DOCUMENT).read_until(b'\n', &mut line)? == 0 {
+                return Ok(None);
+            }
+            if line.len() as u64 == DOCUMENT && !line.ends_with(b"\n") {
+                from.skip_until(b'\n')?;
+            } else if let Ok(record) = serde_json::from_slice(&line) {
+                return Ok(Some(record));
+            }
+        }
+    };
+    std::iter::from_fn(move || {
+        next().unwrap_or_else(|error| {
+            failed.set(Some(error));
+            None
+        })
+    })
 }
 
 /// The row for a session of OpenCode's database.
@@ -213,6 +420,15 @@ fn database(file: &File, stored: &Stored) -> io::Result<Option<Row>> {
     }))
 }
 
+/// The ID that the row of a file has in the list.
+pub(super) fn row_id(path: &Path) -> Uuid {
+    let path = path.as_os_str().as_encoded_bytes();
+    let digest = ring::digest::digest(&ring::digest::SHA256, path);
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest.as_ref()[..16]);
+    Uuid::from_bytes(id)
+}
+
 fn listed(file: &File, session: Session, partial: bool) -> io::Result<Option<Row>> {
     let empty = session.talk.count == 0 && !partial && file.agent != "opencode";
     if session.internal || empty || !plain_id(&session.id) {
@@ -227,13 +443,9 @@ fn listed(file: &File, session: Session, partial: bool) -> io::Result<Option<Row
         let start: String = session.id.chars().take(8).collect();
         format!("{} {start}", super::super::view::agent_name(file.agent))
     });
-    let path = ring::digest::digest(
-        &ring::digest::SHA256,
-        file.path.as_os_str().as_encoded_bytes(),
-    );
     let updated = session.updated.unwrap_or(modified);
     Ok(Some(Row {
-        chat: Uuid::from_slice(&path.as_ref()[..16]).map_err(io::Error::other)?,
+        chat: row_id(&file.path),
         cwd: session.cwd.and_then(folder).unwrap_or_default(),
         // Looked up for all the files together.
         place: PathBuf::new(),
@@ -455,7 +667,10 @@ fn tag(value: &Value) -> Option<&str> {
 
 fn codex(session: &mut Session, records: impl Iterator<Item = Value>) {
     // Codex can write a message both as an item and as an event. Items also hold context.
-    let mut items = Talk::default();
+    let mut items = Talk {
+        whole: session.talk.whole.as_ref().map(|_| Whole::default()),
+        ..Default::default()
+    };
     let mut found = false;
     for record in records {
         session.at(&record["timestamp"]);
@@ -653,6 +868,86 @@ fn opencode(session: &mut Session, record: &Value, path: &Path) {
         && let Ok(messages) = storage.join("message").join(&session.id).read_dir()
     {
         session.talk.count = messages.take(10_000).count() as u64;
+    }
+}
+
+/// The last `most` of the paths, in order: the IDs of messages and parts begin with their time.
+pub(super) fn newest(paths: impl Iterator<Item = PathBuf>, most: usize) -> Vec<PathBuf> {
+    let mut last = BTreeSet::new();
+    for path in paths {
+        last.insert(path);
+        if last.len() > most {
+            last.pop_first();
+        }
+    }
+    last.into_iter().collect()
+}
+
+/// What was said in a session that OpenCode keeps in files:
+/// `storage/message/<session>/<message>.json`, and its texts in `storage/part/<message>`.
+fn opencode_messages(session: &mut Session, path: &Path) {
+    let Some(storage) = path.ancestors().nth(3) else {
+        return;
+    };
+    let documents = |kind: &str, id: &str| {
+        let folder = storage.join(kind);
+        let is_folder = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        // No link is followed, as in the rest of the history.
+        if !plain_id(id) || !is_folder(&folder) || !is_folder(&folder.join(id)) {
+            return vec![];
+        }
+        let entries = folder.join(id).read_dir().into_iter().flatten().flatten();
+        newest(entries.map(|entry| entry.path()), MESSAGES)
+    };
+    let read = |path: &Path| {
+        let (file, meta) = open_regular(path).ok()?;
+        let mut bytes = Vec::new();
+        let small = meta.len() <= opencode::PART as u64;
+        file.take(small.then_some(meta.len())?)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some((serde_json::from_slice::<Value>(&bytes).ok()?, bytes.len()))
+    };
+    // The newest first, until there is as much as is searched: older ones need not be read.
+    let mut said = vec![];
+    let mut size = 0;
+    for path in documents("message", &session.id).iter().rev() {
+        if size >= SAID {
+            break;
+        }
+        let Some((mut message, _)) = read(path) else {
+            continue;
+        };
+        let user = match message["role"].as_str() {
+            Some("user") => true,
+            Some("assistant") => false,
+            _ => continue,
+        };
+        let id = path.file_stem().and_then(|id| id.to_str());
+        // As many as of a message in the database.
+        let mut parts = vec![];
+        let mut taken = 0;
+        for path in documents("part", id.unwrap_or_default()) {
+            if taken >= opencode::PART {
+                break;
+            }
+            if let Some((part, bytes)) = read(&path)
+                && part["type"] == "text"
+            {
+                taken += bytes;
+                parts.push(part);
+            }
+        }
+        message["content"] = parts.into();
+        // The rule of the import, which refuses what it does not know.
+        let text = opencode_text(&message, usize::MAX).unwrap_or_default();
+        size += text.len();
+        said.push((user, text));
+    }
+    if let Some(whole) = &mut session.talk.whole {
+        for (user, text) in said.iter().rev() {
+            whole.add(*user, text);
+        }
     }
 }
 

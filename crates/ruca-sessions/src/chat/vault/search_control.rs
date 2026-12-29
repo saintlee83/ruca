@@ -105,7 +105,11 @@ impl Chats {
 
     /// Turned on, the search begins its index with the newest messages. The status says "indexing"
     /// if that is not all: [`Self::index_messages`] or the searches to come bring in the rest.
+    /// Turned off, it takes the copy of the sessions outside Ruca with it.
     pub fn configure_vault_search(&self, enabled: bool) -> io::Result<Value> {
+        if !enabled {
+            outside::erase(&self.store)?;
+        }
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute_batch(
