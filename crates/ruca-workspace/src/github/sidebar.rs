@@ -6,7 +6,7 @@ use super::{
     ApiPull, End, HttpFailure, PullRequest, api_pulls, limit,
     manage::GraphFailure,
     open_pulls,
-    pull_details::{Header, lifecycle::Standing},
+    pull_details::{Header, Revision, lifecycle::Standing},
     repository_url, token, upstream_url,
 };
 use std::{
@@ -45,6 +45,8 @@ pub struct Reviews {
     pub silence: Option<Silence>,
     /// What it was read with. Nothing is kept for another one.
     pub sign_in: SignIn,
+    /// Goes on after each of its pull requests, so none of them finishes it. None if not known.
+    pub default_branch: Option<String>,
 }
 
 /// The token of a request, to be compared only. Without `Debug`.
@@ -75,7 +77,8 @@ impl Silence {
         {
             match status {
                 403 => until.is_some() || said.to_ascii_lowercase().contains("rate limit"),
-                408 | 429 | 500.. => true,
+                // A redirect of that kind is from a network that wants a sign-in of its own.
+                302 | 303 | 408 | 429 | 500.. => true,
                 _ => false,
             }
         } else if let Some(failure) = cause.and_then(|cause| cause.downcast_ref()) {
@@ -87,7 +90,7 @@ impl Silence {
         silent.then(|| Self::new(until))
     }
 
-    fn and(self, other: Self) -> Self {
+    pub fn and(self, other: Self) -> Self {
         Self {
             since: self.since.min(other.since),
             until: self.until.max(other.until),
@@ -146,8 +149,8 @@ impl Reviews {
         });
         let mut finished = before.finished.clone();
         finished.retain(|row| {
-            let same =
-                |now: &Finished| now.pull.number == row.pull.number && now.commit == row.commit;
+            // It can have ended a second time since, with another commit.
+            let same = |now: &Finished| now.pull.number == row.pull.number;
             !open(&row.pull) && !self.finished.iter().any(same)
         });
         for pull in opened.iter().chain(linked.iter().map(|row| &row.pull)) {
@@ -158,6 +161,56 @@ impl Reviews {
         self.open.append(&mut opened);
         self.linked.append(&mut linked);
         self.finished.append(&mut finished);
+    }
+
+    /// What GitHub confirmed that Ruca did to a pull request: `standing` is merged, closed or open.
+    /// It counts until GitHub is read again.
+    pub fn changed(&mut self, now: &Revision, standing: Standing) {
+        if let Some(upstream) = &mut self.upstream {
+            upstream.changed(now, standing);
+        }
+        let repo = self.repo.as_deref();
+        if !repo.is_some_and(|repo| repo.eq_ignore_ascii_case(&now.repo)) {
+            return;
+        }
+        let same = |pull: &PullRequest| pull.number == now.number;
+        let linked = self.linked.iter().map(|row| &row.pull);
+        let finished = self.finished.iter().map(|row| &row.pull);
+        let mut known = self.open.iter().chain(linked).chain(finished);
+        let Some(mut pull) = known.find(|pull| same(pull)).cloned() else {
+            return;
+        };
+        let commit = now.head.clone();
+        let ended = matches!(standing, Standing::Merged | Standing::Closed);
+        let closed = |row: &Linked| same(&row.pull) && row.standing == Standing::Closed;
+        // One that is offered again is the draft it was. Else it was just made ready.
+        pull.is_draft &= ended
+            || self.finished.iter().any(|row| same(&row.pull))
+            || self.linked.iter().any(closed);
+        let standing = match pull.is_draft && !ended {
+            true => Standing::Draft,
+            false => standing,
+        };
+        self.open.retain(|pull| !same(pull));
+        self.finished.retain(|row| !same(&row.pull));
+        let by_number = self.linked.iter().any(|row| same(&row.pull));
+        self.linked.retain(|row| !same(&row.pull));
+        let default = self.default_branch.as_ref() == Some(&pull.head_ref_name);
+        if by_number || ended && default {
+            self.linked.push(Linked {
+                pull,
+                commit: Some(commit),
+                standing,
+            });
+        } else if ended {
+            self.finished.push(Finished {
+                pull,
+                commit,
+                merged: standing == Standing::Merged,
+            });
+        } else {
+            self.open.push(pull);
+        }
     }
 
     /// Whether a pull request was merged that ended with exactly `commit`.
@@ -602,6 +655,7 @@ fn read(
         answers,
         silence,
         sign_in: SignIn::default(),
+        default_branch: default.or_else(|| before.default_branch.clone()),
     };
     if silence.is_some() {
         now.keep(before, |branch| {
@@ -1125,6 +1179,11 @@ mod tests {
         let other = read_both(origin, None, Some("test"), true, &[], &[], &rows).unwrap();
         assert_eq!(all(&other), all(&Reviews::default()));
         assert_eq!(other.repo.as_deref(), Some("acme/new"));
+        // Nor is a page of the network instead of GitHub's.
+        for (status, said) in [(200, "<html>"), (200, ""), (302, ""), (429, "")] {
+            let kept = again(&rows, "test", vec![(status, said.into())]).unwrap();
+            assert_eq!(all(&kept), all(&known), "{status} {said}");
+        }
         // Gone, private or signed out is an answer.
         for status in [401, 403, 404] {
             assert!(again(&rows, "test", vec![(status, "{}".into())]).is_err());
@@ -1134,6 +1193,57 @@ mod tests {
         let rows = again(&rows, "test", vec![none(), none(), (404, "{}".into())]).unwrap();
         assert_eq!(all(&rows), all(&Reviews::default()));
         assert!(rows.silence().is_none());
+    }
+
+    #[test]
+    fn what_ruca_did_itself_is_not_kept_as_it_was_before() {
+        let revision = |number: u64, sha: &str| {
+            Revision::from_item("Acme/App", number, &opened(number, "", sha)).unwrap()
+        };
+        let (one, two) = ("a".repeat(40), "b".repeat(40));
+        let mut rows = known();
+        assert_eq!(rows.default_branch.as_deref(), Some("main"));
+        rows.changed(&revision(1, &one), Standing::Merged);
+        assert_eq!(all(&rows), (vec![], vec![2, 1], vec![3], vec![1]));
+        assert!(rows.merged(&one));
+        // Nor does the silence after it bring the old mark back, also not in part.
+        let fault = || (500, "{}".to_owned());
+        let kept = again(&rows, "test", vec![fault()]).unwrap();
+        assert_eq!(all(&kept).0, [0u64; 0]);
+        assert!(kept.merged(&one));
+        // Closed is not merged, and one that is offered again is not closed.
+        let mut rows = known();
+        rows.open[0].is_draft = true;
+        rows.changed(&revision(1, &one), Standing::Closed);
+        assert!(rows.open.is_empty() && !rows.merged(&one));
+        assert_eq!(rows.finished.len(), 2);
+        rows.changed(&revision(1, &one), Standing::Open);
+        assert!(rows.open[0].is_draft && rows.finished.len() == 1);
+        // Made ready.
+        rows.changed(&revision(1, &one), Standing::Open);
+        assert!(!rows.open[0].is_draft);
+        // A linked one is named by its number still, and the default branch is not done.
+        rows.linked[0].standing = Standing::Open;
+        rows.changed(&revision(3, &two), Standing::Merged);
+        assert_eq!(all(&rows).2, [3]);
+        assert!(rows.linked[0].standing == Standing::Merged && rows.merged(&two));
+        rows.open[0].head_ref_name = "main".into();
+        rows.changed(&revision(1, &one), Standing::Merged);
+        assert_eq!((all(&rows).1, all(&rows).2), (vec![2], vec![3, 1]));
+        // The number is another one's in another repository, but upstream can have it.
+        let mut fork = Reviews {
+            repo: Some("you/app".into()),
+            ..known()
+        };
+        fork.changed(&revision(1, &one), Standing::Merged);
+        assert_eq!(all(&fork).0, [1]);
+        let mut fork = Reviews {
+            upstream: Some(Box::new(known())),
+            ..fork
+        };
+        fork.changed(&revision(1, &one), Standing::Merged);
+        assert_eq!(all(&fork).0, [1]);
+        assert!(fork.upstream.unwrap().open.is_empty());
     }
 
     #[test]
@@ -1156,6 +1266,14 @@ mod tests {
         let steps = vec![list(&[opened(2, "two", &two)]), fault(), fault(), fault()];
         let rows = again(&known, "test", steps).unwrap();
         assert_eq!(all(&rows), (vec![2], vec![], vec![3], vec![]));
+        // One that was closed, offered again and merged with more commits.
+        let mut closed = known.clone();
+        closed.finished[0].merged = false;
+        let again_merged = list(&[listed(2, "two", &one, true)]);
+        let steps = vec![list(&[]), again_merged, fault()];
+        let rows = again(&closed, "test", steps).unwrap();
+        assert_eq!(rows.finished.len(), 1);
+        assert!(rows.merged(&one) && rows.silence().is_some());
         // The list has a fork's linked one as well, but not what the card needs of it.
         let mut fork = listed(3, "elsewhere", &"c".repeat(40), true);
         fork["head"]["repo"]["full_name"] = "you/app".into();
@@ -1199,7 +1317,7 @@ mod tests {
         };
         let own = json!([opened(1, "one", &"a".repeat(40))]).to_string();
         let branches = [("one".to_owned(), None)];
-        let refused = json!({"errors":[{"type":"RATE_LIMITED"}]}).to_string();
+        let refused = json!({"errors":[{"type":"RATE_LIMIT"}]}).to_string();
         for (steps, whole) in [
             (vec![(403, limit(), b"{}".to_vec())], true),
             // The list was read, but its checks were not.

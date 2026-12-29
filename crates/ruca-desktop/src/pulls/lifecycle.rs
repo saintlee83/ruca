@@ -466,9 +466,16 @@ impl Pulls {
             Change::LeaveQueue { .. } => format!("Removed from the merge queue: {name}"),
         };
         let failed = format!("The change to {name} was not confirmed");
+        // The others can also have merged it, or not yet.
+        let standing = match &change {
+            Change::Close => Some(Standing::Closed),
+            Change::Reopen | Change::Ready => Some(Standing::Open),
+            _ => None,
+        };
+        let confirmed = standing.map(|now| (shown.revision.clone(), now));
         #[cfg(test)]
         let sender = self.change_sender.clone();
-        self.write(done, failed, ctx, move |path| {
+        self.write(done, failed, confirmed, ctx, move |path| {
             #[cfg(not(test))]
             return shown.change(path, change);
             #[cfg(test)]

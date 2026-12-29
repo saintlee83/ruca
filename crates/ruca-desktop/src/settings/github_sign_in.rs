@@ -161,7 +161,7 @@ impl Choosing {
                     Choice::Account(name) => store.choose_github_account(&name, scope),
                     Choice::Login(user) => store.choose_gh_login(&user, scope),
                 }?;
-                crate::github_refresh::signed_in(&ctx);
+                crate::github_refresh::signed_in(&ctx, scope);
                 Ok(())
             }));
         }

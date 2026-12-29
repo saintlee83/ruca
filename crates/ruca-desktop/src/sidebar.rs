@@ -3585,7 +3585,7 @@ impl Desktop {
                 let project = &self.projects[index];
                 self.sidebar_extras(ui, p, fill, project, &mut archive_change);
                 self.missing_rows(ui, p, fill, project, &mut forget);
-                self.missed_pulls(ui, project);
+                self.missed_pulls(ui, &[project]);
             }
         }
         if self.settings.view.group != Group::Project
@@ -3595,10 +3595,11 @@ impl Desktop {
             self.sidebar_extras(ui, p, fill, project, &mut archive_change);
         }
         if self.settings.view.group != Group::Project {
+            let mut listed = vec![];
             for project in &self.projects {
                 if !excluded.iter().any(|path| Path::new(path) == project.path) {
+                    listed.push(project);
                     self.missing_rows(ui, p, fill, project, &mut forget);
-                    self.missed_pulls(ui, project);
                     // Its workspaces can be missing here, and no header says why.
                     let text = format!("The disk of {} does not answer", project.name);
                     if self.readings.silent(&project.path).is_some()
@@ -3608,6 +3609,7 @@ impl Desktop {
                     }
                 }
             }
+            self.missed_pulls(ui, &listed);
         }
         let placement = drag.finish(ui, p, self);
         let mut picked = self.picked.clone();

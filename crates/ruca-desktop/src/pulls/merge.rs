@@ -6,7 +6,7 @@ use crate::{controls, github_refresh, job::Job, theme, toast};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use ruca_workspace::github::{
     MergeStrategy,
-    pull_details::{Header, Reviewed},
+    pull_details::{Header, Reviewed, lifecycle::Standing},
 };
 use std::{io, path::Path};
 
@@ -161,9 +161,10 @@ impl Pulls {
     pub(super) fn merge(&mut self, reviewed: Reviewed, method: MergeStrategy, ctx: &egui::Context) {
         let name = format!("{} #{}", reviewed.revision.repo, reviewed.revision.number);
         let failed = format!("The merge of {name} was not confirmed");
+        let merged = Some((reviewed.revision.clone(), Standing::Merged));
         #[cfg(test)]
         let sender = self.sender.clone();
-        self.write(format!("Merged {name}"), failed, ctx, move |path| {
+        self.write(format!("Merged {name}"), failed, merged, ctx, move |path| {
             #[cfg(not(test))]
             return reviewed.merge(path, method);
             #[cfg(test)]
@@ -174,11 +175,13 @@ impl Pulls {
         });
     }
 
-    /// Sends one merge or state change, then reads the page and the lists again.
+    /// Sends one merge or state change, then reads the page and the lists again. `confirmed` is
+    /// how the pull request stands if GitHub agrees.
     pub(super) fn write(
         &mut self,
         done: String,
         failed: String,
+        confirmed: github_refresh::Confirmed,
         ctx: &egui::Context,
         send: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
     ) {
@@ -191,7 +194,7 @@ impl Pulls {
             let result = send(&path);
             // Reported from here because the user may have left this page.
             toast::info(&worker, if result.is_ok() { done } else { failed });
-            github_refresh::merged(&worker, &path);
+            github_refresh::merged(&worker, &path, confirmed.filter(|_| result.is_ok()));
             Ok(Reply::Merge(result))
         }));
     }
@@ -351,7 +354,8 @@ mod tests {
             [("a".repeat(40), MergeStrategy::Squash)]
         );
         assert!(matches!(ui.state().read, Some(Read::ReturnToPull(7))));
-        assert!(github_refresh::take_merged(&ctx).is_some());
+        let (_, confirmed) = github_refresh::take_merged(&ctx).unwrap();
+        assert!(confirmed.is_some_and(|(of, now)| of.number == 7 && now == Standing::Merged));
         assert!(ui.state().list_stale());
         // Going back reads the list again. Nothing repeats the merge.
         ui.state_mut().error = None;
@@ -369,6 +373,8 @@ mod tests {
         click(&mut ui, "Confirm merge");
         reply.send(Err(io::Error::other("It conflicts."))).unwrap();
         wait(&mut ui, |pulls| !pulls.busy());
+        let (_, confirmed) = github_refresh::take_merged(&ui.ctx).unwrap();
+        assert!(confirmed.is_none());
         ui.get_by_label("It conflicts.");
         let detail = ui.state_mut().detail.take().unwrap();
         let head = json!({"sha":"d".repeat(40),"label":"sam:feature"});

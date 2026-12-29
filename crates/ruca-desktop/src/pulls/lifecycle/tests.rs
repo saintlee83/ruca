@@ -204,7 +204,9 @@ fn closing_asks_first_and_one_answer_sends_one_change() {
     assert_eq!(*sent.lock().unwrap(), [Change::Close]);
     // The page, the list behind it, the sidebar and the Checks panel are read again.
     assert!(matches!(ui.state().read, Some(Read::ReturnToPull(7))));
-    assert!(ui.state().list_stale() && github_refresh::take_merged(&ctx).is_some());
+    let (_, confirmed) = github_refresh::take_merged(&ctx).unwrap();
+    assert!(confirmed.is_some_and(|(_, now)| now == Standing::Closed));
+    assert!(ui.state().list_stale());
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub(super) fn read(
     };
     // The default branch goes on after each pull request.
     let default = &data["fork"]["defaultBranchRef"]["name"];
+    found.default_branch = default.as_str().map(str::to_owned);
     let mut answered = vec![];
     for (at, (branch, _)) in branches.iter().take(MOST).enumerate() {
         // GitHub can leave one out with an error of its own.
