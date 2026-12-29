@@ -9,15 +9,20 @@ fn the_command_is_always_in_the_name() {
     assert_eq!(named(None, &[]), None);
     assert_eq!(named(Some("Shell"), &[]).as_deref(), Some("Shell"));
     let dev = ["npm", "run", "dev"];
-    assert_eq!(named(Some(""), &dev).as_deref(), Some("npm run dev"));
+    // Quoted as it can be typed there.
+    let typed = match cfg!(windows) {
+        true => r#""npm" "run" "dev""#,
+        false => "npm run dev",
+    };
+    assert_eq!(named(Some(""), &dev).as_deref(), Some(typed));
     let titled = named(Some("Tests"), &dev);
-    assert_eq!(titled.as_deref(), Some("npm run dev (Tests)"));
+    assert_eq!(titled, Some(format!("{typed} (Tests)")));
     // Nothing in it can hide or break the line.
     let odd = named(None, &["sh", "-c", "a\n\u{1b}[2K\u{202e}b"]).unwrap();
     assert!(odd.contains("U+202E"), "{odd}");
     assert!(!odd.contains(char::is_control), "{odd:?}");
     let odd = named(Some("a\u{202e}   b"), &dev).unwrap();
-    assert_eq!(odd, "npm run dev (a⟨U+202E⟩ b)");
+    assert_eq!(odd, format!("{typed} (a⟨U+202E⟩ b)"));
     let long = named(None, &["x"; 2000]).unwrap();
     assert_eq!(long.chars().count(), TITLE_LIMIT + 1);
 }
