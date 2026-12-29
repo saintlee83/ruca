@@ -781,6 +781,12 @@ fn the_plus_menu_and_an_empty_workspace_open_no_file_of_an_older_text() -> io::R
     Ok(())
 }
 
+/// What a screen reader hears of the tab of a file, which Windows writes with `\`.
+fn tab_row(file: &str) -> String {
+    let path = file.replace('/', std::path::MAIN_SEPARATOR_STR);
+    format!("{path} Switch to tab")
+}
+
 #[test]
 fn tabs_of_the_same_title_are_each_their_own_row_of_the_plus_menu() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -806,7 +812,7 @@ fn tabs_of_the_same_title_are_each_their_own_row_of_the_plus_menu() -> io::Resul
         rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
         assert_eq!(rows.len(), 2);
         for name in names {
-            let row = format!("{name} Switch to tab");
+            let row = tab_row(name);
             assert_eq!(h.query_all_by_label(&row).count(), 1, "{name}");
         }
         let pos = rows[at].center();
@@ -848,7 +854,7 @@ fn every_open_file_of_a_name_is_in_the_plus_menu_and_going_up_shows_the_field() 
     type_text(&mut h, "main.rs");
     settle(&mut h);
     for name in &names {
-        let row = format!("{name} Switch to tab");
+        let row = tab_row(name);
         assert_eq!(h.query_all_by_label(&row).count(), 1, "{name}");
     }
     let id = h.ctx.memory(|m| m.focused()).unwrap();
