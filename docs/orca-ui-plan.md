@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 29, 2026, **514 of 557 planned desktop UI tasks were complete (92.3%)**. Another 36 were partially implemented and 7 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 29, 2026, **515 of 557 planned desktop UI tasks were complete (92.5%)**. Another 36 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -678,7 +678,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Say why Ruca could not start — `start_failure.rs` — The window and the terminal name the reason, the folder and the remedy.
 - ✓ [S] Wait only briefly for the project list on the window's thread — `ruca-workspace/src/reach.rs`, `workspace_meta.rs`, `references.rs` — After three seconds Ruca says that nothing was changed. Opening a workspace or changing its details asks Git before it takes the lock.
 - ✓ [M] Go on while the disk of the open workspace stops answering — `reach.rs`, `explorer.rs`, `document/writing.rs`, `workbench.rs` — Files, Git state and terminals are read beside the frames. A notice names the workspace, a save waits, and all is read again once the disk is back. Not yet tried with a real network share.
-- [S] Ask the disk first where a project is added, in project settings, and in the editors of bots and automations — `main.rs`, `sidebar.rs`, `automations/editor.rs`, `bots/` — They still read on the thread of the window.
+- ✓ [S] Ask the disk first where a project is added, in project settings, and in the editors of bots and automations — `main.rs`, `sidebar.rs`, `automations/editor.rs`, `bots/` — A form names the folder that it waits for and keeps what was typed. An import that has begun cannot be cancelled. Not yet tried with a real network drive.
 - ✓ [M] Ask before unsent text is lost — `unsent.rs`, `unsent/places.rs`, `navigation.rs` — Quitting and restarting list the places first, then ask about unsaved files and settings. Covers messages that are not kept, answers to agents, commit messages, GitHub, Linear and Jira text, bots, automations, new workspaces, notes on web pages and open editors.
 - ✓ [M] Enter and Escape act only on what has the keyboard — `workbench.rs, focus.rs, new_markdown.rs, board.rs, chat.rs, find.rs` — The start page starts an agent only from its own field. Escape goes to the menu or dialog in front, else to the field or program with the keyboard. Unlike Orca, Escape in a terminal leaves the board open.
 - ✓ [M] The key that ends a syllable neither submits nor closes — `vendor/egui-winit/src/keys.rs` — One guard for every field on Linux and Windows. It does nothing on macOS, where winit withholds the key. Not tried with real input methods.
