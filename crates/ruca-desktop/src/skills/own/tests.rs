@@ -158,3 +158,80 @@ fn the_text_of_another_version_is_offered_and_not_replaced_by_itself() -> io::Re
     assert!(fs::read_to_string(&doc)?.starts_with(&own_skill::text()));
     Ok(())
 }
+
+#[test]
+fn an_agent_without_skills_is_told_so_beside_the_offer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    press(&mut h, "Gemini");
+    h.get_by_label("From Ruca");
+    h.get_by_label("No skill matches the current search and filters.");
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_installs_and_a_folder_without_a_skill_loses_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("home");
+    let shared = file(&home, ".agents/skills");
+    let notes = shared.with_file_name("notes.md");
+    fs::create_dir_all(shared.parent().unwrap())?;
+    fs::write(&notes, "mine")?;
+    // A file in place of Codex's folder.
+    fs::create_dir(home.join(".codex"))?;
+    fs::write(home.join(".codex/skills"), "")?;
+    let mut h = fixture(root.path())?;
+    h.get_by_label("Install…").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    h.get_by_label(&format!("Install {CLAUDE}")).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    until(&mut h, |h| h.query_by_label("Installed").is_some());
+    assert!(file(&home, ".claude/skills").is_file());
+    // Where it could not look, it says where that was.
+    let codex = home.join(".codex/skills").display().to_string();
+    h.get_by_label(&codex);
+
+    choose(&mut h, "Replace…", SHARED);
+    h.get_by_label_contains("It has no SKILL.md. Ruca adds one");
+    assert!(h.query_by_label_contains("is lost").is_none());
+    press(&mut h, "Replace");
+    until(&mut h, |h| h.query_all_by_label("Installed").count() == 2);
+    assert!(shared.is_file());
+    assert_eq!(fs::read_to_string(&notes)?, "mine");
+    crate::job::calm::settle(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().skills.ruca.open);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_two_agents_reach_by_a_link_is_one_row_and_names_both() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("home");
+    let shared = file(&home, ".agents/skills");
+    fs::create_dir_all(home.join(".agents/skills"))?;
+    fs::create_dir(home.join(".codex"))?;
+    symlink(home.join(".agents/skills"), home.join(".codex/skills"))?;
+    // The user keeps Claude's elsewhere.
+    fs::create_dir_all(home.join(".claude/skills"))?;
+    fs::create_dir(home.join("mine"))?;
+    symlink(home.join("mine"), home.join(".claude/skills").join(NAME))?;
+    let mut h = fixture(root.path())?;
+    h.get_by_label(&format!("A link for {CLAUDE}"));
+    press(&mut h, "Manage…");
+    assert!(h.query_by_label("Install Codex").is_none());
+    choose(&mut h, "Install", SHARED);
+    until(&mut h, |h| h.query_by_label("Installed").is_some());
+    choose(&mut h, "Remove…", SHARED);
+    h.get_by_label(&format!("Remove {NAME} for {SHARED}?"));
+    press(&mut h, "Remove");
+    until(&mut h, |h| h.query_by_label("Installed").is_none());
+    assert!(!shared.exists() && home.join("mine").is_dir());
+    Ok(())
+}

@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::chat::Provider;
 use ruca_workspace::own_skill::{self, Found, Held, NAME};
 use ruca_workspace::skill_copy::Place;
-use std::io;
+use std::{io, path::Path};
 
 /// What the search of the settings finds the page by.
 pub(crate) const WORDS: &str = "ruca command line cli skills for agents";
@@ -72,39 +72,46 @@ fn work(change: Change) -> Done {
         }),
         Act::Remove => own_skill::remove(place, seen).map(|gone| match gone {
             true => "Skill removed",
-            false => "Skill removed. Its folder has other files, so it stays.",
+            false => "Skill removed. Its folder stays: it has other files or cannot be deleted.",
         }),
     };
     let now = look(place);
     Done { change, said, now }
 }
 
-/// The agents that read one of the places where the skill is as `held` says.
-fn having(targets: &Targets, seen: &[Seen], held: Held) -> Option<String> {
+/// The agents that read one of the places of which `that` is true.
+fn readers(targets: &Targets, seen: &[Seen], that: impl Fn(&Found) -> bool) -> Vec<Provider> {
     let mut agents = vec![];
     for ((_, readers), seen) in targets.iter().zip(seen) {
-        if seen.as_ref().is_ok_and(|seen| seen.held == held) {
+        if seen.as_ref().is_ok_and(&that) {
             agents.extend(readers);
         }
     }
-    let agents: Vec<_> = super::AGENTS
-        .into_iter()
-        .filter(|agent| agents.contains(agent))
-        .collect();
-    (!agents.is_empty()).then(|| agent_names(&agents))
+    let known = super::AGENTS.into_iter();
+    known.filter(|agent| agents.contains(agent)).collect()
+}
+
+/// Whether two places are one folder, by a link.
+fn same(one: &Seen, other: &Seen) -> bool {
+    matches!((one, other), (Ok(one), Ok(other)) if one.folder == other.folder)
 }
 
 impl OwnSkill {
     /// Its place on the page.
     pub fn entry(&mut self, ui: &mut Ui, targets: &Targets, seen: &[Seen]) {
         let p = theme::palette(ui.ctx());
-        let having = |held| having(targets, seen, held);
+        let having = |held| {
+            let agents = readers(targets, seen, |seen| seen.held == held);
+            (!agents.is_empty()).then(|| agent_names(&agents))
+        };
         let (state, button) = if let Some(agents) = having(Held::Older) {
             (format!("Update available for {agents}"), "Update…")
         } else if let Some(agents) = having(Held::Current) {
             (format!("Installed for {agents}"), "Manage…")
         } else if let Some(agents) = having(Held::Changed) {
             (format!("Changed by hand for {agents}"), "Manage…")
+        } else if let Some(agents) = having(Held::Link) {
+            (format!("A link for {agents}"), "Manage…")
         } else {
             ("Not installed".to_owned(), "Install…")
         };
@@ -185,8 +192,16 @@ impl OwnSkill {
                     ui.add(egui::Label::new(RichText::new(about).size(12.5).weak()).wrap());
                     ui.add_space(8.0);
                     let mut chosen = None;
-                    for ((place, agents), seen) in targets.iter().zip(seen) {
-                        let picked = row(ui, place, agents, seen, self.job.is_none());
+                    for (at, ((place, agents), now)) in targets.iter().zip(seen).enumerate() {
+                        // One folder is one row, with all who read it: a change there is for all.
+                        if seen[..at].iter().any(|before| same(before, now)) {
+                            continue;
+                        }
+                        let agents = match now {
+                            Ok(now) => readers(targets, seen, |seen| seen.folder == now.folder),
+                            Err(_) => agents.clone(),
+                        };
+                        let picked = row(ui, place, &agents, now, self.job.is_none());
                         chosen = picked.or(chosen);
                     }
                     ui.separator();
@@ -240,6 +255,7 @@ fn row(ui: &mut Ui, place: &Place, agents: &[Provider], seen: &Seen, idle: bool)
         Ok(seen) => seen,
         Err(why) => {
             ui.colored_label(p.destructive, why);
+            path(ui, &place.path());
             ui.add_space(8.0);
             return None;
         }
@@ -262,9 +278,7 @@ fn row(ui: &mut Ui, place: &Place, agents: &[Provider], seen: &Seen, idle: bool)
         Held::Link => ("A link, which Ruca neither follows nor replaces", &[]),
     };
     ui.add(egui::Label::new(RichText::new(said).size(12.5)).wrap());
-    let folder = seen.folder.display().to_string();
-    ui.add(egui::Label::new(RichText::new(&folder).monospace().size(11.5).weak()).truncate())
-        .on_hover_text(folder);
+    path(ui, &seen.folder);
     let mut chosen = None;
     ui.horizontal_wrapped(|ui| {
         for (label, act) in acts {
@@ -286,6 +300,12 @@ fn row(ui: &mut Ui, place: &Place, agents: &[Provider], seen: &Seen, idle: bool)
     chosen
 }
 
+fn path(ui: &mut Ui, folder: &Path) {
+    let folder = folder.display().to_string();
+    ui.add(egui::Label::new(RichText::new(&folder).monospace().size(11.5).weak()).truncate())
+        .on_hover_text(folder);
+}
+
 fn ask(ctx: &egui::Context, change: &Change) -> Option<Answer> {
     let Change { agents, seen, .. } = change;
     let folder = seen.folder.display();
@@ -295,10 +315,14 @@ fn ask(ctx: &egui::Context, change: &Change) -> Option<Answer> {
                 Held::Changed => "Somebody changed it since Ruca wrote it.",
                 _ => "Ruca did not write it.",
             };
-            let body = format!(
-                "{folder}\n\n{whose} The SKILL.md in it is lost, and Ruca's takes its place. \
-                 Other files in the folder stay."
-            );
+            let lost = match seen.has_doc() {
+                true => {
+                    "The SKILL.md in it is lost, and Ruca's takes its place. Other files in \
+                         the folder stay."
+                }
+                false => "It has no SKILL.md. Ruca adds one, and what is in the folder stays.",
+            };
+            let body = format!("{folder}\n\n{whose} {lost}");
             (format!("Replace {NAME} for {agents}?"), body, "Replace")
         }
         Act::Remove => {
@@ -307,8 +331,8 @@ fn ask(ctx: &egui::Context, change: &Change) -> Option<Answer> {
                 _ => "",
             };
             let body = format!(
-                "{folder}\n\nThe SKILL.md in it is deleted{lost}. The folder goes too, unless \
-                 other files are in it."
+                "{folder}\n\nThe SKILL.md in it is deleted{lost}. The folder goes too if \
+                 nothing else is in it."
             );
             (format!("Remove {NAME} for {agents}?"), body, "Remove")
         }

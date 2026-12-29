@@ -52,6 +52,9 @@ fn one_of_another_version_is_renewed_and_a_changed_one_is_known() -> io::Result<
         (old.replace('\n', "\r\n"), Held::Older),
         (marked(&text()).replace('\n', "\r\n"), Held::Current),
         (old.replace("Earlier", "My words"), Held::Changed),
+        // An editor's byte order mark, or an end without a line break.
+        (format!("\u{feff}{old}"), Held::Changed),
+        (old.trim_end().to_owned(), Held::Changed),
         (format!("{old}\nMy words\n"), Held::Changed),
         ("---\nname: ruca-cli\n---\n".to_owned(), Held::Foreign),
         (String::new(), Held::Foreign),
@@ -75,9 +78,11 @@ fn one_of_another_version_is_renewed_and_a_changed_one_is_known() -> io::Result<
     assert!(!remove(&place, &look(&place)?)?);
     assert!(!doc.exists());
     assert_eq!(fs::read_to_string(folder.join("mine.md"))?, "mine");
-    assert_eq!(look(&place)?.held, Held::Foreign);
+    let seen = look(&place)?;
+    assert!(seen.held == Held::Foreign && !seen.has_doc());
     fs::write(folder.join(DOC), [0xff, 0xfe])?;
-    assert_eq!(look(&place)?.held, Held::Foreign);
+    let seen = look(&place)?;
+    assert!(seen.held == Held::Foreign && seen.has_doc());
     Ok(())
 }
 

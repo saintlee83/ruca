@@ -56,6 +56,13 @@ pub struct Found {
     doc: Option<Vec<u8>>,
 }
 
+impl Found {
+    /// Whether there is a SKILL.md that would be lost.
+    pub fn has_doc(&self) -> bool {
+        self.doc.is_some()
+    }
+}
+
 fn held(doc: &[u8]) -> Held {
     // Git can have given it the line ends of Windows.
     let Ok(doc) = std::str::from_utf8(doc).map(|doc| doc.replace("\r\n", "\n")) else {
@@ -177,8 +184,8 @@ pub fn write(place: &Place, seen: &Found) -> io::Result<()> {
     written
 }
 
-/// Deletes the SKILL.md that Ruca wrote and the user was shown as `seen`, and its folder unless
-/// something else is in it. Tells whether the folder is gone.
+/// Deletes the SKILL.md that Ruca wrote and the user was shown as `seen`, and its folder if that is
+/// empty then and can be deleted. Tells whether the folder is gone.
 pub fn remove(place: &Place, seen: &Found) -> io::Result<bool> {
     unchanged(place, seen)?;
     if !matches!(seen.held, Held::Current | Held::Older | Held::Changed) {

@@ -662,8 +662,8 @@ impl Desktop {
                         if own_shown {
                             page.ruca.entry(ui, targets, seen);
                         }
-                        let searched = !skills.is_empty() || !wanted.is_empty();
-                        if shown.is_empty() && own_shown && searched {
+                        // It is what the search found.
+                        if shown.is_empty() && own_shown && !wanted.is_empty() {
                             return;
                         }
                         if shown.is_empty() && !skills.is_empty() {

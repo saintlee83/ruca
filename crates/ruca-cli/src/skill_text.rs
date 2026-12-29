@@ -64,7 +64,7 @@ fn the_skill_names_only_what_the_command_knows() {
             check(&words).unwrap();
             named += 1;
         } else {
-            let general = ["--worktree", "--json", "--focus", "--"].contains(&span);
+            let general = ["--worktree", "--json", "--focus", "--timeout", "--"].contains(&span);
             assert!(
                 general || !span.starts_with('-'),
                 "{span}: of which command?"

@@ -19,7 +19,8 @@ Try `ruca --version`. If it is not found, use the program that the variable `RUC
 names: `"$RUCA_CLI_COMMAND"` in a POSIX shell, `& $env:RUCA_CLI_COMMAND` in PowerShell. If there is
 neither, say that you cannot reach Ruca, and go on without it. Do not search the disk for it.
 
-Commands act on the workspace that your current folder is in, unless you give `--worktree` a path.
+Commands for files, Git and new terminals act on the workspace that your current folder is in,
+unless you give `--worktree` a path.
 `--json` prints structured output. `ruca terminal wait --help` and its like explain a command.
 
 ## Show a file or a diff
@@ -49,9 +50,11 @@ ruca terminal list
 - `ruca terminal create` opens a tab and prints the terminal's ID. Keep the ID: your next command
   may run in a new shell. No shell reads the words after `--`. For a line of shell, use
   `ruca terminal create -- sh -c "cd web && npm run dev"`.
-- `ruca terminal wait --text` prints the line with that text. It exits with 124 when the time is
-  up, while the program goes on, and with 1 if the program ended without the text.
-- `ruca terminal wait --exit` prints the program's exit code.
+- `ruca terminal wait --text` prints the line with that text, and exits with 1 if the program ended
+  without it. A shell shows the command as typed too: choose a text that is not in it.
+- `ruca terminal wait --exit` prints the program's exit code, and itself exits with 0.
+- Both wait for 60 seconds if you give no `--timeout`. When the time is up they exit with 124, and
+  the program goes on.
 - `ruca terminal send --terminal "$server" --text "r" --enter` types into a terminal. Always name
   the terminal: without an ID the text goes into the pane that the user used last.
 - Close only terminals that you opened. One that still works is not closed: interrupt it first.
