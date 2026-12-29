@@ -742,6 +742,17 @@ The **Skills** page lists the skills of all these agents, and behind each the ag
 
 **Manage installs** in the menu of a skill copies it to other agents, after it has shown you the folder. Codex, Copilot, OpenCode and Gemini share `.agents/skills`, so one copy there is enough for all four. Nothing that exists is replaced.
 
+##### Ruca's own skill
+
+An agent in Ruca can use the [`ruca` command](#use-the-cli) but does not know of it. **From Ruca** at the top of the **Skills** page offers a skill, `ruca-cli`, that tells it. With it you can say "open the file for me" and the agent runs `ruca file open`. It covers files and diffs, terminals beside you, workspaces and Git, and also what the agent has to leave alone, such as a push that you did not ask for. That is advice to the agent and no barrier: what it may run without asking is decided by its permissions.
+
+- **Install…** lists the folders that your agents read, in your home folder and in the project, and shows the whole text. Ruca writes one file, `ruca-cli/SKILL.md`, into the folder whose **Install** you click. It writes nothing before that, and nothing goes into your prompts.
+- After an update of Ruca the page says **Update available** if the text is another one. The file stays as it is until you click **Update**. The same is offered if a newer Ruca wrote the file.
+- **Remove…** asks first. It deletes that file, and the folder if nothing else is in it.
+- If you changed the file, or if something else in the folder has the name, Ruca leaves it alone. **Replace…** names the folder and asks before the text in it is lost. A link of that name is neither followed nor replaced.
+
+The page is hidden at first: turn on **Show Skills button** under **Settings → Appearance**.
+
 #### Side chats
 
 To ask something on the side, write `/btw` and your question in the message box of a Claude or Codex chat, such as `/btw Why is this table needed?`. `/side` does the same. Ruca forks the chat from its latest finished reply, opens the new chat beside this one and asks the question there. You don't have to wait for the agent: this chat goes on, also in the middle of a turn, and its agent never learns of the question. Nor does the side chat know what the agent did since that reply. If the conversation was summarized with `/compact` after it, the side chat starts from the summary. The keyboard moves to the side chat unless you are already writing something else. If you went to another tab in the meantime, the side chat opens behind it.

@@ -3,10 +3,10 @@ use crate::Page;
 use egui_kittest::{Harness, kittest::Queryable};
 use std::io;
 
-type Window = Harness<'static, Desktop>;
+pub(super) type Window = Harness<'static, Desktop>;
 
 /// The Skills page over a home folder with the Claude skills `pdf` and `docs`.
-fn fixture(root: &Path) -> io::Result<Window> {
+pub(super) fn fixture(root: &Path) -> io::Result<Window> {
     let home = root.join("home");
     for name in ["pdf", "docs"] {
         let folder = home.join(".claude/skills").join(name);
@@ -19,11 +19,11 @@ fn fixture(root: &Path) -> io::Result<Window> {
     let mut h = crate::tests::window(root)?;
     h.state_mut().skills.own.home = Some(home);
     h.state_mut().page = Page::Skills;
-    until(&mut h, |h| h.query_by_label("2 skills").is_some());
+    until(&mut h, |h| h.query_by_label("Global skills").is_some());
     Ok(h)
 }
 
-fn until(h: &mut Window, ready: impl Fn(&Window) -> bool) {
+pub(super) fn until(h: &mut Window, ready: impl Fn(&Window) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(2);
@@ -36,9 +36,11 @@ fn until(h: &mut Window, ready: impl Fn(&Window) -> bool) {
 }
 
 /// A modal's row takes pointer presses, not accessibility clicks.
-fn press(h: &mut Window, name: &str) {
+pub(super) fn press(h: &mut Window, name: &str) {
     let pos = h.get_by_label(name).rect().center();
     h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    // On its own: a dialog scrolls with a pointer that moves while it is pressed.
+    h.step();
     for pressed in [true, false] {
         h.input_mut().events.push(egui::Event::PointerButton {
             pos,
