@@ -2,13 +2,16 @@
 use super::{print, resolve_workspace};
 use clap::{Args, Subcommand};
 use ruca_sessions::{
-    Uuid,
+    State, Uuid, Waited,
     desktop::{self, ANSWER_LIMIT, Command, Done, Pane},
+    plain_transcript,
 };
 use ruca_workspace::{Store, canonical_path};
 use serde_json::json;
 use std::{
-    env, io,
+    env,
+    ffi::OsString,
+    fmt, io,
     path::{Component, Path, PathBuf},
     process,
     time::{Duration, Instant},
@@ -57,7 +60,7 @@ pub enum FileAction {
 
 #[derive(Args)]
 pub struct Selected {
-    /// Terminal ID, as in RUCA_TERMINAL_HANDLE and `ruca-session list`. Omit for the pane last
+    /// Terminal ID, as in RUCA_TERMINAL_HANDLE and `ruca terminal list`. Omit for the pane last
     /// used in the workspace enclosing the current directory.
     #[arg(long)]
     terminal: Option<Uuid>,
@@ -65,6 +68,54 @@ pub struct Selected {
 
 #[derive(Subcommand)]
 pub enum TerminalAction {
+    /// List the terminals in the tabs of a workspace: ID, state, the program each was started
+    /// with, title and folder.
+    List {
+        /// Workspace path, or "active" for the workspace enclosing the current directory.
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+    },
+    /// Start a program in a new terminal tab and print the terminal's ID, without waiting for the
+    /// program and without changing your view. It runs in the workspace's folder, with the
+    /// environment of the app and not the caller's.
+    Create {
+        /// Workspace path, or "active" for the workspace enclosing the current directory.
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+        /// Name of the tab. It stands behind the command.
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        /// Program and arguments, after --. No shell reads them. Omit to open your shell.
+        #[arg(last = true, value_name = "COMMAND")]
+        argv: Vec<OsString>,
+    },
+    /// Print the last lines of a terminal as plain text. It can hold secrets: any terminal of the
+    /// profile can be read, also of another workspace.
+    Read {
+        /// Terminal ID, as in `ruca terminal list`.
+        #[arg(long)]
+        terminal: Uuid,
+        /// How many lines at most.
+        #[arg(long, default_value = "100", value_parser = clap::value_parser!(u16).range(1..=5000))]
+        lines: u16,
+    },
+    /// Wait until a terminal's program has ended or a text appears. Exits with 124 when the time
+    /// is up, and with 1 when the program ended without the text.
+    Wait {
+        /// Terminal ID, as in `ruca terminal list`.
+        #[arg(long)]
+        terminal: Uuid,
+        /// Wait for the program to end, and print its exit code.
+        #[arg(long, required_unless_present = "text", conflicts_with = "text")]
+        exit: bool,
+        /// Wait for this text in one line, on the screen now or printed from now on, and print
+        /// that line. A shell also shows the command that was typed.
+        #[arg(long, allow_hyphen_values = true)]
+        text: Option<String>,
+        /// Seconds to wait.
+        #[arg(long, default_value = "60", value_parser = clap::value_parser!(u32).range(1..=86400))]
+        timeout: u32,
+    },
     /// Type into a terminal pane.
     Send {
         #[command(flatten)]
@@ -197,8 +248,185 @@ pub fn file(store: &Store, action: FileAction, json: bool) -> io::Result<()> {
     print(json, "file", &opened, [done.message])
 }
 
+/// `ruca terminal wait` waited for as long as it was told to. `main` has an exit code for it.
+#[derive(Debug)]
+pub struct TimeUp(String);
+impl fmt::Display for TimeUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TimeUp {}
+
+/// A title is what a program made of it, and must not reach the caller's terminal as a command.
+fn one_line(text: &str) -> String {
+    // Nor turn the order of the columns around.
+    let turns = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    plain_transcript(text.as_bytes())
+        .replace(['\n', '\t'], " ")
+        .replace(turns, "")
+}
+
+fn word(state: State) -> &'static str {
+    match state {
+        State::Starting => "starting",
+        State::Running => "running",
+        State::Exited => "exited",
+        State::Stopped => "stopped",
+        State::Lost => "lost",
+        State::Failed => "failed",
+    }
+}
+
+fn list(store: &Store, worktree: &Path, json: bool) -> io::Result<()> {
+    let worktree = resolve_workspace(store, worktree)?.1.path;
+    let listed = ask(store, &Command::List { worktree })?.terminals;
+    let sessions = ruca_sessions::Store::at(store.profile_dir())?;
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    for terminal in listed {
+        let id = terminal.id;
+        let info = match sessions.open(id).and_then(|session| session.info()) {
+            Ok(info) => Some(info),
+            // Its record was deleted: the tab goes when the workspace is opened.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            // It does not hide the others.
+            Err(_) => None,
+        };
+        let state = info.as_ref().map_or("unreadable", |info| word(info.state));
+        let exit_code = info.as_ref().and_then(|info| info.exit_code);
+        let (program, cwd) = info.map_or_else(Default::default, |info| {
+            (
+                one_line(&info.title),
+                info.cwd.to_string_lossy().into_owned(),
+            )
+        });
+        let title = terminal.title.as_deref().map(one_line);
+        let title = title.unwrap_or_else(|| program.clone());
+        let code = exit_code.map(|code| format!(" {code}"));
+        lines.push(format!(
+            "{id}\t{state}{}\t{program}\t{title}\t{}",
+            code.unwrap_or_default(),
+            one_line(&cwd)
+        ));
+        rows.push(json!({
+            "handle": id,
+            "title": title,
+            "cwd": cwd,
+            "state": state,
+            "exitCode": exit_code,
+            "program": program,
+        }));
+    }
+    print(json, "terminals", &rows, lines)
+}
+
+/// A terminal of this profile, and no turn of a chat, which has a session too.
+fn session(store: &Store, id: Uuid) -> io::Result<ruca_sessions::Session> {
+    let none = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Ruca has no terminal {id}."),
+        )
+    };
+    let session = ruca_sessions::Store::at(store.profile_dir())?.open(id);
+    let session = session.map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => none(),
+        _ => e,
+    })?;
+    if session.is_terminal()? {
+        Ok(session)
+    } else {
+        Err(none())
+    }
+}
+
+fn wait(store: &Store, id: Uuid, text: Option<&str>, seconds: u32, json: bool) -> io::Result<()> {
+    if text.is_some_and(|text| text.is_empty() || text.chars().any(char::is_control)) {
+        return Err(invalid("--text is a part of one line."));
+    }
+    let limit = Duration::from_secs(seconds.into());
+    let (state, code, line) = match session(store, id)?.wait_for(text, limit)? {
+        Waited::Found(line) => (None, None, Some(line)),
+        Waited::Ended(info) => {
+            let state = word(info.state);
+            if text.is_some() {
+                let code = info.exit_code.map(|code| format!(" {code}"));
+                return Err(io::Error::other(format!(
+                    "The program in terminal {id} is over ({state}{}), and the text did not appear.",
+                    code.unwrap_or_default()
+                )));
+            }
+            (Some(state), info.exit_code, None)
+        }
+        Waited::TimeUp => {
+            let why = match text {
+                Some(_) => "The text did not appear in",
+                None => "The program still runs in",
+            };
+            let after = format!("{why} terminal {id} after {seconds} seconds.");
+            return Err(io::Error::new(io::ErrorKind::TimedOut, TimeUp(after)));
+        }
+    };
+    let said = match (&line, code) {
+        (Some(line), _) => line.clone(),
+        (_, Some(code)) => code.to_string(),
+        // Stopped or lost, it has none.
+        _ => state.unwrap_or_default().to_owned(),
+    };
+    print(
+        json,
+        "wait",
+        &json!({"handle": id, "state": state, "exitCode": code, "line": line}),
+        [said],
+    )
+}
+
 pub fn terminal(store: &Store, action: TerminalAction, json: bool) -> io::Result<()> {
     let (field, command) = match action {
+        TerminalAction::List { worktree } => return list(store, &worktree, json),
+        TerminalAction::Create {
+            worktree,
+            title,
+            argv,
+        } => {
+            let worktree = resolve_workspace(store, &worktree)?.1.path;
+            let folder = worktree.to_string_lossy().into_owned();
+            let done = ask(
+                store,
+                &Command::Create {
+                    worktree,
+                    title,
+                    argv,
+                },
+            )?;
+            let id = done
+                .terminal
+                .ok_or_else(|| io::Error::other("Ruca did not say which terminal it opened."))?;
+            return print(
+                json,
+                "create",
+                &json!({"handle": id, "worktree": folder, "message": done.message}),
+                [id],
+            );
+        }
+        TerminalAction::Read { terminal, lines } => {
+            let session = session(store, terminal)?;
+            let state = word(session.info()?.state);
+            let (lines, truncated) = session.last_lines(lines.into())?;
+            return print(
+                json,
+                "read",
+                &json!({"handle": terminal, "state": state, "lines": lines, "truncated": truncated}),
+                &lines,
+            );
+        }
+        TerminalAction::Wait {
+            terminal,
+            text,
+            timeout,
+            ..
+        } => return wait(store, terminal, text.as_deref(), timeout, json),
         TerminalAction::Send {
             pane,
             text,

@@ -76,8 +76,8 @@ enum Command {
     /// Open files and diffs as tabs in the running desktop app.
     #[command(subcommand)]
     File(desktop::FileAction),
-    /// Act on the terminal panes of the running desktop app, also in workspaces it has not
-    /// opened since it started.
+    /// Open, list, read and act on the terminals of the running desktop app, also in workspaces it
+    /// has not opened since it started. Reading and waiting need no running app.
     #[command(subcommand)]
     Terminal(desktop::TerminalAction),
     /// Import local files and directories into a registered checkout.
@@ -1973,7 +1973,9 @@ fn main() {
         } else {
             eprintln!("ruca: {error}");
         }
-        1
+        let time_up = error.get_ref().is_some_and(|e| e.is::<desktop::TimeUp>());
+        // What `timeout` exits with.
+        if time_up { 124 } else { 1 }
     });
     std::process::exit(code);
 }

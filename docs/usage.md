@@ -118,7 +118,7 @@ cargo run --locked -- agent installed
 
 In Ruca's own terminals, and for the agents of its chats, bots and automations, `ruca` works without an installation step. Its folder comes last in their `PATH`, so a `ruca` of your own stays the one they find. If a shell profile sets `PATH` anew instead of adding to it, as Debian's does for `bash` and `sh`, use `"$RUCA_CLI_COMMAND"`, which names the same program. In nushell that is `^$env.RUCA_CLI_COMMAND`, in PowerShell `& $env:RUCA_CLI_COMMAND`. Both hold after an update. If Ruca itself was moved, start it once from its new place. Two kinds of agents do not get them: that of a chat with an account of its own, and one that works on a task handed over by another bot. On Windows only the variable is set. A terminal that was opened before this version of Ruca needs to be opened again.
 
-`ruca-session` and the other programs beside `ruca` are not found by name there, because `ruca-session` can also answer a permission request and write to any chat. It refuses to answer one for the agent of a chat, but that is no barrier: an agent that may run any command under your account can reach these programs, and Ruca's files. What an agent may do without asking is decided by its permissions. An agent that you allow to run `ruca terminal send` can type into every terminal of Ruca, also an answer to what another agent asks there. Allowing every `ruca` command allows every program, as `ruca exec` starts any. A rule that forbids an agent `git push` does not cover `ruca git push`.
+`ruca-session` and the other programs beside `ruca` are not found by name there, because `ruca-session` can also answer a permission request and write to any chat. It refuses to answer one for the agent of a chat, but that is no barrier: an agent that may run any command under your account can reach these programs, and Ruca's files. What an agent may do without asking is decided by its permissions. An agent that you allow to run `ruca terminal send` can type into every terminal of Ruca, also an answer to what another agent asks there. One that you allow `ruca terminal create` can start any program, outside a sandbox that the agent itself is in, and one with `ruca terminal read` can read the output of every terminal, with the secrets in it. Allowing every `ruca` command allows every program, as `ruca exec` starts any. A rule that forbids an agent `git push` does not cover `ruca git push`.
 
 The `ruca` command also drives the desktop window of the same profile (`RUCA_HOME`):
 
@@ -132,7 +132,24 @@ ruca terminal send --interrupt
 ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
 ```
 
-`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first. Add `--tab` to `terminal close` for the whole tab, or `--worktree <path> --all` for every terminal of a workspace. `terminal send --interrupt` presses Ctrl+C.
+`ruca open` starts the app without taking the focus. The other commands need it to be running, except `terminal read` and `terminal wait`. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first. Add `--tab` to `terminal close` for the whole tab, or `--worktree <path> --all` for every terminal of a workspace. `terminal send --interrupt` presses Ctrl+C.
+
+An agent or a script can also open a terminal that you see, and follow it. You can say to an agent in Ruca: "start the dev server in a tab beside me and tell me when it is up". It then runs commands such as these:
+
+```sh
+server=$(ruca terminal create --title "Dev server" -- npm run dev)
+ruca terminal wait --terminal "$server" --text "ready in" --timeout 120
+ruca terminal read --terminal "$server" --lines 40
+ruca terminal wait --terminal "$server" --exit
+ruca terminal list
+```
+
+- `terminal create` opens a tab behind the one you use and prints the terminal's ID as soon as the program has started. The tab is named after the command, and a `--title` stands behind it in brackets, so you see what was started. The words after `--` go to the program as they are, and no shell reads them: use `-- sh -c "cd web && npm run dev"` for a line of shell. Without a command it opens your shell. The program runs in the workspace's folder, with the environment of the app and not that of the caller. `--worktree <path>` names another workspace, which has to be one of a project in Ruca. If you have not opened it since Ruca started, the program runs at once and its tab is there when you do.
+- `terminal list` shows the terminals in the tabs of a workspace, with ID, state, the program each was started with, title and folder. After `exited` stands the exit code. A terminal whose record is damaged is `unreadable`.
+- `terminal read` prints the last 100 lines, or `--lines` up to 5,000, as plain text without colors and control sequences. Of a full-screen program it prints the screen.
+- `terminal wait --exit` prints the exit code when the program has ended, or a word such as `stopped` if there is none. `terminal wait --text` prints the line with that text, if it is on the screen or is printed after the call began. A shell also shows the command that was typed, so choose a text that is not in it. If the program ends without the text, the command exits with 1. After `--timeout` seconds, 60 if you do not say, it exits with 124 and the program goes on.
+
+`terminal read` and `terminal wait` take the ID of any terminal of the profile, also of another workspace. They read what your account can read anyway, so an ID is no protection for a secret on the screen.
 
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
