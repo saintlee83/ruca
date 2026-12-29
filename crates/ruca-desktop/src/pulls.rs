@@ -346,9 +346,13 @@ impl Pulls {
     ) -> Self {
         let mut pulls = Self::unloaded_tasks(path);
         pulls.detail = Some(detail::tests::sample('a'));
-        pulls.write("Merged".into(), "Not confirmed".into(), ctx, move |_| {
-            reply.recv().unwrap()
-        });
+        pulls.write(
+            "Merged".into(),
+            "Not confirmed".into(),
+            None,
+            ctx,
+            move |_| reply.recv().unwrap(),
+        );
         pulls
     }
     #[cfg(test)]

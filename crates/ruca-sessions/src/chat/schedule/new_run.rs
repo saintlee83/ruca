@@ -224,6 +224,9 @@ impl Chats {
     }
 
     pub(in crate::chat) fn store_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
+        if enabled {
+            self.check_accepted(id)?;
+        }
         self.cancel_prechecks(id)?;
         for sql in [
             "UPDATE schedule_setups SET enabled=? WHERE schedule=?",

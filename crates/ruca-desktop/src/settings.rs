@@ -434,6 +434,7 @@ impl Pane {
                 "Line height" => "chat line height chat line spacing leading",
                 "Contrast" => "chat contrast",
                 "Width" => "chat width comfortable wide full",
+                "Show Skills button" => crate::skills::WORDS,
                 _ => "",
             };
             if !aliases.is_empty() && aliases.contains(wanted) {
@@ -757,18 +758,27 @@ impl Desktop {
     /// from, its formatter, its scripts, its sparse checkout presets, and removing it.
     fn project_settings(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        let open = self.settings_project.as_ref();
+        let base_waits = open.is_some_and(|page| self.saves_base(&page.project.path));
         let Some(page) = &mut self.settings_project else {
             return;
         };
         let git = page.project.kind == ruca_workspace::ProjectKind::Git;
-        let saving = self.saving_projects.iter().any(|s| s.of(&page.project));
+        // One whose disk was silent when the page opened is listed once that answers.
+        if page.bare.is_none() {
+            let listing = self.listings.get(&page.project.path);
+            page.bare = listing.and_then(crate::sidebar::Listing::is_bare);
+        }
+        // What Save leaves behind counts as what the page shows, with the base being chosen.
+        let saving =
+            page.base_picker.saving() || self.saving_projects.iter().any(|s| s.of(&page.project));
         let mut visibility = None;
         // Orca reads the configs of the open workspace if it is one of the project's.
         let open_here = self.project.as_ref().map(|p| &p.path) == Some(&page.project.path);
         let workspace = self.workspace.as_ref().filter(|_| open_here);
         let mcp_root = match workspace {
-            // Configs are never read from or written into a bare repository.
-            None if page.bare => None,
+            // Configs are never read from or written into a bare repository, or what can be one.
+            None if page.bare != Some(false) => None,
             workspace => Some(workspace.unwrap_or(&page.project.path).clone()),
         };
         let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
@@ -798,8 +808,8 @@ impl Desktop {
             quiet(
                 ui,
                 match (git, page.bare) {
-                    (true, true) => "Type: Bare Git repository. It has worktrees only.",
-                    (true, false) => "Type: Git repository",
+                    (true, Some(true)) => "Type: Bare Git repository. It has worktrees only.",
+                    (true, _) => "Type: Git repository",
                     (false, _) => "Type: Folder",
                 },
             );
@@ -811,8 +821,16 @@ impl Desktop {
             }
             field(ui, "Display name", &mut page.name, "");
             if git {
+                let before = page.base.clone();
+                let base = &mut page.base;
                 page.base_picker
-                    .show(ui, &self.store, &page.project, &mut page.base);
+                    .show(ui, &self.store, &page.project, base, base_waits);
+                // It is saved by itself, and Save has nothing to write of it.
+                if *base != before
+                    && let Some(saved) = &mut page.saved
+                {
+                    saved.1.clone_from(base);
+                }
                 worktree_location::show(ui, &self.settings, &page.project, &mut page.location);
             }
         });
@@ -856,7 +874,7 @@ impl Desktop {
         });
         // Orca's Worktree shared paths, saved as each is added or removed.
         let mut shared = None;
-        if git && !page.bare {
+        if git && page.bare == Some(false) {
             group(ui, "Worktree shared paths", |ui| {
                 quiet(
                     ui,
@@ -2288,6 +2306,10 @@ impl Desktop {
             controls::switch_row(ui, &mut s.rail_tasks, "Show Tasks button");
             controls::switch_row(ui, &mut s.rail_automations, "Show Automations button");
             controls::switch_row(ui, &mut s.rail_skills, "Show Skills button");
+            quiet(
+                ui,
+                "The skills of your agents, and one that tells them about the ruca command.",
+            );
             controls::switch_row(ui, &mut s.rail_artifacts, "Show Artifacts button");
             // Orca's View > Status Bar.
             controls::switch_row(ui, &mut s.status_bar, "Status bar");

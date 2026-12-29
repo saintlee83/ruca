@@ -92,6 +92,18 @@ fn a_run_of_picked_files_is_all_that_is_between_its_ends() {
             .picked
             .contains(&("000/00005".into(), ChangeView::Unstaged))
     );
+    // A filter is typed as one syllable, and a file can have its parts in its name.
+    let apart = "\u{1112}\u{1161}\u{11ab}.md";
+    let mut korean = Listed::default();
+    let status = parse_status(&format!("## main\0 M {apart}\0 M other.md\0"));
+    korean.refresh((1, &status), "한", (&folds, false), &HashSet::new(), false);
+    let shown: Vec<_> = korean
+        .groups
+        .iter()
+        .flat_map(|group| &group.entries)
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].path, apart);
     // A filter leaves those that it shows.
     refresh(&mut list, "000/");
     assert_eq!((list.picked.len(), list.bulk), (49, [49, 0]));

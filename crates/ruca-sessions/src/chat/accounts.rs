@@ -38,7 +38,7 @@ pub struct Account {
     pub home: PathBuf,
 }
 
-fn variable(provider: Provider) -> io::Result<&'static str> {
+pub(super) fn variable(provider: Provider) -> io::Result<&'static str> {
     match provider {
         Provider::Codex => Ok("CODEX_HOME"),
         Provider::Claude => Ok("CLAUDE_CONFIG_DIR"),
@@ -76,16 +76,21 @@ fn check_name(name: &str) -> io::Result<()> {
 }
 
 impl Chats {
-    /// The home Codex keeps this conversation's session file in.
-    pub(super) fn codex_home(&self, chat: Uuid) -> Option<PathBuf> {
-        let sql = "SELECT home FROM chat_account_homes WHERE chat=? AND provider='codex'";
-        let bound = self
-            .db
+    /// The home of the named account that this conversation uses, if it does.
+    pub(super) fn account_home(&self, chat: Uuid) -> io::Result<Option<PathBuf>> {
+        let sql = "SELECT home FROM chat_account_homes WHERE chat=?";
+        self.db
             .query_row(sql, [chat.to_string()], |r| r.get::<_, Vec<u8>>(0))
             .optional()
-            .ok()?;
-        match bound {
-            Some(home) => decode_home(&home).ok(),
+            .map_err(db_err)?
+            .map(|home| decode_home(&home))
+            .transpose()
+    }
+
+    /// The home Codex keeps this conversation's session file in.
+    pub(super) fn codex_home(&self, chat: Uuid) -> Option<PathBuf> {
+        match self.account_home(chat).ok()? {
+            Some(home) => Some(home),
             None => env::var_os("CODEX_HOME")
                 .filter(|home| !home.is_empty())
                 .map(PathBuf::from)

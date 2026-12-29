@@ -3,6 +3,7 @@
 
 mod handoff;
 mod models;
+use crate::pulls::actions::{Destination, Logs};
 use crate::{Desktop, chat, controls, icons, icons::Icon};
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ pub(crate) struct AgentLaunch {
     prompt_id: egui::Id,
     recovery: bool,
     review_notes: Option<crate::review::Delivery>,
-    pull_request: Option<Box<crate::pulls::actions::Destination>>,
+    pull_request: Option<Box<Destination>>,
     stale_checkout: bool,
     second: Option<bool>,
     query: String,
@@ -25,6 +26,8 @@ pub(crate) struct AgentLaunch {
     handoff: Option<Box<handoff::Flow>>,
     /// The prompt as Ruca filled it in.
     began: String,
+    /// The logs of failed checks that the prompt quotes.
+    logs: Logs,
 }
 
 impl AgentLaunch {
@@ -45,6 +48,7 @@ impl AgentLaunch {
             chat: false,
             handoff: None,
             began: String::new(),
+            logs: Logs::default(),
         }
     }
 
@@ -63,6 +67,7 @@ enum Go {
 
 /// The prompt to read and change. A long one scrolls, so that the buttons stay in the window.
 fn prompt_field(ui: &mut egui::Ui, launch: &mut AgentLaunch) {
+    launch.logs.offer(ui, &mut launch.prompt, &mut launch.began);
     egui::ScrollArea::vertical()
         .id_salt("launch-prompt")
         .max_height((ui.ctx().screen_rect().height() * 0.4).max(60.0))
@@ -137,14 +142,16 @@ impl Desktop {
     pub(crate) fn review_agent_action(
         &mut self,
         workspace: PathBuf,
-        destination: crate::pulls::actions::Destination,
+        destination: Destination,
         recipe: &str,
         prompt: &str,
+        logs: Logs,
     ) {
         self.open_agent_action(workspace, recipe, prompt);
         if let Some(launch) = &mut self.agent_launch {
             launch.permission = "ask";
             launch.pull_request = Some(Box::new(destination));
+            launch.logs = logs;
         }
     }
 

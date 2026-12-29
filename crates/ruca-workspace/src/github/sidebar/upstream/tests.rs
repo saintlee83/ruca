@@ -1,9 +1,5 @@
 use super::*;
-use crate::github::{
-    badges::Outcome,
-    service_test::serve,
-    sidebar::{Answers, read_both},
-};
+use crate::github::{badges::Outcome, service_test::serve, sidebar::read_both};
 
 fn pull(number: u64, state: &str, head: &str, repo: &str) -> Value {
     json!({"number":number,"title":format!("Change {number}"),"state":state,"isDraft":number == 8,
@@ -31,7 +27,7 @@ fn cards(
             false,
             &[("patch-1".into(), None), ("docs".into(), None)],
             linked,
-            &Answers::default(),
+            &Reviews::default(),
         )
     });
     (found.unwrap(), requests)
@@ -139,7 +135,7 @@ fn what_one_repository_does_not_tell_leaves_the_other_ones_cards() {
                 false,
                 &[("docs".into(), None)],
                 &[],
-                &Answers::default(),
+                &Reviews::default(),
             )
         });
         let found = found.unwrap();
@@ -164,10 +160,86 @@ fn without_an_upstream_or_a_sign_in_nothing_more_is_asked() {
                 false,
                 &[("docs".into(), None)],
                 &[],
-                &Answers::default(),
+                &Reviews::default(),
             )
         });
         assert_eq!(requests.len(), 1);
         assert_eq!(found.unwrap().upstream.is_some(), upstream);
     }
+}
+
+#[test]
+fn a_silent_repository_keeps_its_own_and_not_the_other_ones() {
+    let sha = "a".repeat(40);
+    let row = |number: u64, repo: &str| {
+        let repo = json!({"full_name":repo});
+        json!({"number":number,"title":"Mine","head":{"ref":"docs","sha":sha,"repo":repo},
+            "base":{"ref":"main","repo":repo}})
+    };
+    let read = |fork: &str, before: &Reviews, own: (u16, Value), checks: bool, there| {
+        let badges = (404, "{}".to_owned());
+        let steps = [Some((own.0, own.1.to_string())), checks.then_some(badges)];
+        let there: (u16, Value) = there;
+        let steps = steps.into_iter().flatten();
+        let steps = steps.chain([(there.0, there.1.to_string())]).collect();
+        let (found, _) = serve(steps, |server| {
+            read_both(
+                &format!("{server}/repos/{fork}"),
+                Some(&format!("{server}/repos/team/app")),
+                Some("test"),
+                false,
+                &[("docs".into(), None), ("patch-1".into(), None)],
+                &[("team/app".into(), 9)],
+                before,
+            )
+        });
+        let found = found.unwrap();
+        let there = found.upstream.as_deref().unwrap();
+        let numbers = |rows: &[PullRequest]| rows.iter().map(|row| row.number).collect::<Vec<_>>();
+        let linked: Vec<_> = there.linked.iter().map(|row| row.pull.number).collect();
+        let shown = (numbers(&found.open), numbers(&there.open), linked);
+        let silent = (found.silence.is_some(), there.silence.is_some());
+        (shown, silent, there.badges.contains_key(&12), found)
+    };
+    let mine = || (200, json!([row(3, "me/app-fork")]));
+    let none = json!({"nodes":[]});
+    let there = || {
+        let open = json!({"nodes":[pull(12, "OPEN", "patch-1", "me/app-fork")]});
+        answer(
+            json!({"nameWithOwner":"team/app","o0":none,"c0":none,"o1":open,"c1":none,
+            "l0":pull(9, "MERGED", "other", "you/app")}),
+        )
+    };
+    let fault = || (500, json!({}));
+    let nothing = Reviews::default();
+    let (shown, silent, _, known) = read("me/app-fork", &nothing, mine(), true, (200, there()));
+    assert_eq!(
+        (shown, silent),
+        ((vec![3], vec![12], vec![9]), (false, false))
+    );
+    // One of the two, and then the other.
+    let gone = answer(json!({"nameWithOwner":"team/app",
+        "o0":none,"c0":none,"o1":none,"c1":none,"l0":null}));
+    let (shown, silent, ..) = read("me/app-fork", &known, fault(), false, (200, gone.clone()));
+    assert_eq!((shown, silent), ((vec![3], vec![], vec![]), (true, false)));
+    let empty = (200, json!([]));
+    let (shown, silent, badge, _) = read("me/app-fork", &known, empty, false, fault());
+    assert_eq!(
+        (shown, silent),
+        ((vec![], vec![12], vec![9]), (false, true))
+    );
+    assert!(badge);
+    // Only what GitHub had no time for stays.
+    let mut half = gone;
+    half["data"]["upstream"]["o1"] = Value::Null;
+    half["errors"] = json!([{"type":"INTERNAL","path":["upstream","o1"]}]);
+    let (shown, silent, badge, _) = read("me/app-fork", &known, mine(), true, (200, half));
+    assert_eq!(
+        (shown, silent),
+        ((vec![3], vec![12], vec![9]), (false, true))
+    );
+    assert!(badge);
+    // The branches there were those of another fork.
+    let (shown, silent, ..) = read("you/app-fork", &known, fault(), false, fault());
+    assert_eq!((shown, silent), ((vec![], vec![], vec![]), (true, true)));
 }

@@ -173,6 +173,68 @@ fn added_deleted_and_renamed_pictures_say_which_side_is_missing() {
     assert!(h.query_by_label_contains("Modified").is_none());
 }
 
+/// Saves a picture as Git LFS has it on this computer, and gives the text that stands for it.
+fn lfs(path: &Path, side: u32) -> (String, PathBuf) {
+    let png = raster(image::ImageFormat::Png, side, side);
+    let id: String = (ring::digest::digest(&ring::digest::SHA256, &png)
+        .as_ref()
+        .iter())
+    .map(|byte| format!("{byte:02x}"))
+    .collect();
+    let folder = path.join(".git/lfs/objects").join(&id[..2]).join(&id[2..4]);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(&id), &png).unwrap();
+    let version = "https://git-lfs.github.com/spec/v1";
+    let text = format!("version {version}\noid sha256:{id}\nsize {}\n", png.len());
+    (text, folder.join(id))
+}
+
+#[test]
+fn pictures_in_git_lfs_show_above_the_text_that_git_has_of_them() {
+    let (_tmp, path) = repo();
+    git(&path, &["reset", "-q", "--hard"]);
+    let mut files = vec![];
+    for side in [6, 7, 8] {
+        let (text, file) = lfs(&path, side);
+        fs::write(path.join("a.png"), text).unwrap();
+        git(&path, &["commit", "-qam", "lfs"]);
+        files.push(file);
+    }
+    let shown = |file_tab: bool, split: bool, name: &str| {
+        let set = |state: &mut State| {
+            state.review.split = split;
+            state.review.view = ChangeView::Branch;
+            state.review.committed_only = true;
+            let id = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["rev-parse", name])
+                .output();
+            let id = String::from_utf8(id.unwrap().stdout).unwrap();
+            state.file = file_tab.then(|| {
+                let source = Source::Commit(id.trim().to_owned());
+                View::new(target("a.png", source), false)
+            });
+        };
+        window(&path, set)
+    };
+    for split in [false, true] {
+        let mut h = shown(true, split, "HEAD");
+        wait(&mut h, "Original a.png: 7 × 7");
+        wait(&mut h, "Modified a.png: 8 × 8");
+        // The commit that moved the picture to Git LFS.
+        let mut h = shown(true, split, "HEAD~2");
+        wait(&mut h, "Original a.png: 3 × 3");
+        wait(&mut h, "Modified a.png: 6 × 6");
+        let mut h = shown(false, split, "HEAD");
+        wait(&mut h, "Original a.png: 2 × 2");
+        wait(&mut h, "Modified a.png: 8 × 8");
+    }
+    fs::remove_file(&files[1]).unwrap();
+    let mut h = shown(true, false, "HEAD");
+    wait(&mut h, "Modified a.png: 8 × 8");
+    wait(&mut h, "Git LFS has this version");
+}
+
 #[test]
 fn an_expanded_picture_stays_open_while_its_file_is_read_again() {
     let (_tmp, path) = repo();

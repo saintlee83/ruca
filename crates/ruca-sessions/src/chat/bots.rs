@@ -451,6 +451,7 @@ impl Chats {
 
     pub fn work(&self, bot: Uuid, limit: u16) -> io::Result<Vec<Task>> {
         self.bot(bot)?;
+        let signed_out = self.signed_out_agents()?;
         let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot,h.id,h.parent,
             EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=w.bot WHERE c.id=w.chat AND c.cwd<>b.cwd),
             (SELECT max(updated) FROM chat_attachments WHERE chat=w.chat)
@@ -494,6 +495,11 @@ impl Chats {
             };
             let outcome = self.run_outcome(&id)?;
             let terminal = self.terminal_run(&id)?.map(|run| (run.state, run.error));
+            // Its chat keeps the agent that the bot had then.
+            let agent = match event.is_some() && !signed_out.is_empty() {
+                true => Some(self.info(chat)?.provider).filter(|agent| signed_out.contains(agent)),
+                false => None,
+            };
             let (state, error) = terminal.or(latest).unwrap_or_else(|| {
                 let fallback = if let Some(outcome) = &outcome {
                     outcome
@@ -504,7 +510,9 @@ impl Chats {
                 } else {
                     "queued"
                 };
-                (fallback.to_owned(), startup_error)
+                let waits = agent.filter(|_| fallback == "queued");
+                let waits = waits.map(|a| format!("{a:?} is not signed in, so this waits."));
+                (fallback.to_owned(), startup_error.or(waits))
             });
             work.push(Task {
                 run_id,
@@ -565,8 +573,13 @@ impl Chats {
             [chat],|r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
         match bot {
             Some((id, role)) => {
-                Ok(serde_json::from_str::<Role>(&role)?
-                    .context(&prompt, &self.memory_context(&id)?))
+                let role: Role = serde_json::from_str(&role)?;
+                // The Automations page shows its user what such a run is told, and has no facts.
+                let facts = match schedule::local::workspace_helper(&role) {
+                    true => Vec::new(),
+                    false => self.memory_context(&id)?,
+                };
+                Ok(role.context(&prompt, &facts))
             }
             None => Ok(prompt),
         }

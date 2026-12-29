@@ -208,6 +208,20 @@ fn what_git_says_is_shown_and_what_was_listed_stays() {
 }
 
 #[test]
+fn a_folder_where_the_file_was_has_to_go_before_anything_is_decided() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"12", None)]);
+    fs::create_dir(repo.join("file")).unwrap();
+    let mut h = page(root.path(), &repo);
+    wait(&mut h, "move the folder away or give it another name");
+    assert!(h.query_by_label("Keep deleted").is_none());
+    assert!(h.query_by_label_contains("Decide whether").is_none());
+    fs::rename(repo.join("file"), repo.join("folder")).unwrap();
+    h.get_by_label("Refresh").click();
+    wait(&mut h, "Keep deleted");
+}
+
+#[test]
 fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
     let root = tempfile::tempdir().unwrap();
     let files: &[File<'_>] = &[
@@ -311,7 +325,7 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
             "Git could not combine",
         ),
         ("latin", b"123", Some(latin), &[], ""),
-        ("gone", b"123", None, &[], ""),
+        ("gone", b"123", None, &["Keep deleted"], "Both sides have"),
         (
             "settled",
             b"123",
@@ -334,16 +348,15 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
     let read = |path: &str| Shown::read(&repo, path, now.get(path)).unwrap().0;
     assert_eq!(found(&read(spaced)).len(), 1);
     assert!(read("latin").marked);
-    assert!(read("gone").text.unwrap_err().contains("git rm"));
     // Each choice does what it says.
     let store = Store::new(root.path().join("state"));
-    for path in ["deleted-by-them", "both-deleted", "binary"] {
+    for path in ["deleted-by-them", "both-deleted", "binary", "gone"] {
         let shown = read(path);
         let (_, last) = shown.choices().last().unwrap();
         run(&store, &repo, &shown, last).unwrap();
     }
     let left = unmerged(&repo).unwrap();
-    assert_eq!(left.len(), files.len() - 3);
+    assert_eq!(left.len(), files.len() - 4);
     assert!(!repo.join("deleted-by-them").exists());
     assert!(git(&repo, &["ls-files", "binary"], "").contains("binary"));
 }

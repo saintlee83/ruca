@@ -371,15 +371,25 @@ pub fn submit(
         let (repo, fork) = (repository.name()?, repository.fork.as_deref());
         let fork = fork.map(full_name).transpose()?;
         // The form would look for this number in the repository that it names.
-        let open = |number| match (repo, fork) == (&*plan.repo, plan.fork.as_deref()) {
-            true => Ok(Submitted::Open(number)),
+        let open = |now: &str, number| match (repo, fork) == (&*plan.repo, plan.fork.as_deref()) {
+            true if now == plan.branch => Ok(Submitted::Open(number)),
+            true => Err(invalid(format!(
+                "The checked-out branch changed from {} to {now}, which already has an open pull request, #{number}. Nothing was sent.",
+                plan.branch
+            ))),
             false => Err(invalid(format!(
                 "The remotes of this project changed. The branch already has an open pull request in {repo}, #{number}. Nothing was sent."
             ))),
         };
-        let now = match prepare(path, repository)? {
-            Start::Open(number) => return open(number),
-            Start::Ready(now) => now,
+        // The branch that was asked about, which can be another one again by the time of the answer.
+        let look = || {
+            let here = ready(path, repository)?;
+            let branch = here.0.clone();
+            start(path, repository, here, repository.default_branch()?).map(|start| (branch, start))
+        };
+        let now = match look()? {
+            (branch, Start::Open(number)) => return open(&branch, number),
+            (_, Start::Ready(now)) => now,
         };
         // A push that has become unnecessary needs no second question. A new one does.
         if (&now.repo, &now.fork) != (&plan.repo, &plan.fork)
@@ -392,9 +402,9 @@ pub fn submit(
         // The checkout may have moved during the requests above.
         let (branch, commit, push_url) = checked_out(path)?;
         if (&branch, &commit, &push_url) != (&plan.branch, &plan.commit, &plan.push_url) {
-            return match prepare(path, repository)? {
-                Start::Open(number) => open(number),
-                Start::Ready(now) => Ok(Submitted::Changed(now)),
+            return match look()? {
+                (branch, Start::Open(number)) => open(&branch, number),
+                (_, Start::Ready(now)) => Ok(Submitted::Changed(now)),
             };
         }
         if now.push {

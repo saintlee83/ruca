@@ -11,10 +11,10 @@ use std::{fs, thread, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
-type Harness = egui_kittest::Harness<'static, Desktop>;
+pub(super) type Harness = egui_kittest::Harness<'static, Desktop>;
 
 /// The harness window, as the owner of its profile.
-fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
+pub(super) fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
     let mut h = window(root)?;
     let profile = h.state().store.profile_dir().to_owned();
     let Claim::Owner(mut instance) = claim(&profile, None, LIMIT, false)? else {
@@ -28,7 +28,7 @@ fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
 
 /// Ask as the command line does, and have the window look without drawing: a frame would
 /// read the made-up state of the test's panes again.
-fn request(h: &mut Harness, command: Command) -> Reply {
+pub(super) fn request(h: &mut Harness, command: Command) -> Reply {
     let profile = h.state().store.profile_dir().to_owned();
     let asked = thread::spawn(move || ask(&profile, &command, LIMIT));
     let ctx = h.ctx.clone();
@@ -51,7 +51,7 @@ fn open(worktree: &Path, path: &str, line: Option<u32>, focus: bool) -> Command 
     }
 }
 
-fn front(h: &Harness, workspace: &Path) -> String {
+pub(super) fn front(h: &Harness, workspace: &Path) -> String {
     h.state().benches[workspace].front().unwrap().key()
 }
 
@@ -818,4 +818,31 @@ fn a_workspace_is_not_said_to_be_of_no_project_while_its_disk_does_not_answer() 
     assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
     assert_eq!(quickly(|| project_of(&store, &alpha))?.path, alpha);
     away.end()
+}
+
+#[test]
+fn an_automation_that_is_off_starts_no_run_and_the_caller_hears_why() -> io::Result<()> {
+    use ruca_sessions::chat::{
+        Provider,
+        schedule::local::{Save, Target, Timing},
+    };
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace) = owned(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let target = Target::Workspace {
+        cwd: &workspace,
+        provider: Provider::Codex,
+    };
+    let new = Save::Propose(None);
+    let job = chats.save_local_schedule(new, target, "A", "B", Timing::Interval(3600))?;
+    let why = request(&mut h, Command::RunAutomation { id: job.id }).unwrap_err();
+    assert!(why.contains("disabled"), "{why}");
+    assert!(chats.schedule_history(job.id, 10)?.is_empty());
+    let gone = Uuid::nil();
+    assert!(request(&mut h, Command::RunAutomation { id: gone }).is_err());
+    // It was not the user who asked.
+    h.state_mut().page = Page::Automations;
+    crate::automations::settled(&mut h);
+    assert_eq!(h.state().automations_error(), None);
+    Ok(())
 }

@@ -218,7 +218,7 @@ impl Chats {
         for mention in mentions {
             let gone = match mention.target {
                 Target::Chat(id) => match self.info(id) {
-                    Ok(chat) if chat.cwd == workspace.canonicalize()? => None,
+                    Ok(chat) if chat.cwd == ruca_workspace::reach::real(workspace)? => None,
                     Ok(_) => Some("is a chat of another workspace"),
                     Err(_) => Some("is a chat that is gone"),
                 },

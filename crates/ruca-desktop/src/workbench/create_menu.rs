@@ -5,7 +5,7 @@ use super::{
     Command, Desktop, Icon, Navigation, Page, Path, PathBuf, Tab, Ui, controls, egui, icons,
     shortcuts,
 };
-use crate::search::Finder;
+use crate::search::{Finder, fold};
 use egui::{Key, Modifiers, Popup, Response};
 
 #[derive(Clone, PartialEq)]
@@ -211,6 +211,9 @@ impl Desktop {
                 };
                 state.result = Some(rows[next].2.clone());
                 index = Some(next);
+                if next == 0 {
+                    field.scroll_to_me(None);
+                }
             }
             for (i, (title, detail, action)) in rows.into_iter().enumerate() {
                 let selected = index == Some(i);
@@ -224,7 +227,8 @@ impl Desktop {
                 };
                 let button = egui::Button::new(title).shortcut_text(detail);
                 let row = ui.push_id(id, |ui| ui.add(button.selected(selected))).inner;
-                if selected && (up || down) {
+                // The first one is right below the field, which comes back into view.
+                if selected && (up || down) && i > 0 {
                     row.scroll_to_me(None);
                 }
                 if row.clicked() || (enter && selected) {
@@ -349,7 +353,7 @@ impl Desktop {
         }
         let files = self.plus_files.as_mut().unwrap();
         files.poll();
-        let wanted = query.to_lowercase();
+        let wanted = fold(query);
         let mut rows: Vec<(String, &str, Action)> = vec![];
         for agent in &self.agents {
             if agent.id.contains(&wanted)
@@ -361,9 +365,16 @@ impl Desktop {
         if let Some(tabs) = self.benches.get(workspace) {
             let titles: Vec<_> = (0..tabs.list.len()).map(|at| tabs.title(at)).collect();
             let open = titles.iter().enumerate();
-            let matching = open.filter(|(_, title)| title.to_lowercase().contains(&wanted));
-            for (index, title) in matching.take(3) {
+            let matching = open.filter(|(_, title)| fold(title).contains(&wanted));
+            let mut shown: Vec<&String> = vec![];
+            for (index, title) in matching {
+                let file = matches!(tabs.list[index], Tab::File(_) | Tab::Image(_));
+                // Three of five files of one name would pass for all of them.
+                if shown.len() >= 3 && !(file && shown.contains(&title)) {
+                    continue;
+                }
                 let alike = titles.iter().filter(|other| *other == title).count() > 1;
+                shown.push(title);
                 let row = match &tabs.list[index] {
                     // Files of one name are told apart by their folders.
                     Tab::File(path) | Tab::Image(path) if alike => path.display().to_string(),

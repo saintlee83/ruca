@@ -1,6 +1,6 @@
 //! Do not create a thread, mark it read, or populate a bench until the
 //! originating editor's Save / Discard / Cancel decision has settled.
-use super::{AUTOMATIONS, HOME, HOME_TITLE};
+use super::{HOME, HOME_TITLE};
 use crate::{Desktop, Page, chat::Chat, navigation::Navigation, tabs::Tab};
 use ruca_sessions::{
     Uuid,
@@ -114,6 +114,36 @@ pub(super) fn set_start_permission(
     Ok(())
 }
 
+fn unavailable(folder: &Path) -> io::Error {
+    io::Error::other(format!(
+        "Open {} as an active Ruca workspace before opening this bot.",
+        folder.display()
+    ))
+}
+
+/// The folder of a bot, and the project it is listed in.
+pub(super) struct BotPlace {
+    project: Project,
+    folder: PathBuf,
+}
+
+impl BotPlace {
+    /// The project and the workspace as they are now. It runs Git.
+    pub(super) fn owner(&self, store: &ruca_workspace::Store) -> io::Result<(Project, PathBuf)> {
+        let (project, folder) = (&self.project, &self.folder);
+        let current = store.get(&project.path)?;
+        if current.path != project.path || current.kind != project.kind {
+            return Err(unavailable(folder));
+        }
+        let workspace = store
+            .workspaces(&current, false)?
+            .into_iter()
+            .find(|w| simplified_path(&w.path) == *folder)
+            .ok_or_else(|| unavailable(folder))?;
+        Ok((current, workspace.path))
+    }
+}
+
 impl Desktop {
     pub(crate) fn request_bot(&mut self, visit: Visit) {
         if self.next.is_some() || !self.settings.bots.enabled {
@@ -141,13 +171,12 @@ impl Desktop {
     }
 
     pub(crate) fn bot_owner(&self, folder: &Path) -> io::Result<(Project, PathBuf)> {
+        self.bot_place(folder)?.owner(&self.store)
+    }
+
+    /// The bot's folder as the lists know it. No disk is asked.
+    pub(super) fn bot_place(&self, folder: &Path) -> io::Result<BotPlace> {
         let folder = simplified_path(folder);
-        let unavailable = || {
-            io::Error::other(format!(
-                "Open {} as an active Ruca workspace before opening this bot.",
-                folder.display()
-            ))
-        };
         // Never substitute a project's primary checkout for a vanished,
         // unregistered or archived linked worktree.
         let project = self
@@ -161,24 +190,20 @@ impl Desktop {
                         .iter()
                         .any(|w| simplified_path(&w.path) == folder)
             })
-            .ok_or_else(unavailable)?;
-        let current = self.store.get(&project.path)?;
-        if current.path != project.path || current.kind != project.kind {
-            return Err(unavailable());
+            .cloned();
+        match project {
+            Some(project) => Ok(BotPlace {
+                project,
+                folder: folder.to_owned(),
+            }),
+            None => Err(unavailable(folder)),
         }
-        let workspace = self
-            .store
-            .workspaces(&current, false)?
-            .into_iter()
-            .find(|w| simplified_path(&w.path) == folder)
-            .ok_or_else(unavailable)?;
-        Ok((current, workspace.path))
     }
 
     fn visit_bot_checked(&mut self, visit: Visit) -> io::Result<()> {
         let chats = self.sessions.chats()?;
         let bot = chats.bot(visit.bot)?;
-        if bot.role.name == AUTOMATIONS || bot.cwd != visit.folder || !self.settings.bots.enabled {
+        if !super::user_bot(&bot) || bot.cwd != visit.folder || !self.settings.bots.enabled {
             return Err(io::Error::other("This bot is no longer available."));
         }
         let (project, workspace) = self.bot_owner(&visit.folder)?;

@@ -160,9 +160,16 @@ impl Desktop {
         if self.workspace.as_ref() != Some(&workspace) {
             let (listed, _) = self.listed(&owner);
             let available = listed.iter().any(|w| w.path == workspace);
-            if !available || !workspace.is_dir() {
-                self.error = Some("This workspace is no longer available.".to_owned());
-                return;
+            match ruca_workspace::reach::there(&workspace) {
+                Ok(true) if available => {}
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    self.error = Some(e.to_string());
+                    return;
+                }
+                _ => {
+                    self.error = Some("This workspace is no longer available.".to_owned());
+                    return;
+                }
             }
             self.select_project(Some(owner), Some(workspace.clone()));
         }

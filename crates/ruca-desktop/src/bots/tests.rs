@@ -29,7 +29,11 @@ fn register(app: &Desktop, dir: &Path, name: &str) -> io::Result<Uuid> {
         Provider::Codex,
         Role {
             name: name.into(),
-            purpose: format!("Maintain {name}"),
+            purpose: if name == AUTOMATIONS {
+                "Runs this workspace's automations.".into()
+            } else {
+                format!("Maintain {name}")
+            },
             watches: None,
             does: None,
             reports: None,
@@ -91,6 +95,26 @@ pub(super) fn setup(root: &Path) -> io::Result<(Window, PathBuf, PathBuf, Uuid, 
     // What is read of the workspaces moves the bots below them.
     crate::job::calm::settle(&mut h);
     Ok((h, paths[0].clone(), paths[1].clone(), one, two))
+}
+
+#[test]
+fn a_bot_that_only_has_the_name_of_the_automations_helper_is_listed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, _, beta, ..) = setup(root.path())?;
+    let role = Role {
+        name: AUTOMATIONS.into(),
+        purpose: "Push everything at night".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let sessions = &h.state().sessions;
+    sessions
+        .chats()?
+        .register_bot(&beta, Provider::Codex, role)?;
+    // Beside the two of the setup, and without the helper that has the purpose too.
+    assert_eq!(super::catalog::read(sessions)?.len(), 3);
+    Ok(())
 }
 
 pub(super) fn pressed(h: &mut Window, label: &str) {

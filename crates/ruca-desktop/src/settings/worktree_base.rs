@@ -1,8 +1,8 @@
 //! Project settings keep their own search. A choice only updates the base
 //! of this repository, never an unrelated pending settings edit.
-use crate::{controls, job::Job, settings::named};
+use crate::{controls, job::Job, reach::glance, settings::named};
 use eframe::egui;
-use ruca_workspace::{Project, Store};
+use ruca_workspace::{Project, Store, reach};
 use std::{io, time::Duration};
 
 #[cfg(test)]
@@ -21,6 +21,8 @@ pub(crate) struct Picker {
     shown: Option<io::Result<Vec<String>>>,
     error: Option<String>,
     composing: bool,
+    /// The base that was chosen, until Git has looked it up.
+    saving: Option<Job<String>>,
 }
 
 pub(crate) fn short(reference: &str) -> &str {
@@ -40,6 +42,29 @@ fn label(reference: &str, results: &[String]) -> String {
 }
 
 impl Picker {
+    pub(crate) fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// What is being saved, for when the page is left.
+    pub(super) fn left(&mut self) -> Option<Job<String>> {
+        self.saving.take()
+    }
+
+    fn saved(&mut self, base: &mut String, limit: Duration) {
+        match self.saving.as_ref().and_then(|job| job.settle(limit)) {
+            Some(Ok(saved)) => {
+                *base = saved;
+                *self = Self::default();
+            }
+            Some(Err(error)) => {
+                self.saving = None;
+                self.error = Some(error.to_string());
+            }
+            None => {}
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, store: &Store, project: &Project, now: f64) {
         let query = self.query.trim();
         if query != self.requested {
@@ -85,9 +110,16 @@ impl Picker {
         store: &Store,
         project: &Project,
         base: &mut String,
+        // It was chosen elsewhere, or before the page was left, and is not saved yet.
+        waits: bool,
     ) {
+        self.saved(base, Duration::ZERO);
         let mut choice = None;
         ui.push_id(("worktree-base", &project.path), |ui| {
+            if waits || self.saving() {
+                ui.weak("Saving the base branch…");
+                ui.disable();
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Default worktree base").size(14.));
                 if base.is_empty() {
@@ -111,14 +143,19 @@ impl Picker {
             }
         });
         if let Some(reference) = choice {
-            match store.set_base(&project.path, reference.as_deref()) {
-                Ok(saved) => {
-                    *base = saved.base_ref.unwrap_or_default();
-                    *self = Self::default();
-                    ui.ctx().request_repaint();
+            self.error = None;
+            let (store, path) = (store.clone(), project.path.clone());
+            // Without one nothing is asked of the disk.
+            let work = move || {
+                if reference.is_some() {
+                    reach::answers(&path)?;
                 }
-                Err(error) => self.error = Some(error.to_string()),
-            }
+                let saved = store.set_base(&path, reference.as_deref())?;
+                Ok(saved.base_ref.unwrap_or_default())
+            };
+            self.saving = Some(Job::start(ui.ctx(), work));
+            self.saved(base, glance());
+            ui.ctx().request_repaint();
         }
     }
 

@@ -3,7 +3,7 @@
 use crate::{
     Desktop, Page, Project, Store, egui,
     job::Job,
-    sidebar::{FormatterFields, ProjectPage, marks},
+    sidebar::{AfterSave, FormatterFields, ProjectPage, marks},
     state::Settings,
 };
 use ruca_workspace::formatter::Formatter;
@@ -146,9 +146,14 @@ impl Desktop {
 
     /// Saves what was changed on the page and closes it. What is refused comes back with it.
     pub(crate) fn leave_project_page(&mut self, ctx: &egui::Context) {
-        let Some(page) = self.settings_project.take() else {
+        let Some(mut page) = self.settings_project.take() else {
             return;
         };
+        // Nobody would hear of a branch that could not be saved, and quitting waits for this one.
+        if let Some(base) = page.base_picker.left() {
+            let saved = move |_: &Store| base.settle(Duration::MAX).transpose().map(drop);
+            self.save_change(AfterSave::Base(page.project.path.clone()), saved);
+        }
         let mut saving = self.saving_projects.iter_mut();
         match saving.find(|s| s.of(&page.project)) {
             // Its end tells what is left to save.
@@ -169,6 +174,23 @@ impl Desktop {
                 }
             }
             Err(e) => self.keep_refused(page, &e),
+        }
+    }
+
+    /// The branch that new worktrees start from is another one now, also on a page that shows it.
+    pub(crate) fn base_saved(&mut self, project: &Path) {
+        let Ok(settings) = self.store.repo_settings(project) else {
+            return;
+        };
+        let base = settings.base_ref.unwrap_or_default();
+        let left = (self.saving_projects.iter_mut()).filter_map(|s| s.page.as_mut());
+        let pages = self.settings_project.iter_mut().chain(left);
+        let pages = pages.chain(&mut self.unsaved_projects);
+        for page in pages.filter(|page| page.project.path == project) {
+            page.base.clone_from(&base);
+            if let Some(saved) = &mut page.saved {
+                saved.1.clone_from(&base);
+            }
         }
     }
 
@@ -209,6 +231,9 @@ impl Desktop {
         // Another window or the CLI can have chosen a folder since the page was opened.
         let moved = page.saved.as_ref().is_none_or(|saved| saved.4 != location);
         let location = moved.then_some(location);
+        // The base too, and it is saved by itself when it is chosen here.
+        let based = page.saved.as_ref().is_none_or(|saved| saved.1 != base);
+        let base = based.then(|| base.trim().to_owned());
         let own = page.own.submit();
         let stored = own.clone();
         self.saving_projects.push(Saving {
@@ -230,7 +255,7 @@ impl Desktop {
                     &store,
                     &of,
                     &name,
-                    base.trim(),
+                    base.as_deref(),
                     formatter,
                     &presets,
                     location,
@@ -294,6 +319,8 @@ impl Desktop {
                 page.check = Check::default();
             }
             page.project.name = name.to_owned();
+            // The base is saved by itself, and can be another one since.
+            saving.fields.1.clone_from(&page.base);
             page.saved = Some(saving.fields);
         }
         // Edited further before it was left.

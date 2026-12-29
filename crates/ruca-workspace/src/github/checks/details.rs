@@ -1,5 +1,6 @@
 //! Owner-selected GitHub check details. All authenticated requests stay at the selected API repository.
 pub(crate) mod excerpt;
+pub mod failed;
 mod items;
 mod writes;
 pub use items::ItemRead;
@@ -24,6 +25,7 @@ use std::{
     collections::HashSet,
     io::{self, Read},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -68,6 +70,8 @@ pub(super) struct Api<'a> {
     list_head: std::cell::OnceCell<String>,
     reuse_for: std::cell::Cell<Duration>,
     deadline: Instant,
+    /// Set once nobody waits for the answer any more.
+    stop: Option<&'a AtomicBool>,
 }
 impl<'a> Api<'a> {
     pub(super) fn open(
@@ -85,6 +89,7 @@ impl<'a> Api<'a> {
             reuse_for: std::cell::Cell::new(Duration::from_secs(60)),
             client: crate::api::client()?,
             deadline: Instant::now() + timeout,
+            stop: None,
         })
     }
     pub(super) fn for_target(
@@ -106,6 +111,9 @@ impl<'a> Api<'a> {
     }
 
     pub(super) fn remaining(&self) -> io::Result<Duration> {
+        if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(io::Error::other("Reading from GitHub was cancelled"));
+        }
         self.deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
@@ -201,7 +209,14 @@ impl<'a> Api<'a> {
         require_head(sha)?;
         Ok(sha.to_ascii_lowercase())
     }
-    fn log(&self, job: u64, completed: Option<&str>, head: &str) -> io::Result<String> {
+    /// What `part` takes of a job's log, whose lines still have their times.
+    fn log(
+        &self,
+        job: u64,
+        completed: Option<&str>,
+        head: &str,
+        part: &dyn Fn(&str) -> String,
+    ) -> io::Result<String> {
         let path = format!("/actions/jobs/{job}/logs");
         let scope = completed
             .filter(|t| t.parse::<jiff::Timestamp>().is_ok())
@@ -219,7 +234,7 @@ impl<'a> Api<'a> {
                 ));
             }
             if response.status() != StatusCode::FOUND {
-                return log_body(response, tag);
+                return log_body(response, tag, part);
             }
             let location = response
                 .headers()
@@ -252,6 +267,7 @@ impl<'a> Api<'a> {
                                 old,
                             )?,
                             old,
+                            part,
                         )
                     },
                 )?;
@@ -260,6 +276,7 @@ impl<'a> Api<'a> {
             log_body(
                 fetch_signed_log(&self.client, location, self.remaining()?)?,
                 None,
+                part,
             )
         };
         let bytes = if let Some((cache, key)) = cache {
@@ -367,7 +384,11 @@ fn not_modified(response: &Response, requested: Option<&HeaderValue>) -> io::Res
         Validated::Unchanged
     })
 }
-fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validated> {
+fn log_body(
+    response: Response,
+    tag: Option<&HeaderValue>,
+    part: &dyn Fn(&str) -> String,
+) -> io::Result<Validated> {
     if response.status() == StatusCode::NOT_MODIFIED {
         return not_modified(&response, tag);
     }
@@ -376,6 +397,9 @@ fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validat
             io::ErrorKind::NotFound,
             "The GitHub job log has expired",
         ));
+    }
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err(invalid("GitHub has no log of this job"));
     }
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > LOG_LIMIT) {
         return Err(invalid("GitHub job log is unavailable or too large"));
@@ -390,7 +414,7 @@ fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validat
         return Err(invalid("GitHub job log exceeds 64 MiB"));
     }
     Ok(Validated::Body(
-        excerpt::tail(&String::from_utf8_lossy(&bytes)).into_bytes(),
+        part(&String::from_utf8_lossy(&bytes)).into_bytes(),
         tag,
     ))
 }
@@ -886,7 +910,7 @@ fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> i
             {
                 return Err(invalid("Workflow does not belong to the selected check"));
             }
-            if let Ok(page) = api.json(&format!("/actions/runs/{run}/jobs?per_page=100")) {
+            if let Ok(page) = jobs_page(api, run, s.check_run, s.name) {
                 jobs = workflow_jobs(
                     api,
                     &page,
@@ -905,6 +929,43 @@ fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> i
         "url":text(&check["html_url"]).or(s.url),"detailsUrl":text(&check["details_url"]).or(s.url),"startedAt":text(&check["started_at"]),
         "completedAt":text(&check["completed_at"]),"title":text(&output["title"]),"summary":text(&output["summary"]),"text":text(&output["text"]),"annotations":annotations,"jobs":jobs}),
     )
+}
+/// The page of the run's jobs with the selected one. If none has it, as after a re-run, it is the
+/// first with a job of its name, or else the first. GitHub gives a job the ID of its check run,
+/// which tells jobs of one name apart.
+fn jobs_page(api: &Api<'_>, run: u64, check: Option<u64>, name: Option<&str>) -> io::Result<Value> {
+    // shortcut: a job after the first 1,000 is not found, read on if a run of that size turns up.
+    const PAGES: usize = 10;
+    let name = name.filter(|name| !name.is_empty());
+    let mut best = Value::Null;
+    let mut named = false;
+    for page in 1..=PAGES {
+        let more = if page > 1 {
+            format!("&page={page}")
+        } else {
+            String::new()
+        };
+        let found = api.json(&format!("/actions/runs/{run}/jobs?per_page=100{more}"))?;
+        let rows = found["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(row) = check.and_then(|check| rows.iter().find(|r| id(&r["id"]) == Some(check)))
+        {
+            return Ok(json!({"jobs":[row]}));
+        }
+        let more = rows.len() >= 100;
+        let here = name.is_some_and(|name| rows.iter().any(|r| text(&r["name"]) == Some(name)));
+        if best.is_null() || here && !named {
+            best = found;
+        }
+        named |= here;
+        // Without time for what follows, the whole check would not show.
+        if !more
+            || check.is_none() && (named || name.is_none())
+            || api.remaining()? < Duration::from_secs(10)
+        {
+            break;
+        }
+    }
+    Ok(best)
 }
 fn workflow_jobs(
     api: &Api<'_>,
@@ -956,6 +1017,7 @@ fn workflow_jobs(
                     .then(|| text(&row["completed_at"]))
                     .flatten(),
                 sha,
+                &excerpt::tail,
             ) {
                 Ok(s) if s.is_empty() => ("empty", None),
                 Ok(s) => ("available", Some(s)),

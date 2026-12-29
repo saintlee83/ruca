@@ -2,7 +2,7 @@
 //! Its files are only read, and the new bot starts nothing.
 mod files;
 
-use super::{Desktop, NewBot, Visit, controls, theme};
+use super::{BotPlace, Desktop, NewBot, Visit, controls, theme};
 use crate::{job::Job, picker, toast};
 use eframe::egui::{self, RichText, Ui};
 use files::{Files, Found};
@@ -234,7 +234,13 @@ impl Taken {
 }
 
 impl NewBot {
-    pub(super) fn start_import(&mut self, ctx: &egui::Context, sessions: &Store, folder: PathBuf) {
+    pub(super) fn start_import(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        catalog: &ruca_workspace::Store,
+        place: BotPlace,
+    ) {
         let role = self.role();
         let provider = self.provider;
         let settings = self.settings.clone();
@@ -244,8 +250,9 @@ impl NewBot {
         };
         let id = import.id;
         let facts: Vec<String> = import.facts.iter().map(|(_, fact)| fact.clone()).collect();
-        let store = sessions.clone();
+        let (store, catalog) = (sessions.clone(), catalog.clone());
         import.saving = Some(Job::start(ctx, move || {
+            let (_, folder) = place.owner(&catalog)?;
             let chats = store.chats()?;
             settings.validate(provider)?;
             chats.import_bot(id, &folder, provider, role, &facts)?;

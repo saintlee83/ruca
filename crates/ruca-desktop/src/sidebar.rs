@@ -72,7 +72,7 @@ use ruca_workspace::repo_hooks::Hooks;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
-use ruca_workspace::{Project, ProjectKind, Store, Workspace};
+use ruca_workspace::{Project, ProjectKind, Store, Workspace, reach};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -88,7 +88,8 @@ pub(crate) struct ProjectPage {
     pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
     /// It has worktrees only, and nothing goes into its own folder.
-    pub bare: bool,
+    /// None until its disk has said it.
+    pub bare: Option<bool>,
     pub name: String,
     pub base: String,
     pub base_picker: crate::settings::worktree_base::Picker,
@@ -496,18 +497,35 @@ pub(crate) struct Listing {
     /// What the `orca.yaml` of a Git project said.
     pub(crate) hooks: Option<Result<Hooks, String>>,
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
-    /// The open pull requests of the project's GitHub repository and when they were read.
-    /// A project without one, or one that could not be asked, has none.
+    /// The open pull requests of the project's GitHub repository and when they were read. They stay
+    /// while GitHub does not answer. A project without one, or one that may not be read, has none.
     pub(crate) pulls: std::sync::Arc<Reviews>,
     with_history: bool,
     pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<Reviews>>,
-    /// Kept when the worktrees change, so that GitHub is not asked again about the others.
-    answers: ruca_workspace::github::sidebar::Answers,
+    /// How many readings in a row GitHub did not answer, or not in full.
+    silent: usize,
     /// Why the project's worktrees could not be read, when they could not.
     pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
+    /// What Git's files said when it was read, if they said it.
+    marks: Option<listings::Marks>,
+    /// A look found it as it was. Then nothing else is in here.
+    unchanged: bool,
+    /// How long the reading took.
+    took: std::time::Duration,
+    /// The branches that GitHub was asked about last.
+    asked: Vec<listings::Asked>,
+    /// If there is something new to ask GitHub about: how old its last answer is before that.
+    news: Option<std::time::Duration>,
+}
+
+impl Listing {
+    /// None until the project was read once.
+    pub(crate) fn is_bare(&self) -> Option<bool> {
+        self.hooks.as_ref().map(|_| self.bare)
+    }
 }
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
@@ -875,6 +893,8 @@ pub(crate) struct NestedImport {
     found: Option<ruca_workspace::groups::Scan>,
     selected: std::collections::BTreeSet<PathBuf>,
     group: String,
+    /// Until they are in the list.
+    importing: Option<crate::job::Job<()>>,
 }
 
 /// A row of the project list: a group's header, or a project by its place in the list.
@@ -2012,6 +2032,7 @@ impl Desktop {
             found: None,
             selected: Default::default(),
             group: name,
+            importing: None,
         });
     }
 
@@ -2033,6 +2054,13 @@ impl Desktop {
                 }
             }
         }
+        if self.nested_imported(std::time::Duration::ZERO) {
+            return;
+        }
+        let Some(import) = &mut self.nested else {
+            return;
+        };
+        let importing = import.importing.is_some();
         let mut answer: Option<Option<bool>> = None;
         let modal = egui::Modal::new("nested-import".into())
             .frame(controls::dialog_frame(ctx))
@@ -2049,6 +2077,9 @@ impl Desktop {
                     }
                     return;
                 };
+                if importing {
+                    ui.disable();
+                }
                 let count = found.repositories.len();
                 let noun = if count == 1 { "repository" } else { "repositories" };
                 controls::dialog_body(ui, 150.0, |ui| {
@@ -2095,6 +2126,11 @@ impl Desktop {
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
+                    if importing {
+                        crate::motion::spinner(ui);
+                        ui.label("Importing…");
+                        return;
+                    }
                     if import.selected.is_empty() {
                         if controls::primary_button(ui, true, "Open as Folder").clicked() {
                             answer = Some(Some(false));
@@ -2113,32 +2149,46 @@ impl Desktop {
                     }
                 });
             });
-        if modal.should_close() {
+        if modal.should_close() && !importing {
             answer.get_or_insert(None);
         }
         let Some(answer) = answer else {
             return;
         };
-        let Some(import) = self.nested.take() else {
-            return;
-        };
         let Some(grouped) = answer else {
+            self.nested = None;
             return;
         };
-        let paths: Vec<PathBuf> = import.selected.into_iter().collect();
+        let (root, paths) = (import.root.clone(), import.selected.clone());
         if paths.is_empty() {
             // Nothing picked: the folder itself, as a folder.
-            self.next = Some(Navigation::AddProject(import.root));
+            self.nested = None;
+            self.next = Some(Navigation::AddProject(root));
             return;
         }
         let group = grouped.then(|| import.group.trim().to_owned());
-        match self
-            .store
-            .import_nested(&import.root, &paths, group.as_deref())
-        {
-            Ok(_) => self.next = Some(Navigation::Refresh),
+        let store = self.store.clone();
+        import.importing = Some(crate::job::Job::on(ctx, &import.root, move || {
+            let paths: Vec<PathBuf> = paths.into_iter().collect();
+            store
+                .import_nested(&root, &paths, group.as_deref())
+                .map(drop)
+        }));
+        self.nested_imported(crate::reach::glance());
+    }
+
+    /// Takes in that the repositories are in the list, or why not. Whether that ended.
+    fn nested_imported(&mut self, limit: std::time::Duration) -> bool {
+        let job = self.nested.as_ref().and_then(|n| n.importing.as_ref());
+        let Some(result) = job.and_then(|job| job.settle(limit)) else {
+            return false;
+        };
+        self.nested = None;
+        match result {
+            Ok(()) => self.next = Some(Navigation::Refresh),
             Err(e) => self.error = Some(e.to_string()),
         }
+        true
     }
 
     fn sidebar_header(&mut self, ui: &mut Ui) {
@@ -2462,19 +2512,13 @@ impl Desktop {
             );
         }
         if over
-            && let mut folders = ui.input(|i| {
+            && let dropped = ui.input(|i| {
                 let dropped = i.raw.dropped_files.iter();
-                let folders = dropped.filter_map(|file| file.path.clone());
-                folders.filter(|path| path.is_dir()).collect::<Vec<_>>()
+                dropped.filter_map(|f| f.path.clone()).collect::<Vec<_>>()
             })
-            && let Some(folder) = folders.pop()
+            && !dropped.is_empty()
         {
-            if folders.is_empty() {
-                self.next = Some(Navigation::AddProject(folder));
-            } else {
-                folders.push(folder);
-                self.add_projects(ui.ctx(), folders);
-            }
+            self.add_dropped(ui.ctx(), dropped);
         }
         let fill = RowFill {
             hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
@@ -3519,35 +3563,39 @@ impl Desktop {
                                         .desired_width(220.0),
                                 );
                                 crate::settings::named(field, "Search worktrees");
-                                let needle = search.to_lowercase();
-                                let mut any = false;
-                                for other in workspaces.iter().filter(|o| {
-                                    o.path != w.path && !descends_from(&o.path, &w.path, &parents)
-                                }) {
-                                    let title = card_title(other, metadata.get(&other.path));
-                                    if !title.to_lowercase().contains(&needle) {
-                                        continue;
+                                let needle = crate::search::fold(&search);
+                                // Beside the list there are the field and the edges of the menu.
+                                controls::menu_entries(ui, 72.0, |ui| {
+                                    let mut any = false;
+                                    for other in workspaces.iter().filter(|o| {
+                                        o.path != w.path
+                                            && !descends_from(&o.path, &w.path, &parents)
+                                    }) {
+                                        let title = card_title(other, metadata.get(&other.path));
+                                        if !crate::search::fold(title).contains(&needle) {
+                                            continue;
+                                        }
+                                        any = true;
+                                        let on = parent.as_ref() == Some(&other.path);
+                                        let label = if on {
+                                            format!("{title}  ·  Current")
+                                        } else {
+                                            title.to_owned()
+                                        };
+                                        if ui.selectable_label(on, label).clicked() {
+                                            parent_change =
+                                                Some((w.path.clone(), Some(other.path.clone())));
+                                            ui.close();
+                                        }
                                     }
-                                    any = true;
-                                    let on = parent.as_ref() == Some(&other.path);
-                                    let label = if on {
-                                        format!("{title}  ·  Current")
-                                    } else {
-                                        title.to_owned()
-                                    };
-                                    if ui.selectable_label(on, label).clicked() {
-                                        parent_change =
-                                            Some((w.path.clone(), Some(other.path.clone())));
-                                        ui.close();
+                                    if !any {
+                                        ui.label(
+                                            RichText::new("No matching eligible worktrees.")
+                                                .size(12.0)
+                                                .weak(),
+                                        );
                                     }
-                                }
-                                if !any {
-                                    ui.label(
-                                        RichText::new("No matching eligible worktrees.")
-                                            .size(12.0)
-                                            .weak(),
-                                    );
-                                }
+                                });
                                 ui.data_mut(|d| d.insert_temp(id, search));
                             });
                             if let Some(parent) = &parent {
@@ -3585,7 +3633,7 @@ impl Desktop {
                 let project = &self.projects[index];
                 self.sidebar_extras(ui, p, fill, project, &mut archive_change);
                 self.missing_rows(ui, p, fill, project, &mut forget);
-                self.unasked_pulls(ui, project);
+                self.missed_pulls(ui, &[project]);
             }
         }
         if self.settings.view.group != Group::Project
@@ -3595,10 +3643,11 @@ impl Desktop {
             self.sidebar_extras(ui, p, fill, project, &mut archive_change);
         }
         if self.settings.view.group != Group::Project {
+            let mut listed = vec![];
             for project in &self.projects {
                 if !excluded.iter().any(|path| Path::new(path) == project.path) {
+                    listed.push(project);
                     self.missing_rows(ui, p, fill, project, &mut forget);
-                    self.unasked_pulls(ui, project);
                     // Its workspaces can be missing here, and no header says why.
                     let text = format!("The disk of {} does not answer", project.name);
                     if self.readings.silent(&project.path).is_some()
@@ -3608,6 +3657,7 @@ impl Desktop {
                     }
                 }
             }
+            self.missed_pulls(ui, &listed);
         }
         let placement = drag.finish(ui, p, self);
         let mut picked = self.picked.clone();
@@ -4550,6 +4600,12 @@ impl Desktop {
             })
             .unwrap_or_default();
         let git = project.kind == ProjectKind::Git;
+        // Before the scripts, which need not ask a disk that is silent again.
+        let listing = self.listings.get(&project.path);
+        let bare = listing.and_then(Listing::is_bare).or_else(|| {
+            let of = project.clone();
+            reach::within(&project.path, move || of.is_bare()).ok()
+        });
         let hooks = git.then(|| self.project_hooks(&project));
         let setup = hooks.clone();
         let setup = setup.map(|hooks| setup::Editor::with(hooks, &self.settings, &project));
@@ -4581,10 +4637,7 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
-            bare: match self.listings.get(&project.path) {
-                Some(listing) if listing.hooks.is_some() => listing.bare,
-                _ => self.answers(&project).is_ok() && project.is_bare(),
-            },
+            bare,
             project,
             saved: None,
         };
@@ -4592,12 +4645,12 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter` or a `location`, the one chosen before stays. It runs Git.
+    /// Without a `base`, a `formatter` or a `location`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
         store: &Store,
         project: &Project,
         name: &str,
-        base: &str,
+        base: Option<&str>,
         formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
         location: Option<&str>,
@@ -4633,9 +4686,11 @@ impl Desktop {
                     store.set_worktree_folder(&project.path, folder.as_deref())?;
                 }
             }
-            let base = (!base.is_empty()).then_some(base);
-            if settings.base_ref.as_deref() != base {
-                store.set_base(&project.path, base)?;
+            if let Some(base) = base {
+                let base = (!base.is_empty()).then_some(base);
+                if settings.base_ref.as_deref() != base {
+                    store.set_base(&project.path, base)?;
+                }
             }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
                 store.sparse_preset(&project.path, name, None)?;

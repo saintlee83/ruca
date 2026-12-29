@@ -1,5 +1,7 @@
 //! What the `ruca` command line asks of this window: tabs to open and panes to act on.
 
+mod create;
+
 use crate::{
     Desktop, Page, ProjectKind, Tab,
     document::Document,
@@ -38,6 +40,7 @@ pub(crate) struct Requests {
 enum Found {
     Opening(Opening),
     Unopened(Command, Unopened),
+    Created(Box<create::Created>),
 }
 
 /// The workspace a command for panes is about, which this window had not opened.
@@ -103,6 +106,16 @@ fn project_of(store: &Store, workspace: &Path) -> io::Result<Project> {
             };
             io::Error::other(format!("{} {why}", workspace.display()))
         })
+}
+
+fn pane_title(title: &str) -> Result<&str, String> {
+    let title = title.trim();
+    if title.chars().any(char::is_control) || title.chars().count() > TITLE_LIMIT {
+        return Err(format!(
+            "A pane title is one line of up to {TITLE_LIMIT} characters."
+        ));
+    }
+    Ok(title)
 }
 
 fn missing(pane: &Pane) -> String {
@@ -216,9 +229,10 @@ impl Desktop {
                     Ok(Found::Opening(opening)) => {
                         self.open_from_cli(ctx, opening).map(|message| Done {
                             message,
-                            terminal: None,
+                            ..Default::default()
                         })
                     }
+                    Ok(Found::Created(created)) => self.show_created(*created),
                 };
                 (id, result)
             } else {
@@ -273,6 +287,36 @@ impl Desktop {
                         instance.commands.checking = Some((id, job));
                         continue;
                     }
+                    Ok(Command::RunAutomation { id: schedule }) => {
+                        let requests = instance.requests.clone();
+                        // The caller hears how it began from the job, which a closing window
+                        // waits for. The page does not show an error the user has not caused.
+                        self.start_run(
+                            ctx,
+                            move |chats| chats.schedule_by_id(schedule),
+                            move |started| {
+                                let reply = started.map_err(|e| e.to_string()).map(|()| Done {
+                                    message: "Started a run.".to_owned(),
+                                    ..Default::default()
+                                });
+                                desktop::answer(&requests, id, &reply)
+                            },
+                        );
+                        continue;
+                    }
+                    Ok(Command::Create {
+                        worktree,
+                        title,
+                        argv,
+                    }) => match self.create_from_cli(ctx, worktree, title, argv) {
+                        Err(why) => (id, Err(why)),
+                        Ok(job) => {
+                            if let Some(instance) = &mut self.instance {
+                                instance.commands.checking = Some((id, job));
+                            }
+                            continue;
+                        }
+                    },
                     Ok(command) => {
                         if let Some(pane) = self.unopened(&command) {
                             let owners = self.terminal_owners();
@@ -314,11 +358,7 @@ impl Desktop {
             What::File(file) => file.path.display().to_string(),
             What::Diff(target) => format!("diff for {}", target.path),
         };
-        // Added by the command line since this window last read the catalog.
-        if !self.projects.iter().any(|p| p.path == opening.project.path) {
-            self.projects.push(opening.project.clone());
-            self.listings_stale = true;
-        }
+        self.know(&opening.project);
         if opening.focus {
             self.open_in_front(ctx, opening)?;
             bring_forward(ctx);
@@ -330,6 +370,14 @@ impl Desktop {
         } else {
             format!("Opened {name}.")
         })
+    }
+
+    /// One can have been added by the command line since this window last read the catalog.
+    fn know(&mut self, project: &Project) {
+        if !self.projects.iter().any(|p| p.path == project.path) {
+            self.projects.push(project.clone());
+            self.listings_stale = true;
+        }
     }
 
     fn open_in_front(&mut self, ctx: &egui::Context, opening: Opening) -> Result<(), String> {
@@ -502,7 +550,12 @@ impl Desktop {
             | Command::Close { pane, .. }
             | Command::SetPaneTitle { pane, .. } => pane.clone(),
             Command::CloseAll { worktree } => Pane::ActiveIn(worktree.clone()),
-            Command::Show | Command::OpenFile { .. } | Command::OpenDiff { .. } => return None,
+            Command::Show
+            | Command::OpenFile { .. }
+            | Command::OpenDiff { .. }
+            | Command::Create { .. }
+            | Command::RunAutomation { .. }
+            | Command::List { .. } => return None,
         };
         let open = match &pane {
             Pane::Terminal(id) => {
@@ -575,7 +628,18 @@ impl Desktop {
         const GONE: &str = "The terminal pane is gone.";
         let (message, terminal) = match command {
             // Answered by the caller, off the UI thread.
-            Command::OpenFile { .. } | Command::OpenDiff { .. } => unreachable!(),
+            Command::OpenFile { .. }
+            | Command::OpenDiff { .. }
+            | Command::Create { .. }
+            | Command::RunAutomation { .. } => {
+                unreachable!()
+            }
+            Command::List { worktree } => {
+                return Ok(Done {
+                    terminals: self.terminals_of(&worktree),
+                    ..Default::default()
+                });
+            }
             Command::Show => {
                 #[cfg(target_os = "macos")]
                 crate::lifecycle::show_behind();
@@ -602,12 +666,7 @@ impl Desktop {
                 (format!("Sent input to terminal {id}."), Some(id))
             }
             Command::SetPaneTitle { pane, title } => {
-                let title = title.trim();
-                if title.chars().any(char::is_control) || title.chars().count() > TITLE_LIMIT {
-                    return Err(format!(
-                        "A pane title is one line of up to {TITLE_LIMIT} characters."
-                    ));
-                }
+                let title = pane_title(&title)?;
                 let (workspace, id) = self.pane_from_cli(pane)?;
                 self.terminal_from_cli(&workspace, id).ok_or(GONE)?.name =
                     (!title.is_empty()).then(|| title.to_owned());
@@ -646,7 +705,11 @@ impl Desktop {
                 (format!("Closed {} terminal tabs.", keys.len()), None)
             }
         };
-        Ok(Done { message, terminal })
+        Ok(Done {
+            message,
+            terminal,
+            ..Default::default()
+        })
     }
 
     /// The window itself closes nothing more while it asks about one.

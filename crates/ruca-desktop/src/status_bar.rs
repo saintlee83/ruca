@@ -288,7 +288,18 @@ impl Desktop {
     pub(crate) fn wants_awake(&self) -> bool {
         match self.settings.keep_awake.as_str() {
             "on" => true,
-            "auto" => self.benches.keys().any(|path| self.session_marks(path).0),
+            "auto" => {
+                // A chat without a tab that only asks needs no computer that stays awake.
+                let mut terminals = self.benches.values().flat_map(|tabs| tabs.terminals());
+                terminals.any(|split| split.leaves().iter().any(|pane| pane.working))
+                    || self
+                        .benches
+                        .keys()
+                        .any(|path| self.native_session_marks(path).0)
+                    || self
+                        .unopened_agents()
+                        .any(|(.., row)| row.status == "Working")
+            }
             _ => false,
         }
     }

@@ -287,7 +287,11 @@ impl Chats {
                 "Rewording or forgetting a fact requires its original text",
             ));
         }
-        self.bot(bot)?;
+        if schedule::local::workspace_helper(&self.bot(bot)?.role) && new.is_some() {
+            return Err(invalid(
+                "The automations of a workspace keep no memory. Write it into the automation's prompt.",
+            ));
+        }
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let bot = bot.to_string();

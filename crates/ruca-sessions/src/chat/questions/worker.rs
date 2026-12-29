@@ -6,7 +6,7 @@ use super::{
 };
 use crate::chat::{
     Conversation, RESULT_LIMIT, claude_said, codex_server::FRAME_LIMIT, context_usage, decided,
-    limits, live, mcp_servers, rewind, steps, stopped, usage, wire,
+    limits, live, mcp_servers, rewind, signed_out, steps, stopped, usage, wire,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -281,6 +281,7 @@ impl Turn<'_> {
         let mut capture = usage::Capture::default();
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut limit = limits::Detector::default();
+        let mut signed_out = signed_out::Detector::default();
         let mut taken = Vec::new();
         let decided = decided::Tracker {
             db: &self.chats.db,
@@ -317,6 +318,7 @@ impl Turn<'_> {
             }
             context.observe(Provider::Claude, &frame);
             limit.observe(Provider::Claude, &frame);
+            signed_out.observe(Provider::Claude, &frame);
             self.chats
                 .turn_reached(self.sid, &frame, self.home.as_deref())?;
             match kind {
@@ -356,9 +358,12 @@ impl Turn<'_> {
                     if frame["is_error"] != false || frame["subtype"] != "success" {
                         let text = frame["result"].as_str().unwrap_or("");
                         limit.record(self.chats, Provider::Claude, self.sid, text);
-                        return Err(io::Error::other(
-                            "Claude did not complete the interactive turn",
-                        ));
+                        let failed = "Claude did not complete the interactive turn";
+                        // The words of any other failure stay out of this one.
+                        return Err(match signed_out.explain(io::Error::other(text)) {
+                            error if signed_out::is(&error) => error,
+                            _ => io::Error::other(failed),
+                        });
                     }
                     let result = frame["result"]
                         .as_str()

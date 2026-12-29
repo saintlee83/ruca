@@ -49,6 +49,7 @@ pub mod local_base;
 #[cfg(feature = "managed-skills")]
 pub mod managed_skills;
 pub mod manifest_tools;
+pub mod own_skill;
 pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;

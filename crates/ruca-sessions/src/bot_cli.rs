@@ -6,66 +6,14 @@ use ruca_sessions::{
     chat::{
         Chats, Provider,
         bots::{Role, inbox::TreeQuery},
-        schedule::{Options, Precheck},
+        schedule::{
+            Options,
+            flags::{RunOptions, clock},
+            local::BotTarget,
+        },
     },
 };
 use std::{env, io, path::PathBuf};
-
-#[derive(clap::Args)]
-pub struct RunOptions {
-    /// Minutes a run may start late after this computer was off or asleep, up to 2880. New
-    /// schedules use 720.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=2880))]
-    missed_run_grace_minutes: Option<u32>,
-    /// Shell command that must exit with 0 before a scheduled run starts. Pass "" to remove it.
-    #[arg(long)]
-    precheck: Option<String>,
-    /// Seconds before the precheck is stopped and the run is skipped (default 60).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(ruca_sessions::chat::schedule::options::MAX_PRECHECK_SECONDS)))]
-    precheck_timeout: Option<u32>,
-    /// Extra options for the agent, such as "--model opus". Pass "" to remove them.
-    #[arg(long, allow_hyphen_values = true)]
-    extra_agent_args: Option<String>,
-    /// Continue the last run's conversation instead of starting a new one each time.
-    #[arg(long, conflicts_with = "fresh_session")]
-    reuse_session: bool,
-    /// Start a new conversation for every run. This is the default.
-    #[arg(long)]
-    fresh_session: bool,
-}
-
-impl RunOptions {
-    /// What was not passed stays as it is.
-    fn apply(self, mut options: Options) -> io::Result<Options> {
-        options.grace_minutes = self.missed_run_grace_minutes.or(options.grace_minutes);
-        let filled = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-        if let Some(command) = self.precheck {
-            let timeout_seconds = options.precheck.map_or(60, |p| p.timeout_seconds);
-            options.precheck = filled(command).map(|command| Precheck {
-                command,
-                timeout_seconds,
-            });
-        }
-        if let Some(seconds) = self.precheck_timeout {
-            options
-                .precheck
-                .as_mut()
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "--precheck-timeout requires --precheck",
-                    )
-                })?
-                .timeout_seconds = seconds;
-        }
-        if let Some(args) = self.extra_agent_args {
-            options.extra_args = filled(args);
-        }
-        options.reuse_session =
-            self.reuse_session || (options.reuse_session && !self.fresh_session);
-        Ok(options)
-    }
-}
 
 #[derive(Subcommand)]
 pub enum BotAction {
@@ -257,6 +205,7 @@ pub enum BotAction {
         options: RunOptions,
     },
     /// Change a schedule's missed-run grace, precheck, extra agent arguments or session reuse. Other settings stay.
+    /// A workspace's automation goes off until its user switches it on in the window.
     ScheduleOptions {
         schedule: Uuid,
         #[command(flatten)]
@@ -385,20 +334,7 @@ fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io
         "hourly" => return Ok("FREQ=HOURLY;BYMINUTE=0".into()),
         _ => return Ok(raw),
     };
-    let time = time.as_deref().unwrap_or("09:00");
-    let (hour, minute) = time
-        .split_once(':')
-        .filter(|(h, m)| h.len() <= 2 && m.len() == 2)
-        .ok_or_else(|| bad("expected a 24-hour time HH:MM"))?;
-    let digits = |s: &str, max: u8| {
-        s.bytes()
-            .all(|ch| ch.is_ascii_digit())
-            .then(|| s.parse::<u8>().ok())
-            .flatten()
-            .filter(|n| *n <= max)
-    };
-    let hour = digits(hour, 23).ok_or_else(|| bad("invalid calendar hour"))?;
-    let minute = digits(minute, 59).ok_or_else(|| bad("invalid calendar minute"))?;
+    let (hour, minute) = clock(time.as_deref())?;
     Ok(format!("{frequency};BYHOUR={hour};BYMINUTE={minute}"))
 }
 
@@ -413,6 +349,18 @@ pub enum ComposioTools {
     },
     /// Remove this bot and user's selection.
     Clear,
+}
+
+/// A workspace's automations are its user's and no bot's. What a command writes there stays off
+/// until the user switches it on in the window, so nothing here may start or resume one.
+fn not_a_workspace_s(chats: &Chats, bot: Uuid) -> io::Result<()> {
+    if BotTarget::capture(&chats.bot(bot)?)?.is_workspace_helper() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "This automation belongs to a workspace and not to a bot. Its user switches it on in Ruca, on the Automations page. `ruca automation` creates and edits those of a workspace.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
@@ -487,6 +435,7 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             chat,
             options,
         } => {
+            not_a_workspace_s(&chats, id)?;
             let options = options.apply(Options::default())?;
             let chat = chats.calling_chat(id, chat)?;
             let create = |chats: &Chats| match (every_seconds, schedule) {
@@ -511,7 +460,7 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
         }
         BotAction::ScheduleOptions { schedule, options } => {
             let options = options.apply(chats.schedule_by_id(schedule)?.options)?;
-            let saved = chats.set_schedule_options(schedule, &options)?;
+            let saved = chats.propose_schedule_options(schedule, &options)?;
             println!("{}", serde_json::to_string_pretty(&saved)?);
         }
         BotAction::Trigger {
@@ -520,10 +469,13 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             on,
             subject,
             disabled,
-        } => println!(
-            "{}",
-            chats.register_event_trigger(id, &saved, &on, subject.as_deref(), !disabled)?
-        ),
+        } => {
+            not_a_workspace_s(&chats, id)?;
+            println!(
+                "{}",
+                chats.register_event_trigger(id, &saved, &on, subject.as_deref(), !disabled)?
+            )
+        }
         BotAction::Triggers { bot } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.event_triggers(bot)?)?
@@ -584,7 +536,13 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             println!("{}", serde_json::to_string_pretty(&chats.schedules(bot)?)?)
         }
         BotAction::Disable { schedule } => chats.set_schedule_enabled(schedule, false)?,
-        BotAction::Enable { schedule } => chats.set_schedule_enabled(schedule, true)?,
+        BotAction::Enable { schedule } => {
+            // It can also be the ID of an event trigger.
+            if let Ok(job) = chats.schedule_by_id(schedule) {
+                not_a_workspace_s(&chats, job.bot)?;
+            }
+            chats.set_schedule_enabled(schedule, true)?
+        }
         BotAction::Register {
             name,
             purpose,

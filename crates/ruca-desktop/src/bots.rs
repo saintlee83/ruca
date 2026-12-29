@@ -29,6 +29,7 @@ pub(crate) use catalog::Catalog;
 pub(crate) use editor::NewBot;
 pub(crate) use picture::Pictures;
 pub(crate) use preferences::Preferences;
+use visit::BotPlace;
 pub(crate) use visit::Visit;
 
 use crate::{
@@ -54,10 +55,10 @@ pub(crate) fn enabled(ctx: &egui::Context) -> bool {
 }
 
 pub(crate) fn user_bot(bot: &Bot) -> bool {
-    bot.role.name != AUTOMATIONS
+    !ruca_sessions::chat::schedule::local::workspace_helper(&bot.role)
 }
 
-/// The bots the Automations page keeps for itself, left out of the list.
+/// The name of the bots that the Automations page keeps for itself.
 const AUTOMATIONS: &str = ruca_sessions::chat::schedule::local::WORKSPACE_BOT;
 
 /// Ruca's bot templates, by Orca's categories: name, category, and what the bot does.

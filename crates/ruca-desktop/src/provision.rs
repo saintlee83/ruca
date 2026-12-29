@@ -1,7 +1,7 @@
 //! A repository being cloned or created for the add project dialog.
 use crate::{AddStep, Desktop, Form, Navigation, controls, job::Job, toast};
 use eframe::egui;
-use ruca_workspace::{CloneProgress, CloneTargetCheck, Project, ProjectKind};
+use ruca_workspace::{CloneProgress, CloneTargetCheck, Project, ProjectKind, reach};
 use std::{
     io,
     path::PathBuf,
@@ -13,6 +13,7 @@ use std::{
 };
 
 pub(crate) mod adding;
+pub(crate) mod looking;
 
 pub(crate) struct Provision {
     job: Job<Made>,
@@ -172,6 +173,8 @@ impl Desktop {
                 }
                 parent => typed_folder(parent)?,
             };
+            // No other repository is set up until this ends.
+            reach::answers(&folder)?;
             let name = name.trim();
             let Some(heard) = heard else {
                 let target = folder.join(name);

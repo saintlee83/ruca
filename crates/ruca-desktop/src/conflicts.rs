@@ -274,10 +274,8 @@ impl Shown {
                     error.to_string()
                 } else if conflict.is_none() {
                     "This file was deleted.".into()
-                } else if shown.choices().next().is_some() {
-                    "This file is not in the workspace.".into()
                 } else {
-                    "This file is not in the workspace. To settle the conflict, put it back, or remove it with git rm in a terminal.".into()
+                    "This file is not in the workspace.".into()
                 });
                 return Ok((shown, None));
             }
@@ -321,10 +319,22 @@ impl Shown {
             Err(_) if meta.is_symlink() => {
                 Err("This is a link, which has no text to compare.".into())
             }
-            Err(_) if meta.is_dir() => Err("A folder is now where this file was.".into()),
+            Err(_) if meta.is_dir() => {
+                let mut told = "A folder is now where this file was.".to_owned();
+                if conflict.is_some() {
+                    told +=
+                        " To settle the conflict, move the folder away or give it another name.";
+                }
+                Err(told)
+            }
             Err(error) => Err(error.to_string()),
         };
         Ok((shown, opened))
+    }
+
+    /// A folder is in its place, which has to go before anything is decided.
+    fn replaced(&self) -> bool {
+        self.stamp.is_some() && !self.present
     }
 
     /// Whether this can settle the conflict, as far as it does not depend on the file's text.
@@ -332,6 +342,7 @@ impl Shown {
         self.conflict.as_ref().is_some_and(|conflict| {
             !conflict.submodule
                 && ruca_workspace::comparison::file::valid_path(&self.path)
+                && !self.replaced()
                 && choice.allowed_for(conflict.code, self.present)
         })
     }
@@ -359,7 +370,7 @@ impl Shown {
         let conflict = self
             .conflict
             .as_ref()
-            .filter(|conflict| !conflict.submodule);
+            .filter(|conflict| !conflict.submodule && !self.replaced());
         match conflict.map(|conflict| conflict.code) {
             Some("DU") => {
                 return format!(
@@ -377,6 +388,9 @@ impl Shown {
             }
             Some("UU" | "AA") if self.text.is_err() && self.present && !self.marked => {
                 "Git could not combine the two sides. Marking this resolved keeps the file as it is now in the workspace."
+            }
+            Some("UU" | "AA") if !self.present => {
+                "Both sides have this file. Put it back to use it, or keep it deleted."
             }
             None if self.text.is_ok() => "Git no longer has this file in conflict.",
             _ if self.text.is_ok() && !self.marked => NONE_LEFT,

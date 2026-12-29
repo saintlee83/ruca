@@ -32,6 +32,10 @@ pub(super) fn provider_environment(cmd: &mut Command) {
             cmd.env(key, value);
         }
     }
+    // Without the profile's name, Ruca's commands would change another one.
+    if let Some(path) = env::var_os("PATH") {
+        cmd.env("PATH", crate::own_programs::taken_back(path));
+    }
 }
 
 /// An agent's program in the environment of its turn, for the turn and for what is asked beside it.
