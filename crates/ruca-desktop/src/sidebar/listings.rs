@@ -568,7 +568,14 @@ impl Desktop {
             .listings
             .values()
             .any(|row| row.pulls.silence().is_some());
-        let in_view = if silent && used {
+        let now = Instant::now();
+        // How long until GitHub is asked about something new.
+        let until_news = |row: &Listing| {
+            let age = now.saturating_duration_since(row.pulls_at?);
+            Some(row.news?.saturating_sub(age))
+        };
+        let news = |row: &Listing| until_news(row).is_some_and(|wait| wait.is_zero());
+        let in_view = if silent && used || self.listings.values().any(news) {
             self.pulls_in_view()
         } else {
             vec![]
@@ -596,22 +603,22 @@ impl Desktop {
             }
             let known = !history || row.with_history;
             if let Some(wait) = row.asks_again().filter(|_| known) {
-                if !in_view.contains(&project.path) {
+                if !used || !in_view.contains(&project.path) {
                     continue;
                 }
                 if !wait.is_zero() {
                     next = Some(next.map_or(wait, |next| next.min(wait)));
                     continue;
                 }
-            } else if let Some(at) = row.pulls_at.filter(|_| known) {
-                let mut hidden = self.settings.hidden_projects.iter();
-                let hidden = hidden.any(|path| Path::new(path) == project.path);
-                let Some(age) = row.news.filter(|_| !hidden) else {
+            } else if row.pulls_at.is_some() && known {
+                let Some(wait) = until_news(row) else {
                     continue;
                 };
-                let wait = age.saturating_sub(at.elapsed());
                 if !wait.is_zero() {
                     next = Some(next.map_or(wait, |next| next.min(wait)));
+                    continue;
+                }
+                if !in_view.contains(&project.path) {
                     continue;
                 }
             }

@@ -16,6 +16,9 @@ const EVERY: Duration = Duration::from_secs(300);
 /// How old GitHub's last answer is before it is asked about a branch that is new here or on the
 /// remote. For a commit that is only here, it is [`PULLS_FRESH`].
 const NEWS: Duration = Duration::from_secs(60);
+/// How many seconds a press counts. The system can keep its end for itself, as after the window was
+/// moved by its title bar, and then the button is down for egui until the next click.
+const PRESS: f64 = 60.0;
 
 #[derive(Default)]
 pub(super) struct Looks {
@@ -173,7 +176,11 @@ impl Desktop {
             || self.renaming.is_some()
             || self.ordering.is_some()
             || egui::Popup::is_any_open(ctx)
-            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
+            || ctx.input(|i| {
+                let began = i.pointer.press_start_time();
+                let lately = began.is_none_or(|at| i.time - at < PRESS);
+                i.pointer.any_down() && lately || i.pointer.any_released()
+            })
     }
 
     /// Whether Ruca itself is changing the project, and shows what comes of it at the end.
@@ -261,8 +268,10 @@ impl Desktop {
     pub(super) fn follows(&mut self, project: &Path, known: &Known, row: &mut Listing) -> bool {
         let open = self.project.as_ref().is_some_and(|p| p.path == project);
         let listed = self.projects.iter().find(|p| p.path == project);
-        let same = listed.is_some_and(|project| self.known_of(project) == *known);
-        if !same || self.listings_stale || open && (self.rows_stale || self.rows_job.is_some()) {
+        // What Ruca is making or deleting itself is there in part only.
+        let same = listed
+            .is_some_and(|project| self.known_of(project) == *known && !self.changing(project));
+        if !same || self.listings_stale {
             self.readings.looks.notice(project);
             return false;
         }
@@ -283,6 +292,14 @@ impl Desktop {
             && !row.workspaces.iter().any(is_open)
         {
             let open = self.workspaces[at].clone();
+            let told = matches!(&self.readings.looks.kept, Some((_, path)) if *path == open.path);
+            if !told && !row.archived.iter().any(is_open) {
+                self.error = Some(format!(
+                    "The workspace {} was removed. Its tabs and terminals stay until you open \
+                     another one.",
+                    open.path.display()
+                ));
+            }
             row.archived.retain(|w| !is_open(w));
             (row.left_out.missing).retain(|row| !is_open(&row.workspace));
             self.readings.looks.kept = Some((project.to_owned(), open.path.clone()));

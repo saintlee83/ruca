@@ -250,6 +250,47 @@ fn a_look_from_before_an_action_does_not_undo_it() -> io::Result<()> {
 }
 
 #[test]
+fn a_look_shows_nothing_that_ruca_is_still_making() -> io::Result<()> {
+    use crate::creation::{Opening, Progress};
+    let mut f = Fixture::new()?;
+    for name in ["open", "other"] {
+        let path = f.root.join(name);
+        let project = f.app.store.get(&path)?;
+        let known = Arc::new(f.app.known_of(&project));
+        let shown = f.cards(name);
+        let new = f.root.join(format!("{name}-new"));
+        git(&path, &["worktree", "add", "-q", new.to_str().unwrap()])?;
+        let found = read(&f.app.store, &project)?;
+        let job = Job::start(&f.ctx, move || Ok(found));
+        f.app.readings.start(path.clone(), job, Default::default());
+        f.app.readings.running.get_mut(&path).unwrap().look = Some(known);
+        let (opening, argv, title) = Opening::prepare(None, None, None, vec![]);
+        let (held, wait) = std::sync::mpsc::channel::<()>();
+        f.app.creation = Some(crate::Creation {
+            gone: vec![],
+            project,
+            branch: format!("{name}-new"),
+            progress: Progress::default(),
+            opening,
+            argv,
+            title,
+            result: Job::start(&f.ctx, move || {
+                let _ = wait.recv();
+                Err(io::Error::other("ended"))
+            }),
+        });
+        f.until(|app| app.readings.idle());
+        assert_eq!(f.cards(name), shown);
+        // Once it is made, the next look has it.
+        drop(held);
+        f.app.creation = None;
+        f.rest();
+        assert_eq!(f.cards(name).len(), shown.len() + 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_open_workspace_stays_with_its_text_until_another_one_is_opened() -> io::Result<()> {
     let mut f = Fixture::new()?;
     let topic = f.root.join("open-topic");
@@ -269,14 +310,23 @@ fn the_open_workspace_stays_with_its_text_until_another_one_is_opened() -> io::R
     assert_eq!(f.cards("open"), pairs(&shown));
     assert_eq!(f.app.workspace, Some(topic));
     assert!(f.app.has_edits() && f.app.next.is_none());
+    // What is typed there is written nowhere, and stays.
+    let explorer = f.app.explorer.as_mut().unwrap();
+    assert!(explorer.save_all(true, None, None, |_, _| ()).is_err());
+    assert!(f.app.has_edits() && !f.root.join("open-topic").exists());
+    // It is said once.
+    let said = f.app.error.take().unwrap();
+    assert!(said.contains("open-topic was removed"), "{said}");
     // Looks that find nothing new do not ask Git because of it.
     assert!(!f.turn_ends("open"));
+    git(&project, &["switch", "-q", "main"])?;
+    assert!(f.turn_ends("open") && f.app.error.is_none());
     f.app.explorer.as_mut().unwrap().documents[0].discard();
     f.app.select_workspace(project.clone());
     f.app.saves.clear();
     f.app.load_listings(&f.ctx);
     f.rest();
-    assert_eq!(f.cards("open"), pairs(&shown[..1]));
+    assert_eq!(f.cards("open"), pairs(&[("open", "main")]));
     assert_eq!(f.app.workspace, Some(project));
     Ok(())
 }
@@ -332,12 +382,30 @@ fn nothing_moves_under_a_press_a_menu_or_a_name_that_is_typed() -> io::Result<()
         assert!(Instant::now() < deadline);
         frame(app, vec![]);
     }
+    // The end of a press that moves the window never comes.
+    git(&f.root.join("open"), &["switch", "-q", "main"])?;
+    frame(app, vec![press(true)]);
+    app.notice_open_project();
+    for _ in 0..100 {
+        frame(app, vec![]);
+    }
+    assert_eq!(branch(app), "feature");
+    let later = egui::RawInput {
+        time: Some(f.ctx.input(|i| i.time) + PRESS),
+        ..Default::default()
+    };
+    let _ = f.ctx.run(later, |ctx| app.load_listings(ctx));
+    while branch(app) != "main" {
+        assert!(Instant::now() < deadline);
+        frame(app, vec![]);
+    }
     Ok(())
 }
 
 #[test]
 fn github_is_asked_about_new_branches_and_pushes_after_a_pause() -> io::Result<()> {
     let mut f = Fixture::new()?;
+    f.app.sidebar_open = true;
     let (path, folder) = (f.root.join("other"), f.root.join("other-topic"));
     git(&path, &["init", "-q", "--bare", "../remote"])?;
     git(&path, &["remote", "add", "origin", "../remote"])?;
@@ -354,10 +422,14 @@ fn github_is_asked_about_new_branches_and_pushes_after_a_pause() -> io::Result<(
     asked(&mut f, Duration::ZERO);
     assert!(!f.turn_ends("other-topic"));
     assert_eq!(news(&f), (None, false));
+    // A look leaves what the cards say of pull requests, also what Ruca put there itself.
+    let row = f.app.listings.get_mut(&path).unwrap();
+    Arc::make_mut(&mut row.pulls).unasked = 7;
     // Nobody else knows the commit yet, so there is time.
     git(&folder, &["commit", "-qm", "two", "--allow-empty"])?;
     assert!(f.turn_ends("other-topic"));
     assert_eq!(news(&f), (Some(PULLS_FRESH), false));
+    assert_eq!(f.app.listings[&path].pulls.unasked, 7);
     git(&folder, &["push", "-q", "origin", "other-topic"])?;
     assert!(f.turn_ends("other-topic"));
     assert_eq!(news(&f), (Some(NEWS), false));
@@ -372,6 +444,11 @@ fn github_is_asked_about_new_branches_and_pushes_after_a_pause() -> io::Result<(
     f.app.load_listings(&f.ctx);
     assert_eq!(news(&f), (Some(NEWS), false));
     f.app.settings.hidden_projects.clear();
+    // Nor is it in view while it is folded.
+    f.app.collapsed.insert(path.clone());
+    f.app.load_listings(&f.ctx);
+    assert_eq!(news(&f), (Some(NEWS), false));
+    f.app.collapsed.clear();
     f.until(|app| app.listings[&path].news.is_none() && app.listings[&path].pulls_job.is_none());
     assert!(f.app.listings[&path].pulls_at.unwrap().elapsed() < NEWS);
     Ok(())
@@ -416,6 +493,42 @@ fn the_end_of_a_command_and_of_a_turn_in_a_closed_chat_are_noticed() -> io::Resu
     .unwrap();
     assert_eq!(poll(app), [f.root.join("other")]);
     assert!(poll(app).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_was_stopped_is_noticed() -> io::Result<()> {
+    let mut f = Fixture::new()?;
+    let topic = f.root.join("other-topic");
+    let chat = f.app.sessions.chats()?.create(&topic, Provider::Codex)?;
+    let db = f.root.join("profile/sessions/chats.sqlite3");
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute(
+        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'running','Go',?)",
+        rusqlite::params![
+            chat.to_string(),
+            Uuid::new_v4().to_string(),
+            crate::sidebar::now_ms()
+        ],
+    )
+    .unwrap();
+    let tabs = Tabs::new(vec![Tab::Conversation(chat, "Go".into())], 0);
+    f.app.benches.insert(topic.clone(), tabs);
+    let until = |app: &mut Desktop, working: bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.native_session_marks(&topic).0 != working {
+            assert!(Instant::now() < deadline);
+            app.poll_chat_activity(&f.ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.readings.looks.noticed.keys().cloned().collect()
+    };
+    let noticed: Vec<PathBuf> = until(&mut f.app, true);
+    assert!(noticed.is_empty());
+    // It has no time at which it finished, as its worker ends with it.
+    db.execute("UPDATE turns SET state='interrupted'", [])
+        .unwrap();
+    assert_eq!(until(&mut f.app, false), [f.root.join("other")]);
     Ok(())
 }
 

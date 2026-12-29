@@ -106,6 +106,17 @@ impl Marks {
         };
         if let Some(name) = branch.filter(|name| inside(name)) {
             commit = small(data.join(&*name));
+            // One branch can stand for another, as an old `master` does for `main`.
+            let other = commit
+                .as_deref()
+                .and_then(|text| text.strip_prefix(b"ref: "));
+            let other = other.map(String::from_utf8_lossy);
+            let other = other
+                .filter(|name| inside(name))
+                .map(|name| small(data.join(&*name)));
+            if let (Some(commit), Some(Some(other))) = (&mut commit, other) {
+                commit.extend(other);
+            }
             if let Some(branch) = name.strip_prefix("refs/heads/") {
                 let remotes = fs::read_dir(data.join("refs/remotes"))
                     .into_iter()
@@ -171,6 +182,12 @@ mod tests {
         assert!(changes(&topic, &["switch", "-q", "--detach"])?);
         assert!(changes(&repo, &["worktree", "remove", "../topic"])?);
         assert!(!changes(&repo, &["status"])?);
+        // A branch that stands for another one is where that is.
+        let alias = ["symbolic-ref", "refs/heads/old", "refs/heads/side/way"];
+        assert!(!changes(&repo, &alias)?);
+        assert!(changes(&repo, &["symbolic-ref", "HEAD", "refs/heads/old"])?);
+        assert!(changes(&repo, &["commit", "-qm", "five", "--allow-empty"])?);
+        assert!(changes(&repo, &["commit", "-qm", "six", "--allow-empty"])?);
         let marks = Marks::read(&repo)?.unwrap();
         git(&repo, &["worktree", "add", "-q", "../again", "topic"])?;
         fs::remove_dir_all(root.join("again"))?;
