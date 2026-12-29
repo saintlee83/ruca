@@ -173,8 +173,6 @@ impl Chats {
         }
         let complete = refresh_index(&tx)?;
         let (_, generation, _) = search_control::control(&tx)?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS chat_search_identity(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
-            INSERT OR IGNORE INTO chat_search_identity(id,token) VALUES(1,lower(hex(randomblob(16))));").map_err(db_err)?;
         let incarnation: String = tx
             .query_row(
                 "SELECT token FROM chat_search_identity WHERE id=1",
@@ -215,7 +213,7 @@ impl Chats {
         };
         let needle: String = query.chars().take(512).collect();
         let query_cut = needle.len() != query.len();
-        let phrase = format!("\"{}\"", needle.replace('"', "\"\""));
+        let phrase = phrase(&needle);
         let mut hits = Vec::new();
         let mut clipped = false;
         let mut omitted_snippets = 0;

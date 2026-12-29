@@ -6,7 +6,6 @@ use super::*;
 use crate::db_err;
 use ruca_workspace::redact;
 use std::collections::HashMap;
-use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 const FILE: &str = "outside-search.sqlite3";
 /// Who brings sessions into the copy locks this.
@@ -474,22 +473,6 @@ fn taken_out(tx: &Transaction<'_>, size: u64) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
-}
-
-/// Hangul and accents in one character each, as they are typed. A name from a Mac's disk can have
-/// them in parts, which are other letters to SQLite.
-fn composed(text: String) -> String {
-    if is_nfc(&text) {
-        return text;
-    }
-    text.nfc().collect()
-}
-
-/// The user's words as FTS5 takes them, so that none of them is an operator. As long as the search
-/// of the chats takes them.
-fn phrase(query: &str) -> String {
-    let query = composed(query.trim().chars().take(512).collect());
-    format!("\"{}\"", query.replace('"', "\"\""))
 }
 
 /// `gone` counts the text that went.

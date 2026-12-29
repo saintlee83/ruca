@@ -54,6 +54,85 @@ impl Fixture {
     }
 }
 
+#[test]
+fn a_phrase_ends_with_the_start_of_a_word_in_both_searches() -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let root = tempfile::tempdir()?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let chat = chats.create(root.path(), Provider::Claude)?;
+    let parts: String = "할인을".nfd().collect();
+    for (prompt, answer) in [
+        ("여름 할인을 적용", "ok"),
+        ("Check", &format!("여름 {parts} 적용")),
+        ("여름날 할인을", "여름 추가할인"),
+        ("할인 여름", "여름 행사 할인"),
+    ] {
+        chats.db.execute(
+            "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,?,'completed',1)",
+            params![chat.to_string(), Uuid::new_v4().to_string(), prompt, answer],
+        ).map_err(db_err)?;
+    }
+    chats.configure_vault_search(true)?;
+    for query in ["여름 할인", &"여름 할인".nfd().collect::<String>()] {
+        let hits = chats.search(query, None, None, None, 10)?.hits;
+        assert_eq!(hits.len(), 2);
+        let req: Request = serde_json::from_value(json!({"query":query}))?;
+        let hits = chats.local_vault_search(req)?.hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, chat);
+    }
+    for query in ["여름 할인을 적용", "여름 \"할인\""] {
+        assert_eq!(chats.search(query, None, None, None, 10)?.hits.len(), 2);
+    }
+    assert!(
+        chats
+            .search("여름 OR 할인", None, None, None, 10)?
+            .hits
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn older_spellings_are_reindexed_once_without_changing_the_chat() -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let root = tempfile::tempdir()?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let chat = chats.create(root.path(), Provider::Claude)?;
+    let parts = "할인을".nfd().collect::<String>();
+    chats
+        .db
+        .execute(
+            "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,?,'completed',1)",
+            params![chat.to_string(), Uuid::new_v4().to_string(), parts],
+        )
+        .map_err(db_err)?;
+    chats.configure_vault_search(true)?;
+    // An older window indexed the original text and returned a cursor with a plain hex token.
+    chats
+        .db
+        .execute_batch(
+            "UPDATE chat_search_identity SET token=lower(hex(randomblob(16)));
+         UPDATE chat_search_fts SET prompt=(SELECT prompt FROM turns);",
+        )
+        .map_err(db_err)?;
+    assert_eq!(indexed(&chats, "할인을")?, 0);
+    let generation = chats.vault_search_generation()?;
+    assert!(chats.index_messages(|_, _| true)?);
+    assert_eq!(indexed(&chats, "할인을")?, 1);
+    assert_eq!(indexed(&chats, &parts)?, 0);
+    let after = chats.vault_search_generation()?;
+    assert!(after > generation);
+    assert!(chats.index_messages(|_, _| true)?);
+    assert_eq!(chats.vault_search_generation()?, after);
+    let original: String = chats
+        .db
+        .query_row("SELECT prompt FROM turns", [], |r| r.get(0))
+        .map_err(db_err)?;
+    assert_eq!(original, parts);
+    sound(&chats)
+}
+
 fn number(chats: &Chats, sql: &str) -> io::Result<u64> {
     chats.db.query_row(sql, [], |r| r.get(0)).map_err(db_err)
 }
