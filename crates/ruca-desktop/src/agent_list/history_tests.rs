@@ -12,7 +12,7 @@ pub(super) fn settle(h: &mut Panel) {
     loop {
         h.run_steps(3);
         let list = &h.state().agent_list;
-        if list.search.is_some() && !list.loading() {
+        if list.index.status.is_some() && !list.loading() {
             assert!(list.results.error.is_none(), "{:?}", list.results.error);
             return;
         }

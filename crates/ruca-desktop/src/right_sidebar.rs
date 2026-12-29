@@ -1240,7 +1240,6 @@ impl Desktop {
     fn agents_panel(&mut self, ui: &mut Ui, workspace: &Path) {
         let p = theme::palette(ui.ctx());
         let mut now = false;
-        let mut enable_search = false;
         controls::strip(ui, 32.0, 12.0, |ui| {
             ui.label(
                 egui::RichText::new("Agents")
@@ -1264,7 +1263,7 @@ impl Desktop {
                 egui::Popup::menu(&options)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        let indexed = self.agent_list.search.is_some_and(|s| s.0)
+                        let indexed = self.agent_list.index.searched()
                             && self.agent_search.chars().any(char::is_alphanumeric);
                         let view = &mut self.settings.agent_history;
                         let previous = view.clone();
@@ -1294,47 +1293,12 @@ impl Desktop {
                 if field.changed() {
                     self.agent_list.shown = crate::agent_list::PAGE;
                 }
-                // Orca's index status, and Enable while search is off.
-                match self.agent_list.search {
-                    Some((true, messages)) => {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Titles, and inside Ruca's chats · {messages} msgs"
-                            ))
-                            .size(11.5)
-                            .color(p.muted_foreground),
-                        );
-                    }
-                    Some((false, _)) => {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Titles only · search off")
-                                    .size(11.5)
-                                    .color(p.muted_foreground),
-                            );
-                            if ui.small_button("Enable").clicked() {
-                                enable_search = true;
-                            }
-                        });
-                    }
-                    None => {}
-                }
+                self.agent_list.index.line(ui, &self.sessions);
             });
-        if enable_search {
-            match self
-                .sessions
-                .chats()
-                .and_then(|c| c.configure_vault_search(true))
-            {
-                Ok(_) => self.agent_list.again(),
-                Err(_) => self.error = Some("Could not enable search. Try again.".to_owned()),
-            }
-        }
         let scroll = self.agent_list.keys.take_scroll();
         let query = self.agent_search.trim();
         let view = &self.settings.agent_history;
-        let indexed =
-            self.agent_list.search.is_some_and(|s| s.0) && query.chars().any(char::is_alphanumeric);
+        let indexed = self.agent_list.index.searched() && query.chars().any(char::is_alphanumeric);
         self.agent_list.look_for(ui.ctx(), &self.sessions, query);
         let results = &mut self.agent_list.results;
         results.update(
@@ -1356,6 +1320,9 @@ impl Desktop {
             if ui.small_button("Look for older chats again").clicked() {
                 self.agent_list.older.retry();
             }
+        }
+        if !query.is_empty() && self.agent_list.index.incomplete() {
+            ui.weak("Ruca's chats are still being indexed. More matches can follow.");
         }
         if view.empty() {
             self.agent_list.keys.finish(ui.ctx(), vec![]);
@@ -1637,10 +1604,7 @@ impl Desktop {
                                 ui.weak("Results limited. Narrow the search.");
                             }
                         }
-                        if !query.is_empty()
-                            && !indexed
-                            && self.agent_list.search.is_some_and(|s| s.0)
-                        {
+                        if !query.is_empty() && !indexed && self.agent_list.index.searched() {
                             ui.weak("Title matches");
                         }
                         if sections.is_empty() {

@@ -1849,34 +1849,37 @@ impl Desktop {
             }
         });
         // Orca's Session Search: the index that searches inside sessions, on this computer.
-        if self.agent_list.search.is_none() {
-            let status = self.sessions.chats().and_then(|c| c.vault_search_status());
-            self.agent_list.search = status.ok().map(|s| {
-                (
-                    s["enabled"].as_bool().unwrap_or(false),
-                    s["messagesIndexed"].as_u64().unwrap_or(0),
-                )
-            });
-        }
-        let (mut on, messages) = self.agent_list.search.unwrap_or((false, 0));
+        self.agent_list.work_on_index(ui.ctx(), &self.sessions);
+        let index = &mut self.agent_list.index;
+        index.look(ui.ctx(), &self.sessions);
+        let mut on = index.on().unwrap_or(false);
         group(ui, "Session Search", |ui| {
-            if controls::switch_row(ui, &mut on, crate::agent_list::INSIDE).changed() {
-                match self
-                    .sessions
-                    .chats()
-                    .and_then(|c| c.configure_vault_search(on))
-                {
-                    Ok(_) => self.agent_list.again(),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
+            let ready = index.on().is_some() && !index.changing();
+            let switch = ui.add_enabled_ui(ready, |ui| {
+                controls::switch_row(ui, &mut on, crate::agent_list::INSIDE).changed()
+            });
+            if switch.inner {
+                index.turn(ui.ctx(), &self.sessions, on);
             }
-            quiet(ui, &format!("This computer · {messages} msgs indexed"));
+            let state = if index.on().is_none() {
+                "Checking…".into()
+            } else if index.incomplete() {
+                format!(
+                    "{}. Until that is done, a search can miss messages.",
+                    index.state()
+                )
+            } else {
+                format!("{} indexed", index.state())
+            };
+            quiet(ui, &format!("This computer · {state}"));
+            index.problem(ui);
             quiet(
                 ui,
                 "Sessions from outside Ruca, for example from a terminal, are found by their titles only.",
             );
             controls::rule(ui);
-            if ui.button("Clear search data").clicked() {
+            let clear = egui::Button::new("Clear search data");
+            if ui.add_enabled(!index.changing(), clear).clicked() {
                 self.clearing_search = true;
             }
         });
@@ -1896,15 +1899,7 @@ impl Desktop {
                 self.clearing_search = false;
             }
             if answer.inner == Some(true) {
-                match self.sessions.chats().and_then(|c| c.clear_search_index()) {
-                    Ok(()) => {
-                        self.agent_list.again();
-                        crate::toast::info(ui.ctx(), "Search data cleared.");
-                    }
-                    Err(_) => {
-                        self.error = Some("Could not clear search data. Try again.".to_owned())
-                    }
-                }
+                self.agent_list.index.clear(ui.ctx(), &self.sessions);
             }
         }
     }

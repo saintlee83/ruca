@@ -5,6 +5,8 @@ use rusqlite::named_params;
 use serde_json::{Value, json};
 
 const CANDIDATE_LIMIT: u64 = 600;
+/// As long as Orca waits for an index that is to be current.
+const FRESHNESS_WAIT: Duration = Duration::from_secs(5);
 const PROVIDERS: [&str; 5] = ["claude", "codex", "gemini", "opencode", "copilot"];
 
 #[derive(Default, Deserialize, Serialize)]
@@ -144,6 +146,9 @@ impl Chats {
             .filter(|v| v.is_finite() && v.fract() == 0.)
             .unwrap_or(20.)
             .clamp(1., 100.) as u64;
+        if req.freshness.as_deref() == Some("wait-until-current") {
+            self.index_messages(|_, _| start.elapsed() < FRESHNESS_WAIT)?;
+        }
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         if search_control::control(&tx)?.0 != Some(true) {
@@ -166,7 +171,7 @@ impl Chats {
         if providers.is_empty() {
             return Ok(json!({"kind":"unavailable","reason":"unsupported-agent"}));
         }
-        refresh_index(&tx)?;
+        let complete = refresh_index(&tx)?;
         let (_, generation, _) = search_control::control(&tx)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS chat_search_identity(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
             INSERT OR IGNORE INTO chat_search_identity(id,token) VALUES(1,lower(hex(randomblob(16))));").map_err(db_err)?;
@@ -282,7 +287,7 @@ impl Chats {
         tx.commit().map_err(db_err)?;
         Ok(
             json!({"kind":"results","hits":hits,"page":{"cursor":next,"hasMore":more},"generation":generation,
-            "durationMs":start.elapsed().as_millis() as u64,"truncated":{"candidates":clipped,"snippets":omitted_snippets,"query":query_cut,"freshness":false}}),
+            "durationMs":start.elapsed().as_millis() as u64,"truncated":{"candidates":clipped,"snippets":omitted_snippets,"query":query_cut,"freshness":!complete}}),
         )
     }
 }

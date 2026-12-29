@@ -423,7 +423,7 @@ pub(in crate::agent_list) fn settle(h: &mut Panel) {
     loop {
         h.run_steps(3);
         let list = &h.state().agent_list;
-        if list.search.is_some() && !list.loading() {
+        if list.index.status.is_some() && !list.loading() {
             return;
         }
         assert!(Instant::now() < deadline, "Agents did not finish reading");
