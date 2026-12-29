@@ -11,10 +11,10 @@ use std::{fs, thread, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
-type Harness = egui_kittest::Harness<'static, Desktop>;
+pub(super) type Harness = egui_kittest::Harness<'static, Desktop>;
 
 /// The harness window, as the owner of its profile.
-fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
+pub(super) fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
     let mut h = window(root)?;
     let profile = h.state().store.profile_dir().to_owned();
     let Claim::Owner(mut instance) = claim(&profile, None, LIMIT, false)? else {
@@ -28,7 +28,7 @@ fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
 
 /// Ask as the command line does, and have the window look without drawing: a frame would
 /// read the made-up state of the test's panes again.
-fn request(h: &mut Harness, command: Command) -> Reply {
+pub(super) fn request(h: &mut Harness, command: Command) -> Reply {
     let profile = h.state().store.profile_dir().to_owned();
     let asked = thread::spawn(move || ask(&profile, &command, LIMIT));
     let ctx = h.ctx.clone();
@@ -51,7 +51,7 @@ fn open(worktree: &Path, path: &str, line: Option<u32>, focus: bool) -> Command 
     }
 }
 
-fn front(h: &Harness, workspace: &Path) -> String {
+pub(super) fn front(h: &Harness, workspace: &Path) -> String {
     h.state().benches[workspace].front().unwrap().key()
 }
 

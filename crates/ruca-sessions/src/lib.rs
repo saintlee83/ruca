@@ -22,7 +22,9 @@ pub mod resources;
 pub mod stop;
 mod terminal_chat;
 pub mod terminal_recovery;
+mod terminal_text;
 pub use terminal_chat::{TerminalChat, TypedLine};
+pub use terminal_text::Waited;
 mod worker;
 #[cfg(windows)]
 pub use worker::bind_process_tree;
