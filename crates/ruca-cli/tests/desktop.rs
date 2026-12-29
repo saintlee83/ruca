@@ -270,6 +270,12 @@ fn what_a_terminal_printed_comes_without_control_sequences() -> io::Result<()> {
         assert!(said.contains(why), "{said}");
     }
 
+    // One whose record is damaged does not hide the others.
+    let (damaged, open) = recorded(&profile, &folder)?;
+    assert_ne!(damaged, id);
+    drop(open);
+    let file = profile.join(format!("sessions/{damaged}/session.sqlite3"));
+    fs::write(file, "no database")?;
     // A program names its tab as it likes.
     let (requests, owner) = desktop::prepare(&profile)?;
     owner.lock()?;
@@ -277,11 +283,15 @@ fn what_a_terminal_printed_comes_without_control_sequences() -> io::Result<()> {
         terminals: vec![
             Listed {
                 id,
-                title: Some("a\u{1b}[2J\u{9b}2Jb\tc".into()),
+                title: Some("a\u{1b}[2J\u{202e}\u{9b}2Jb\tc".into()),
             },
             Listed {
                 id: Uuid::nil(),
                 title: None,
+            },
+            Listed {
+                id: damaged,
+                title: Some("Server".into()),
             },
         ],
         ..Default::default()
@@ -291,14 +301,18 @@ fn what_a_terminal_printed_comes_without_control_sequences() -> io::Result<()> {
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert_eq!(
         listed.lines().count(),
-        1,
+        2,
         "one whose record is gone is left out"
     );
     assert!(
         listed.starts_with(&format!("{id}\trunning\tnpm\ta")),
         "{listed:?}"
     );
-    assert_eq!(listed.split('\t').count(), 5, "{listed:?}");
-    assert!(!listed.contains(['\u{1b}', '\u{9b}']), "{listed:?}");
+    assert!(listed.lines().all(|line| line.split('\t').count() == 5));
+    assert!(listed.contains(&format!("{damaged}\tunreadable\t\tServer\t")));
+    assert!(
+        !listed.contains(['\u{1b}', '\u{9b}', '\u{202e}']),
+        "{listed:?}"
+    );
     Ok(())
 }

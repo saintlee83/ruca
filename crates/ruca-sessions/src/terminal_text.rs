@@ -6,6 +6,8 @@ use std::num::NonZeroU16;
 
 /// How often a waiting caller looks.
 const LOOK: Duration = Duration::from_millis(200);
+/// How far back a waiting caller looks for the start of the line that is being printed.
+const BEGUN: u64 = 4096;
 
 /// How [`Session::wait_for`] ended.
 #[derive(Debug)]
@@ -27,16 +29,38 @@ fn screen(snapshot: &Snapshot, history: usize) -> io::Result<Parser> {
     ))
 }
 
-/// All rows that `parser` keeps, with wrapped ones joined and nothing in them that a terminal
-/// takes for a command.
+/// Without what a terminal takes for a command, and what turns the order of the letters around.
+fn clean(text: &str) -> String {
+    let turns = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars()
+        .filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !turns(*c))
+        .collect()
+}
+
+/// `raw` with a line break wherever the program went to another line without one, as those that
+/// draw a whole screen do. What they put in two places is no text in one line.
+fn lines_apart(raw: &[u8]) -> Vec<u8> {
+    let mut apart = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while let Some(&byte) = raw.get(at) {
+        let sequence = raw[at..].strip_prefix(b"\x1b[");
+        let end = sequence.and_then(|s| s.iter().position(|b| matches!(b, 0x40..=0x7e)));
+        let moves = end.filter(|end| b"ABEFHJdf".contains(&raw[at + 2 + end]));
+        apart.push(if moves.is_some() || byte == b'\r' {
+            b'\n'
+        } else {
+            byte
+        });
+        at += moves.map_or(1, |end| end + 3);
+    }
+    apart
+}
+
+/// All rows that `parser` keeps, with wrapped ones joined.
 fn text(parser: &Parser) -> String {
     let screen = parser.screen();
     let end = (usize::MAX, screen.size().1.get());
-    screen
-        .contents_between_lines((0, 0), end)
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect()
+    clean(&screen.contents_between_lines((0, 0), end))
 }
 
 fn line_with(text: &str, wanted: &str) -> Option<String> {
@@ -53,15 +77,24 @@ impl Session {
         let mut parser = screen(&snapshot, 0)?;
         parser.process_snapshot(&snapshot.bytes);
         let mut more = false;
+        let mut shown = text(&parser);
         if !parser.screen().alternate_screen() {
             let (first, bytes, _) = self.transcript_with_cursor()?;
-            parser = screen(&snapshot, limit)?;
-            parser.process(&bytes);
-            let kept = parser.screen();
-            more = first > 0 || kept.scrolled_rows() > kept.scrollback_len();
+            let mut history = limit.max(1);
+            loop {
+                parser = screen(&snapshot, history)?;
+                parser.process(&bytes);
+                shown = text(&parser);
+                let kept = parser.screen();
+                more = first > 0 || kept.scrolled_rows() > kept.scrollback_len();
+                // A long line takes several rows.
+                if shown.trim_end().lines().count() > limit || history >= kept.scrolled_rows() {
+                    break;
+                }
+                history *= 8;
+            }
         }
-        let text = text(&parser);
-        let mut lines: Vec<_> = text.trim_end().lines().map(str::trim_end).collect();
+        let mut lines: Vec<_> = shown.trim_end().lines().map(str::trim_end).collect();
         let over = lines.len().saturating_sub(limit);
         lines.drain(..over);
         let lines = lines.into_iter().map(str::to_owned).collect();
@@ -87,6 +120,8 @@ impl Session {
                     && let Some(snapshot) = &snapshot
                 {
                     position = snapshot.position;
+                    let begun = position.saturating_sub(BEGUN);
+                    line = self.output_between(begun, position)?.1;
                 }
                 let (first, bytes) = self.output_between(position, i64::MAX as u64)?;
                 position = first + bytes.len() as u64;
@@ -105,11 +140,11 @@ impl Session {
                         return Ok(Waited::Found(found));
                     }
                 }
-                if !bytes.is_empty() {
-                    let ends = bytes.iter().map(|&b| if b == b'\r' { b'\n' } else { b });
-                    line.extend(ends);
+                if !bytes.is_empty() || began.is_none() {
+                    line.extend(bytes);
+                    line = lines_apart(&line);
                     if began.is_some()
-                        && let Some(found) = line_with(&plain_transcript(&line), wanted)
+                        && let Some(found) = line_with(&clean(&plain_transcript(&line)), wanted)
                     {
                         return Ok(Waited::Found(found));
                     }
