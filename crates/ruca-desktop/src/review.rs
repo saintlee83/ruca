@@ -9,6 +9,7 @@ mod force_push;
 mod listed;
 mod paused;
 mod pull_policy;
+mod push_to;
 mod recovery;
 mod remote_actions;
 pub(crate) mod sections;
@@ -28,17 +29,20 @@ pub(crate) use base_ref::Selection;
 use base_ref::Target;
 pub(crate) use branch_list::{Branch, branches};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
-pub(crate) use recovery::{clean, said};
+#[cfg(test)]
+pub(crate) use recovery::tests::from_a_fork;
+pub(crate) use recovery::{at_work, clean, said};
 use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::{Resolution, markers::Left};
 use ruca_workspace::index::paused::{Leave, Paused, Plan};
-use ruca_workspace::index::remote::{Bring, Online, Operation, transfer_online};
+use ruca_workspace::index::remote::{self, Bring, Online, Operation, transfer_online};
 use ruca_workspace::index::{
-    BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
+    BranchAction, GitInspect, SequenceOperation, change_branch_online, commit_staged_online,
+    inspect_git, stopping,
 };
-use ruca_workspace::{ChangeView, Changes, Store, commit_staged, reach, read_changes, stage_paths};
+use ruca_workspace::{ChangeView, Changes, Store, reach, read_changes, stage_paths};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -611,13 +615,13 @@ impl SwitchTo {
     }
 
     /// Switches `path` to the branch and says so. Git refuses to overwrite uncommitted changes.
-    pub(crate) fn switch(&self, path: &Path) -> io::Result<String> {
+    pub(crate) fn switch(&self, path: &Path, online: Option<&Online>) -> io::Result<String> {
         let name = self.name();
         let mut done = format!("Switched to {name}.");
         match self {
-            Self::Local(_) => change_branch(path, BranchAction::Switch { name })?,
+            Self::Local(_) => change_branch_online(path, BranchAction::Switch { name }, online)?,
             Self::Track(_, start) => {
-                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
+                change_branch_online(path, BranchAction::CreateAndSwitch { name, start }, online)?
             }
             Self::New(_) => {
                 let head = GitInspect::History {
@@ -628,7 +632,7 @@ impl SwitchTo {
                 let log = inspect_git(path, head)?;
                 let start = log.text.split(' ').next().unwrap_or_default();
                 done = format!("Created {name}.");
-                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
+                change_branch_online(path, BranchAction::CreateAndSwitch { name, start }, online)?
             }
         };
         Ok(done)
@@ -696,6 +700,9 @@ struct Discard {
 
 const TOO_MANY: &str = "Nothing was discarded. Ruca discards up to 1,000 files at a time. Filter \
     the list, or use the button of a folder in the tree view.";
+
+const OWN_REPOSITORY: &str = "Nothing was discarded. What you chose is a Git repository of its own, \
+    or in one. Discard its changes there.";
 
 /// Why the list can name more files than `git status`.
 const FILTER_OFF: &str = "This repository's configuration sets up a Git filter. Ruca does not start \
@@ -863,10 +870,11 @@ impl Review {
 }
 
 /// Runs remote operations in turn and says what each did; the first that fails stops the rest.
-fn remote(
+fn transfers(
     path: &Path,
     operations: &[Operation],
     committed: Option<String>,
+    agreed: Option<&remote::Destination>,
     online: &Online,
 ) -> recovery::Outcome {
     let mut said = committed.into_iter().collect::<Vec<_>>();
@@ -878,7 +886,10 @@ fn remote(
             Operation::Pull { .. } | Operation::Update(Bring::Configured) => "Pulled",
             Operation::Push { .. } => "Pushed",
         };
-        let target = transfer_online(path, *operation, None, None, Some(online));
+        let target = match operation {
+            Operation::Push { .. } => push_to::push(path, *operation, agreed, online),
+            _ => transfer_online(path, *operation, None, None, Some(online)),
+        };
         let target = match target {
             Ok(target) => target,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -1148,6 +1159,8 @@ pub struct Review {
     /// The skip or abort asked about.
     leaving: Option<(Leave, force_push::Asked<Plan>)>,
     settling: Option<settling::Settling>,
+    pushing: Option<push_to::Asking>,
+    place: push_to::Place,
     /// Orca's Filter files.
     filter: String,
     /// A discard waiting for the user to confirm it.
@@ -1296,6 +1309,8 @@ impl Default for Review {
             folded: Default::default(),
             leaving: None,
             settling: None,
+            pushing: None,
+            place: Default::default(),
             tree: Default::default(),
             branch_query: String::new(),
             commits: vec![],
@@ -1488,6 +1503,9 @@ impl Review {
             if let Some((resolution, left)) = done.asks {
                 self.settling = Some((resolution, force_push::Asked::of(*left)));
             }
+            if let Some((op, to)) = done.pushes {
+                self.pushing = Some((op, force_push::Asked::of(to)));
+            }
             self.outdate();
         }
         self.settle_shared();
@@ -1498,23 +1516,47 @@ impl Review {
     /// The right sidebar panel: branch, pull requests and the changed files.
     /// Starts a change to the repository on a worker thread.
     fn start(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store, op: Op) {
+        self.start_agreed(ctx, target, store, op, None);
+    }
+
+    /// The same, where a push may go to the place that was `agreed` to.
+    fn start_agreed(
+        &mut self,
+        ctx: &egui::Context,
+        target: PanelTarget<'_>,
+        store: &Store,
+        op: Op,
+        agreed: Option<remote::Destination>,
+    ) {
         if self.actions.busy()
             || self.shares_commit(target.path())
             || self.worktree.as_deref() != Some(target.path())
         {
             return;
         }
-        let context = recovery::Context::capture(
+        let mut context = recovery::Context::capture(
             &op,
             &self.actions.message,
             self.parsed.as_ref().map(|(_, status)| status),
         );
         let resolve = target.for_action();
         let store = store.clone();
+        context.online = recovery::at_work(ctx, target.path());
         let online = context.online.clone();
         let message = self.actions.message.clone();
         let job = Job::start(ctx, move || {
             let path = resolve(&store)?;
+            let to = push_to::of(&path, &op);
+            if let Some(to) = &to {
+                if agreed.as_ref() == Some(to) {
+                    to.agree(&path);
+                } else if to.asks(&path) {
+                    return Ok(recovery::Outcome::AsksPush(Box::new(op), to.clone()));
+                }
+            }
+            let online = &*online;
+            let branch = |action| change_branch_online(&path, action, Some(online));
+            let follows = matches!(op, Op::CommitThen(_) | Op::ForcePush(..));
             let result = match op {
                 Op::Stage(paths) => settling::still_whole(&path, &paths)
                     .and_then(|()| stage_paths(&path, &paths, true))
@@ -1533,43 +1575,60 @@ impl Review {
                     ruca_workspace::index::local_files::discard_files(&store, &path, &paths)
                         .map(|()| String::new())
                 }
-                Op::Commit => commit_staged(&path, &message),
-                Op::CommitThen(then) => {
-                    let committed = commit_staged(&path, &message)?;
-                    return Ok(remote(&path, &then, Some(committed), &online));
+                Op::Commit => commit_staged_online(&path, &message, Some(online)),
+                Op::CommitThen(then) => match commit_staged_online(&path, &message, Some(online)) {
+                    Ok(said) => {
+                        return Ok(transfers(&path, &then, Some(said), to.as_ref(), online));
+                    }
+                    committed => committed,
+                },
+                Op::Remote(operations) => {
+                    return Ok(transfers(&path, &operations, None, to.as_ref(), online));
                 }
-                Op::Remote(operations) => return Ok(remote(&path, &operations, None, &online)),
                 Op::ForcePush(plan, staged) => {
-                    return force_push::run(&path, &plan, staged.as_deref(), &message, &online);
+                    let staged = staged.as_deref();
+                    match force_push::run(&path, &plan, staged, &message, online) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(error),
+                        done => return done,
+                    }
                 }
                 Op::RebaseFromBase(pinned) => {
-                    let base = match base_commit(&path, pinned, &online) {
+                    let base = match base_commit(&path, pinned, online) {
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                             return Ok(recovery::Outcome::Stopped(e.to_string()));
                         }
                         base => base?,
                     };
-                    change_branch(&path, BranchAction::Rebase { base: &base.1 })
+                    branch(BranchAction::Rebase { base: &base.1 })
                         .map(|_| format!("Rebased onto {}.", base.0))
                 }
-                Op::Switch(target) => target.switch(&path),
+                Op::Switch(target) => target.switch(&path, Some(online)),
                 Op::Merge(name, head) => {
-                    change_branch(&path, BranchAction::Merge { commit: &head })
-                        .map(|_| format!("Merged {name}."))
+                    branch(BranchAction::Merge { commit: &head }).map(|_| format!("Merged {name}."))
                 }
-                Op::Rebase(name, head) => {
-                    change_branch(&path, BranchAction::Rebase { base: &head })
-                        .map(|_| format!("Rebased onto {name}."))
-                }
+                Op::Rebase(name, head) => branch(BranchAction::Rebase { base: &head })
+                    .map(|_| format!("Rebased onto {name}.")),
                 Op::Continue(kind) => {
-                    change_branch(&path, BranchAction::Continue(kind)).map(|_| "Continued.".into())
+                    branch(BranchAction::Continue(kind)).map(|_| "Continued.".into())
                 }
-                Op::Leave(plan) => plan.run(&path).map(|_| match plan.leave {
-                    Leave::Skip => "Skipped.".into(),
-                    Leave::Abort => "Aborted.".into(),
-                }),
+                Op::Leave(plan) => plan
+                    .run_online(&path, Some(online))
+                    .map(|_| match plan.leave {
+                        Leave::Skip => "Skipped.".into(),
+                        Leave::Abort => "Aborted.".into(),
+                    }),
             };
-            result.map(recovery::Outcome::Done)
+            match result {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    let made = stopping::made(&error);
+                    let mut text = error.to_string();
+                    if made && follows {
+                        text += " Nothing was pulled or pushed.";
+                    }
+                    Ok(recovery::Outcome::Halted(text, made))
+                }
+                result => result.map(recovery::Outcome::Done),
+            }
         });
         self.actions.start(context, job);
     }
@@ -1588,6 +1647,21 @@ impl Review {
 
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
+        // A row that came with the last status can be a repository, which is only being found out.
+        let looking = self.submodules.looking();
+        if let Some(discard) = &mut self.discarding
+            && discard.asking.is_none()
+            && discard.unfiltered.is_none()
+            && !looking
+            && let Some((_, status)) = &self.parsed
+        {
+            self.submodules.leave_out(discard, &status.unstaged);
+            if discard.paths.is_empty() {
+                self.discarding = None;
+                crate::toast::warning(ctx, OWN_REPOSITORY);
+                return;
+            }
+        }
         let Some(Discard {
             paths,
             kept,
@@ -1603,7 +1677,7 @@ impl Review {
             crate::toast::warning(ctx, TOO_MANY);
             return;
         }
-        if unfiltered.is_none() {
+        if unfiltered.is_none() && !looking {
             let asked = asking.get_or_insert_with(|| {
                 let (path, files) = (target.path().to_owned(), std::mem::take(modified));
                 Job::on(ctx, target.path(), move || {
@@ -1968,7 +2042,10 @@ impl Review {
                         }
                     });
                 });
-                self.actions.stop_offer(ui);
+                if let Some((generation, status)) = &self.parsed {
+                    self.place.show(ui, worktree, (*generation, status));
+                }
+                recovery::ways_out(ui, worktree);
                 ask_pull = self.pull_offer(ui, worktree, !working);
                 match self.operation_row(ui, worktree, working) {
                     Some(paused::Ask::Continue(kind)) => request = Some(Op::Continue(kind)),
@@ -2815,6 +2892,7 @@ impl Review {
         }
         self.discard_dialog(ui.ctx(), target, store);
         self.force_push_dialog(ui.ctx(), target, store);
+        self.push_to_dialog(ui.ctx(), target, store);
         self.leave_dialog(ui.ctx(), target, store);
         activation = self.settling_dialog(ui.ctx(), target, store).or(activation);
         // Orca's Clear Notes, asked first.
@@ -3466,16 +3544,16 @@ mod tests {
         assert!(git(&["switch", "-q", "main"]).0);
         std::fs::write(path.join("file"), "edited\n")?;
         let track = SwitchTo::Track("tracked".into(), side);
-        assert!(track.switch(&path).is_err());
+        assert!(track.switch(&path, None).is_err());
         commit("main\n");
         assert!(!git(&["merge", "side"]).0);
         let new = SwitchTo::New("new".into());
-        assert!(new.switch(&path).is_err());
+        assert!(new.switch(&path, None).is_err());
         let names = || git(&["branch", "--format=%(refname:short)"]).1;
         assert_eq!(names(), "main\nside\n");
         assert!(git(&["merge", "--abort"]).0);
-        assert_eq!(new.switch(&path)?, "Created new.");
-        assert_eq!(track.switch(&path)?, "Switched to tracked.");
+        assert_eq!(new.switch(&path, None)?, "Created new.");
+        assert_eq!(track.switch(&path, None)?, "Switched to tracked.");
         assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
         Ok(())
     }

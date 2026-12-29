@@ -7,10 +7,18 @@ use crate::{
     pulls::Taken,
 };
 use ruca_workspace::{
-    Workspace, github::pull_details::Header, gitlab::GitLab, index::remote::brief,
+    Workspace,
+    github::{pull_details::Header, pull_fork::Fork},
+    gitlab::GitLab,
+    index::remote::{Online, brief},
     lineage::Checkout,
 };
-use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Clone)]
 pub(super) struct Proposal {
@@ -44,6 +52,8 @@ pub(crate) struct Source {
     pub(super) proposals: BTreeMap<PathBuf, Proposal>,
     pub(super) setup_before_review: Option<(bool, bool)>,
     pub(super) fetches: Vec<Arc<super::base_fetch::Fetch>>,
+    /// Where the pull request this is created from can be changed, or why it cannot.
+    pub(super) fork: OnceLock<Result<Fork, String>>,
 }
 
 impl crate::Desktop {
@@ -239,7 +249,12 @@ impl Source {
                 if selected {
                     *existing = false;
                     if review.fork {
-                        ui.weak(format!("The {long} may come from a fork. This local branch does not grant permission to push to the contributor’s branch."));
+                        let then = if task.is_gitlab() {
+                            "This local branch does not grant permission to push to the contributor’s branch."
+                        } else {
+                            "If you may change it, this branch is pushed to the contributor’s, and Ruca asks before the first push."
+                        };
+                        ui.weak(format!("The {long} may come from a fork. {then}"));
                     }
                 }
                 if selected != self.review_head {
@@ -250,7 +265,8 @@ impl Source {
     }
 
     /// The commit to create from, or `base` as it is. `keep_current` is Keep local main up to
-    /// date: it fetches the base too, but never picks another one or fails the workspace.
+    /// date: it fetches the base too, but never picks another one or fails the workspace. `progress`
+    /// can stop the waiting for a server.
     pub(crate) fn resolve(
         &self,
         store: &Store,
@@ -258,6 +274,7 @@ impl Source {
         base: Option<&str>,
         keep_current: bool,
         ctx: &egui::Context,
+        progress: &super::Progress,
     ) -> io::Result<Option<String>> {
         if self.review_head {
             let (task, review) = self
@@ -265,12 +282,15 @@ impl Source {
                 .as_ref()
                 .and_then(|t| Some((t, t.review.as_ref()?)))
                 .ok_or_else(|| io::Error::other("Choose a pull request."))?;
+            let online = Arc::<Online>::default();
+            progress.asking(&online)?;
             if task.is_gitlab() {
                 return GitLab::fetch_merge_request_head(
                     store.profile_dir(),
                     &project.path,
                     &task.url,
                     review.head.as_deref(),
+                    &online,
                 )
                 .map(Some);
             }
@@ -278,7 +298,7 @@ impl Source {
                 .remote
                 .ok_or_else(|| io::Error::other("Choose a PR from origin or upstream."))?;
             let header =
-                Header::read_remote(&project.path, remote, review.number, Some(&review.repo))?;
+                Header::read_until(&project.path, remote, review.number, &review.repo, &online)?;
             if review
                 .head
                 .as_ref()
@@ -288,10 +308,20 @@ impl Source {
                     "The pull request changed. Refresh it in Tasks before creating a workspace.",
                 ));
             }
-            return header
-                .revision
-                .fetch_head(store.profile_dir(), &project.path, remote)
-                .map(Some);
+            let commit = (header.revision).fetch_head(
+                store.profile_dir(),
+                &project.path,
+                remote,
+                &online,
+            )?;
+            let fork = match Fork::of(&project.path, &header, &online) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                fork => fork.map_err(|error| error.to_string()),
+            };
+            if let Some(fork) = fork.transpose() {
+                let _ = self.fork.set(fork);
+            }
+            return Ok(Some(commit));
         }
         if !self.refresh && !keep_current {
             return Ok(base.map(str::to_owned));
@@ -304,7 +334,15 @@ impl Source {
         if !self.refresh && chosen.is_none() {
             return Ok(None);
         }
-        let fetch = self.fetch(&project.path, chosen.as_deref());
+        let fetch = loop {
+            let fetch = self.fetch(&project.path, chosen.as_deref());
+            progress.asking(&fetch.online)?;
+            // Else only another workspace that waited for the same fetch was cancelled.
+            let stopped = |error: &io::Error| error.kind() == io::ErrorKind::Interrupted;
+            if !fetch.result(store).as_ref().is_err_and(stopped) {
+                break fetch;
+            }
+        };
         let (reference, commit, _, failed) = match fetch.result(store) {
             Err(error) if !self.refresh => {
                 let name = chosen.unwrap_or_default();
@@ -328,6 +366,22 @@ impl Source {
         // Fetched while the dialog was open, it can have moved on by now.
         let now = store.prepare_worktree_base(&project.path, Some(reference), None);
         Ok(Some(now.map_or_else(|_| commit.clone(), |(_, now)| now)))
+    }
+
+    /// Lets the new branch push to and pull from the pull request it was created from.
+    pub(super) fn connect(
+        &self,
+        store: &Store,
+        ws: &Workspace,
+        branch: &str,
+    ) -> Result<(), String> {
+        let Some(fork) = self.fork.get() else {
+            return Ok(());
+        };
+        let connect = |fork: &Fork| fork.connect(store.profile_dir(), &ws.path, branch);
+        fork.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|fork| connect(fork).map_err(|error| error.to_string()))
     }
 
     /// With `adopt_pull` a pull request also becomes the one whose checks the workspace shows.

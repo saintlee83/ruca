@@ -676,7 +676,7 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             interactive_questions,
         } => {
             let prompt = attachment_cli::with_text(&chats, id, read_prompt(prompt)?, &attachments)?;
-            let prompt = prompt + &chats.stored_file_notes(id, &files)?;
+            let prompt = chats.with_stored_files(id, &prompt, &files)?;
             let exe = env::current_exe()?;
             let number = if interactive_questions {
                 chats.send_with_interactive_questions(id, &prompt, &exe)?

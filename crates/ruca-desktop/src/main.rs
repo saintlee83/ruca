@@ -45,6 +45,7 @@ mod launch;
 mod lifecycle;
 mod links;
 mod local_base;
+mod login_path;
 mod lucide;
 #[cfg(target_os = "macos")]
 mod mac_menu;
@@ -69,6 +70,7 @@ mod pulls;
 mod rail;
 mod reach;
 mod recipes;
+mod refused_folder;
 mod regions;
 mod remote;
 mod review;
@@ -900,8 +902,7 @@ struct Creation {
     /// What that terminal is called when its command does not say: a setup script runs
     /// under a shell's name.
     title: Option<String>,
-    /// The worktree, and what Orca's Keep local main up to date found to tell.
-    result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
+    result: job::Job<creation::Made>,
 }
 
 /// Unplaced running sessions reopen in launch order within their own workspace.
@@ -1239,8 +1240,8 @@ struct Desktop {
     /// macOS's caffeinate while it holds system sleep off, and whether the screen's too.
     awake: Option<(std::process::Child, bool)>,
     /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
-    tools_run: Option<[bool; 2]>,
-    trying_tools: Option<job::Job<[bool; 2]>>,
+    tools_run: Option<[Option<workbench::tools::Trouble>; 2]>,
+    trying_tools: Option<job::Job<[Option<workbench::tools::Trouble>; 2]>>,
     git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
@@ -1296,6 +1297,8 @@ struct Desktop {
     creation: Option<Creation>,
     formatting: Vec<format::Formatting>,
     creation_error: Option<String>,
+    /// Workspaces that are still being made as the user asked for another, each with its draft.
+    creations_aside: Vec<(Creation, Option<Form>)>,
     creation_lookup: creation::Lookup,
     waiting_setups: Vec<creation::Waiting>,
     /// Orca's card for the local base branch a creation could not update.
@@ -1607,6 +1610,7 @@ impl Desktop {
             creation: None,
             formatting: Vec::new(),
             creation_error: None,
+            creations_aside: Vec::new(),
             creation_lookup: Default::default(),
             waiting_setups: Vec::new(),
             local_base: Default::default(),
@@ -1741,7 +1745,7 @@ impl Desktop {
         match known.map_or_else(|| self.store.partition_workspaces(project), Ok) {
             Ok(rows) => (self.workspaces, self.archived) = rows,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(refused_folder::explain(&project.path, e).to_string());
                 return;
             }
         }
@@ -1821,6 +1825,7 @@ impl Desktop {
                 Some(explorer)
             }
             Err(e) => {
+                let e = refused_folder::explain(&path, e);
                 self.error = Some(format!("{} — {e}", path.display()));
                 None
             }
@@ -2549,7 +2554,9 @@ impl Desktop {
         self.installed_agents = installed();
         self.agents = offered(&self.installed_agents, &self.agent_preferences);
         let chats = self.chat_panes.values_mut();
-        for chat in chats.chain(self.conversations.values_mut()) {
+        let chats = chats.chain(self.conversations.values_mut());
+        let new = self.benches.values_mut();
+        for chat in chats.chain(new.flat_map(|tabs| tabs.chat_drafts.values_mut())) {
             chat.providers = None;
         }
     }
@@ -2751,7 +2758,7 @@ impl Desktop {
             {
                 *path = folder.display().to_string();
                 if *step == AddStep::Start {
-                    if provision::is_repository(&folder) {
+                    if !provision::asks_about(&folder) {
                         add = Some(folder);
                     } else {
                         *step = AddStep::Folder;
@@ -3507,7 +3514,7 @@ impl Desktop {
                                             // A folder without Git is asked about first.
                                             Ok(folder)
                                                 if *step == AddStep::Start
-                                                    && !provision::is_repository(&folder)
+                                                    && provision::asks_about(&folder)
                                                     && folder.is_dir() =>
                                             {
                                                 *step = AddStep::Folder;
@@ -3679,6 +3686,7 @@ impl Desktop {
         }
         if let Some(asked) = create {
             // The draft is kept until the worktree is made, to reopen if it fails.
+            self.set_creation_aside();
             self.last_draft = self.form.clone();
             self.start_creation(ctx, asked);
         }
@@ -3902,6 +3910,7 @@ impl Desktop {
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);
         self.sync_chat_drafts(ctx);
+        self.offer_chat_agents(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
         }
@@ -3932,6 +3941,8 @@ impl Desktop {
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
+            sidebar::look_for_editors_again();
+            self.try_tools_again(ctx);
             // Git may have failed for the lack of a helper that it finds now.
             self.read_again(ctx);
         }
@@ -7644,7 +7655,7 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
+        conflicts::tests::wait(&mut harness, "1 unresolved conflict");
         let before = std::fs::read(repo.join("file"))?;
         harness.get_by_label("Accept Incoming: feature").click();
         conflicts::tests::wait(&mut harness, "Save and mark as resolved");

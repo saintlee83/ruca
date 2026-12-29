@@ -19,6 +19,8 @@ pub const CHUNK: usize = 64 * 1024;
 pub const WRITE_CHUNK: usize = 384 * 1024;
 pub const READ_CHUNK: usize = 256 * 1024;
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
+/// The most pictures that go with one message, which may have 8 MiB together.
+pub const MAX_IMAGES: usize = 10;
 /// What attachments leave free on the disk, for the messages themselves and for other programs.
 pub(super) const SPARE: u64 = 256 * 1024 * 1024;
 const MAX_UPLOADS: u64 = 4096;

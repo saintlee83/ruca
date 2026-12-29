@@ -44,15 +44,14 @@ impl Chat {
         let stored = sessions.chats().and_then(|chats| match self.current {
             Some(chat) => chats.set_plan_mode(chat, on),
             None if self.bot.is_some() => Err(std::io::Error::other("This chat has no Plan mode")),
-            // A draft that is kept keeps its mode.
-            None => match self.recovery.scope() {
-                Some(draft) => chats.set_draft_plan_mode(&draft, on),
-                None => Ok(()),
-            },
+            None => Ok(()),
         });
         match stored {
             Ok(()) if self.current.is_some() => self.plan.chat = Some(on),
-            Ok(()) => self.plan.new_chat = on,
+            Ok(()) => {
+                self.plan.new_chat = on;
+                self.picks();
+            }
             Err(e) => {
                 self.error = Some(e.to_string());
                 return false;
@@ -61,15 +60,22 @@ impl Chat {
         true
     }
 
-    /// A new chat's draft came back with the mode it was written in.
-    pub(super) fn restore_plan_mode(&mut self, sessions: &Store) {
-        if self.current.is_none()
-            && let Some(draft) = self.recovery.scope()
-        {
-            match sessions.chats().and_then(|c| c.draft_plan_mode(&draft)) {
-                Ok(plan) => self.plan.new_chat |= plan,
-                Err(e) => self.error = Some(e.to_string()),
+    /// A new chat's draft came back. An earlier Ruca kept its mode beside the chats, which counts
+    /// until the draft is kept with its own.
+    pub(super) fn earlier_plan_mode(&mut self, sessions: &Store, kept: bool) {
+        let Some(draft) = self.recovery.scope() else {
+            return;
+        };
+        let read = sessions.chats().and_then(|chats| {
+            let plan = chats.draft_plan_mode(&draft)?;
+            if plan && kept {
+                chats.set_draft_plan_mode(&draft, false)?;
             }
+            Ok(plan && !kept)
+        });
+        match read {
+            Ok(plan) => self.plan.new_chat |= plan,
+            Err(e) => self.error = Some(e.to_string()),
         }
     }
 }

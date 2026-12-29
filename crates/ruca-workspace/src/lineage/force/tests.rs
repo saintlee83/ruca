@@ -529,40 +529,49 @@ fn a_plan_with_less_in_it_is_within_the_one_shown_and_one_with_anything_else_is_
 }
 
 #[test]
-fn only_a_submodule_that_git_would_keep_the_worktree_for_is_in_the_way() -> io::Result<()> {
+fn an_empty_folder_for_submodules_that_git_refuses_is_not_in_the_way() -> io::Result<()> {
     let f = fixture()?;
-    let module = f.path.join("module");
-    let repo = f.project.path.to_str().unwrap();
-    git(&f.path, &["clone", "-q", "--no-local", repo, "module"])?;
-    git(&f.path, &["add", "module"])?;
+    let head = git(&f.path, &["rev-parse", "HEAD"])?;
+    let link = format!("160000,{head},module");
+    git(&f.path, &["update-index", "--add", "--cacheinfo", &link])?;
     git(&f.path, &["commit", "-qm", "module"])?;
-    let look = || f.store.preview_removal(&f.project, &f.path);
-    let in_the_way = || -> io::Result<()> {
-        let plan = look()?;
-        assert!(!plan.dirty_or_ignored && plan.submodules);
-        assert!(!plan.removable && !plan.removable_without_children);
-        // As Git has it.
-        let mut remove = Command::new("git");
-        remove.current_dir(&f.project.path);
-        remove.args(["worktree", "remove"]).arg(&f.path);
-        assert!(!remove.output()?.status.success() && f.listed()?);
-        Ok(())
-    };
-    // Checked out.
-    in_the_way()?;
-    // No longer, but Git has its data.
-    fs::remove_dir_all(&module)?;
-    fs::create_dir(&module)?;
-    let modules = admin(&f.path)?.join("modules");
-    fs::create_dir(&modules)?;
-    in_the_way()?;
+    fs::create_dir(f.path.join("module"))?;
     // Never fetched, as in a new worktree.
-    fs::remove_dir(&modules)?;
+    let look = || f.store.preview_removal(&f.project, &f.path);
     let plan = look()?;
-    assert!(plan.removable && !plan.submodules);
+    assert!(plan.removable && plan.submodules.is_empty() && !plan.git_refuses);
+    fs::create_dir(admin(&f.path)?.join("modules"))?;
+    let plan = look()?;
+    assert!(plan.removable && plan.submodules.is_empty() && plan.git_refuses);
+    let mut remove = Command::new("git");
+    remove.current_dir(&f.project.path);
+    remove.args(["worktree", "remove"]).arg(&f.path);
+    assert!(!remove.output()?.status.success() && f.listed()?);
+    let head = plan.workspace.head.unwrap();
     f.store
-        .remove_linked_worktree(&f.project, &f.path, &plan.workspace.head.unwrap(), 0)?;
-    assert!(!f.listed()? && !f.path.join("kept").exists());
+        .remove_linked_worktree(&f.project, &f.path, &head, 0)?;
+    assert!(!f.listed()? && !f.path.exists());
+    Ok(())
+}
+
+#[test]
+fn git_data_of_a_submodule_that_changed_since_it_was_read_is_kept() -> io::Result<()> {
+    let f = fixture()?;
+    let shown = f.show()?;
+    let dir = own_admin(&f.path, &shown.checkout)?;
+    let data = admin(&f.path)?.join("modules/lib");
+    fs::create_dir_all(data.join("refs"))?;
+    fs::write(data.join("HEAD"), "one")?;
+    let was = modules(&dir)?;
+    check_modules(&dir, &was)?;
+    fs::write(data.join("refs/late"), "x")?;
+    let error = check_modules(&dir, &was).unwrap_err().to_string();
+    assert!(error.contains("changed meanwhile"), "{error}");
+    fs::remove_file(data.join("refs/late"))?;
+    fs::write(data.join("HEAD"), "two")?;
+    assert!(check_modules(&dir, &was).is_err());
+    fs::remove_file(data.join("HEAD"))?;
+    assert!(check_modules(&dir, &was).is_err());
     Ok(())
 }
 

@@ -278,11 +278,7 @@ impl Desktop {
         project: Project,
         mut request: Request,
     ) {
-        if self.agent_launch.is_some() || self.form.is_some() || self.creation.is_some() {
-            if self.creation.is_some() {
-                let text = "A workspace is being created. Try again when it is ready.";
-                toast::info(ctx, text);
-            }
+        if self.agent_launch.is_some() || self.form.is_some() {
             return;
         }
         request.review.remote = github::remote_of(&project.path, &request.review.repo);
@@ -602,21 +598,6 @@ mod tests {
         app.offer_review_help(&ctx, project.clone(), asked(&head));
         app.agent_launch = None;
         assert_eq!(chosen(&ctx), 1, "the dialog was closed");
-        app.creation = Some(crate::Creation {
-            gone: vec![],
-            project: project.clone(),
-            branch: "next".into(),
-            progress: Default::default(),
-            opening: Default::default(),
-            argv: vec![],
-            title: None,
-            result: crate::job::Job::start(&ctx, || Err(io::Error::other("ended"))),
-        });
-        app.offer_review_help(&ctx, project.clone(), asked(&head));
-        app.creation = None;
-        assert!(app.agent_launch.is_none() && chosen(&ctx) == 1);
-        let said = toast::said(&ctx).join("\n");
-        assert!(said.contains("A workspace is being created."), "{said}");
         app.offer_review_help(&ctx, project.clone(), asked(&head));
         let mut h = picker(app);
         let button = h.get_by_label("Launch chat").rect();

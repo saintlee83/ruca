@@ -1,7 +1,10 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
 //! Each project is read on its own, so that a disk which does not answer holds up no other.
-use super::{Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, egui};
+use super::{
+    Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, controls, egui,
+};
+use crate::refused_folder::explain;
 use ruca_workspace::reach;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -175,6 +178,38 @@ impl Desktop {
         }
     }
 
+    /// Says below a project's workspaces that some of them can have a pull request that is not on
+    /// their card.
+    pub(super) fn unasked_pulls(&self, ui: &mut egui::Ui, project: &Project) {
+        let settings = &self.settings;
+        if !settings.cards.pulls && settings.view.group != super::Group::PullRequest {
+            return;
+        }
+        let row = self.listings.get(&project.path);
+        // A fork and its upstream are asked about the same branches.
+        let unasked = row.and_then(|row| row.pulls.each().map(|pulls| pulls.unasked).max());
+        let unasked = unasked.unwrap_or(0);
+        if unasked == 0 {
+            return;
+        }
+        let branches = if unasked == 1 { "branch" } else { "branches" };
+        // What was not done goes first, as a narrow sidebar cuts the end off.
+        let text = format!(
+            "PRs not looked up for {unasked} {branches} of {}",
+            project.name
+        );
+        controls::strip(ui, 26.0, 0.0, |ui| {
+            ui.add_space(26.0);
+            let text = egui::RichText::new(text).size(12.0).weak();
+            let why = "Ruca asks GitHub about a limited number of branches, and stops when GitHub \
+                refuses. Checks finds the pull request of the workspace that is open.";
+            let label = ui.add(egui::Label::new(text).truncate());
+            ui.ctx()
+                .accesskit_node_builder(label.id, |node| node.set_description(why));
+            label.on_hover_text(why);
+        });
+    }
+
     /// The open pull requests Source Control can offer to open for this checkout.
     pub(crate) fn share_known_pulls(&mut self, worktree: &std::path::Path) {
         let row = self
@@ -215,6 +250,7 @@ impl Desktop {
             if project == path || row.workspaces.iter().any(|w| w.path == path) {
                 row.pulls_job = None;
                 row.pulls_at = None;
+                row.answers = Default::default();
             }
         }
         self.checks.restart(ctx);
@@ -239,7 +275,10 @@ impl Desktop {
             let store = self.store.clone();
             self.rows_job = Some((
                 project.clone(),
-                Job::start(ctx, move || store.partition_workspaces(&project)),
+                Job::start(ctx, move || {
+                    let rows = store.partition_workspaces(&project);
+                    rows.map_err(|e| explain(&project.path, e))
+                }),
             ));
         }
         // The answer can open another workspace, and a dialog may be about this one.
@@ -297,13 +336,15 @@ impl Desktop {
                     // The disk is back, with a list that nobody could read meanwhile.
                     self.rows_stale |= self.readings.away.remove(&path).is_some()
                         && self.project.as_ref().is_some_and(|p| p.path == path);
-                    if let Some(previous) = self.listings.remove(&path)
-                        && previous.workspaces == row.workspaces
-                    {
-                        row.pulls = previous.pulls;
-                        row.pulls_job = previous.pulls_job;
-                        row.pulls_at = previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
-                        row.with_history = previous.with_history;
+                    if let Some(previous) = self.listings.remove(&path) {
+                        row.answers = previous.answers;
+                        if previous.workspaces == row.workspaces {
+                            row.pulls = previous.pulls;
+                            row.pulls_job = previous.pulls_job;
+                            row.pulls_at =
+                                previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
+                            row.with_history = previous.with_history;
+                        }
                     }
                     self.listings.insert(path, row);
                 }
@@ -340,7 +381,8 @@ impl Desktop {
             let job = Job::start(ctx, move || {
                 reach::answers(&project.path)?;
                 told.store(true, Ordering::Relaxed);
-                read(&store, &project)
+                let read = read(&store, &project);
+                read.map_err(|e| explain(&project.path, e))
             });
             self.readings.start(path, job, answered);
         }
@@ -352,6 +394,9 @@ impl Desktop {
             if let Some(result) = row.pulls_job.as_ref().and_then(Job::poll) {
                 row.pulls_job = None;
                 row.pulls_at = Some(Instant::now());
+                if let Ok(reviews) = &result {
+                    row.answers = reviews.answers.clone();
+                }
                 row.pulls = result.unwrap_or_default().into();
             } else if row.pulls_job.is_some() && self.readings.silent(path).is_none() {
                 capacity = capacity.saturating_sub(1);
@@ -360,7 +405,8 @@ impl Desktop {
         if capacity == 0 {
             return;
         }
-        let history = self.settings.view.group == super::Group::PullRequest;
+        let grouped = self.settings.view.group == super::Group::PullRequest;
+        let picks = self.cleanup.picks();
         let current = self.project.as_ref();
         let order = current
             .into_iter()
@@ -369,6 +415,8 @@ impl Desktop {
             let Some(row) = self.listings.get_mut(&project.path) else {
                 continue;
             };
+            // Review workspaces has linked worktrees only.
+            let history = grouped || picks && row.workspaces.iter().any(|w| !w.is_main);
             // What is being read may name other branches in a moment.
             if self.readings.running.contains_key(&project.path)
                 || self.readings.away.contains_key(&project.path)
@@ -388,7 +436,7 @@ impl Desktop {
             let branches = row
                 .workspaces
                 .iter()
-                .filter_map(|w| w.branch.clone())
+                .filter_map(|w| Some((w.branch.clone()?, w.head.clone())))
                 .collect::<Vec<_>>();
             let mut linked: Vec<_> = metadata
                 .values()
@@ -397,10 +445,10 @@ impl Desktop {
                 .collect();
             linked.sort_unstable();
             linked.dedup();
-            let sessions = self.sessions.clone();
+            let (sessions, before) = (self.sessions.clone(), row.answers.clone());
             row.pulls_job = Some(Job::start(ctx, move || {
                 let reviews = ruca_workspace::github::sidebar::reviews(
-                    &project, history, &branches, &linked,
+                    &project, history, &branches, &linked, &before,
                 )?;
                 for reviews in reviews.each() {
                     // Bot items linked to an open pull request stay open. The badges don't depend on it.
@@ -465,6 +513,45 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_project_says_how_many_branches_were_not_asked_for() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = super::super::force_delete::tests::window(root.path())?;
+        crate::job::calm::settle(&mut h);
+        let project = h.state().project.clone().unwrap();
+        for (own, upstream, said) in [
+            (0, 0, None),
+            (3, 0, Some("3 branches")),
+            (1, 0, Some("1 branch")),
+            (2, 5, Some("5 branches")),
+        ] {
+            let row = h.state_mut().listings.get_mut(&project.path).unwrap();
+            // Not to be read again while the test looks.
+            row.pulls_at = Some(Instant::now());
+            row.pulls = ruca_workspace::github::sidebar::Reviews {
+                unasked: own,
+                upstream: Some(Box::new(ruca_workspace::github::sidebar::Reviews {
+                    unasked: upstream,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }
+            .into();
+            h.run_steps(2);
+            let shown = h.query_by_label_contains("not looked up");
+            assert_eq!(shown.is_some(), said.is_some());
+            if let Some(said) = said {
+                h.get_by_label(&format!("PRs not looked up for {said} of repo"));
+            }
+        }
+        // Cards without pull requests miss none.
+        h.state_mut().settings.cards.pulls = false;
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("not looked up").is_none());
+        Ok(())
+    }
+
     fn row(path: &Path) -> Workspace {
         Workspace {
             path: path.to_owned(),
@@ -486,6 +573,55 @@ mod tests {
         assert!(app.workspace.as_ref().unwrap().ends_with("open"));
         let other = app.projects[1].clone();
         Ok((app, other))
+    }
+
+    #[test]
+    fn what_github_said_goes_from_one_reading_to_the_next_until_a_pull_request_changes()
+    -> io::Result<()> {
+        use ruca_workspace::github::sidebar::Reviews;
+        let root = tempfile::tempdir()?;
+        // Its projects are no repositories, so GitHub is not asked.
+        let (mut app, other) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let until = |app: &mut Desktop, done: &dyn Fn(&Desktop) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            app.load_listings(&ctx);
+            while !done(app) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                app.load_listings(&ctx);
+            }
+        };
+        until(&mut app, &|app| app.readings.idle());
+        let answer = |app: &mut Desktop, result: io::Result<Reviews>| {
+            let row = app.listings.get_mut(&other.path).unwrap();
+            row.pulls_job = Some(Job::start(&ctx, || result));
+            until(app, &|app| app.listings[&other.path].pulls_job.is_none());
+        };
+        let told = |app: &Desktop| {
+            let row = &app.listings[&other.path];
+            (row.answers.repo.clone(), row.pulls.unasked)
+        };
+        let mut reviews = Reviews {
+            unasked: 1,
+            ..Default::default()
+        };
+        reviews.answers.repo = "acme/app".into();
+        answer(&mut app, Ok(reviews));
+        assert_eq!(told(&app), ("acme/app".into(), 1));
+        // The worktrees are others now, so the cards are read again.
+        let shown = app.listings.get_mut(&other.path).unwrap();
+        shown.workspaces.push(row(Path::new("gone")));
+        app.listings_stale = true;
+        until(&mut app, &|app| app.readings.idle());
+        assert_eq!(app.listings[&other.path].workspaces.len(), 1);
+        assert_eq!(told(&app), ("acme/app".into(), 0));
+        // Without a connection nothing new is known.
+        answer(&mut app, Err(io::Error::other("offline")));
+        assert_eq!(told(&app), ("acme/app".into(), 0));
+        app.refresh_after_pull(&ctx, &other.path);
+        assert_eq!(told(&app), (String::new(), 0));
+        Ok(())
     }
 
     fn settle(app: &mut Desktop, ctx: &egui::Context) {

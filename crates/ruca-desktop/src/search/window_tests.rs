@@ -265,7 +265,8 @@ fn matches_show_while_the_search_runs_and_those_there_stay_where_they_are() -> i
     };
     let go = list_names(&mut h);
     assert!(h.query_by_label("Line 1: a needle").is_none());
-    go.send((vec!["needle.md".into()], false)).unwrap();
+    go.send((vec![PathBuf::from("needle.md")].into(), false))
+        .unwrap();
     wait_for(&mut h, "needle.md");
     let first = h.get_by_label("Line 1: a needle").rect();
 
@@ -281,7 +282,8 @@ fn matches_show_while_the_search_runs_and_those_there_stay_where_they_are() -> i
     h.run_steps(2);
     h.get_by_label("Searching…");
     assert!(h.query_by_label(TIME_CUT).is_none());
-    go.send((vec!["needle.md".into()], false)).unwrap();
+    go.send((vec![PathBuf::from("needle.md")].into(), false))
+        .unwrap();
     wait_for(&mut h, TIME_CUT);
     assert!(h.query_by_label("Searching…").is_none());
     h.get_by_label("Line 4: a needle");
@@ -452,7 +454,7 @@ fn go_to_file_goes_to_the_place_typed_after_the_name() -> io::Result<()> {
         wait_until(&mut h, label, |h| {
             let palette = h.state().quick_open.as_ref().unwrap();
             let shown = palette.shown.known();
-            palette.listing.is_none()
+            !h.state().plus_files.as_ref().unwrap().loading()
                 && shown.is_some_and(|((asked, _), (rows, ..))| {
                     asked == query
                         && rows
@@ -591,6 +593,49 @@ fn go_to_file_opens_no_row_of_an_older_text() -> io::Result<()> {
     h.key_press(Key::Enter);
     settle(&mut h);
     assert!(h.state().quick_open.is_none() && is_front(&h, "alpine.rs"));
+    Ok(())
+}
+
+#[test]
+fn go_to_file_has_no_list_of_its_own_and_follows_the_shared_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = with_files(root.path(), &["alpha.rs"])?;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    settle(&mut h);
+    type_text(&mut h, "al");
+    settle(&mut h);
+    let found = |h: &Window| -> Vec<PathBuf> {
+        let palette = h.state().quick_open.as_ref().unwrap();
+        let ((_, listed), (rows, ..)) = palette.shown.known().unwrap();
+        assert!(listed);
+        rows.iter().map(|(path, _)| path.clone()).collect()
+    };
+    assert_eq!(found(&h), [Path::new("alpha.rs")]);
+    // The files changed in Explorer, so the list is read again, with the palette still open.
+    fs::rename(
+        root.path().join("project/alpha.rs"),
+        root.path().join("project/also.rs"),
+    )?;
+    h.state_mut().invalidate_explorer_search();
+    settle(&mut h);
+    assert_eq!(found(&h), [Path::new("also.rs")]);
+    // Also when the next list is there before a frame shows that it is being read.
+    let mut next = FileList::start(&h.ctx, root.path().join("project"));
+    (next.job, next.files) = (None, Arc::new(vec![PathBuf::from("almost.rs")].into()));
+    next.root = h.state().workspace.clone().unwrap();
+    h.state_mut().plus_files = Some(next);
+    settle(&mut h);
+    assert_eq!(found(&h), [Path::new("almost.rs")]);
+    let list = |h: &Window| Arc::downgrade(&h.state().plus_files.as_ref().unwrap().files);
+    let shared = list(&h);
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(h.state().quick_open.is_none());
+    // The next visit reads the files afresh, and nobody keeps the old list.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    settle(&mut h);
+    assert!(!shared.ptr_eq(&list(&h)));
+    assert_eq!(shared.strong_count(), 0);
     Ok(())
 }
 
@@ -760,6 +805,10 @@ fn tabs_of_the_same_title_are_each_their_own_row_of_the_plus_menu() -> io::Resul
         let mut rows = drawn(&h, "Switch to tab");
         rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
         assert_eq!(rows.len(), 2);
+        for name in names {
+            let row = format!("{name} Switch to tab");
+            assert_eq!(h.query_all_by_label(&row).count(), 1, "{name}");
+        }
         let pos = rows[at].center();
         h.input_mut().events.push(Event::PointerMoved(pos));
         h.step();
@@ -824,5 +873,58 @@ fn a_list_that_stopped_at_its_limit_says_so_in_every_place() -> io::Result<()> {
         &none,
     );
     assert!(matches!(rows.last(), Some(Row::Name(_))));
+    Ok(())
+}
+
+#[test]
+fn the_plus_menu_and_the_empty_workspace_fit_a_small_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let names = ["one-a.rs", "one-b.rs", "one-c.rs", "one-d.rs", "one-e.rs"];
+    let mut h = with_files(root.path(), &names)?;
+    h.set_size(egui::vec2(640.0, 340.0));
+    settle(&mut h);
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    type_text(&mut h, "one");
+    settle(&mut h);
+    let screen = h.ctx.screen_rect();
+    let inside = |h: &Window, name: &str| {
+        let rect = h.get_by_label(name).rect();
+        assert!(screen.contains_rect(rect), "{name} is at {rect:?}");
+    };
+    inside(&h, "one-a.rs Open file");
+    h.get_by_label("one-a.rs Open file").hover();
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(30);
+    inside(&h, "Session history…");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    // So does the keyboard, from one end to the other and back.
+    h.set_size(egui::vec2(640.0, 170.0));
+    settle(&mut h);
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    h.key_press(Key::ArrowUp);
+    h.run_steps(30);
+    let last = h.get_by_label("Session history…").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(30);
+    let back = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!((back.top() - field.top()).abs() < 1.0, "{back:?} {field:?}");
+    h.key_press(Key::Escape);
+    h.set_size(egui::vec2(640.0, 340.0));
+    settle(&mut h);
+    let workspace = h.state().workspace.clone().unwrap();
+    let tabs = h.state_mut().benches.entry(workspace).or_default();
+    tabs.list.clear();
+    settle(&mut h);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!(screen.contains_rect(field), "{field:?}");
     Ok(())
 }

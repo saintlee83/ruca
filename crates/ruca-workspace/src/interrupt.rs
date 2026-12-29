@@ -2,6 +2,11 @@
 use crate::INTERRUPTED;
 use std::sync::atomic::Ordering;
 
+/// Whether there is a terminal, at which a program can ask the user something.
+pub(crate) fn at_terminal() -> bool {
+    cfg!(unix) && std::fs::File::open("/dev/tty").is_ok()
+}
+
 #[cfg(unix)]
 pub fn watch() {
     extern "C" fn note(_: libc::c_int) {

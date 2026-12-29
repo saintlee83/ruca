@@ -77,7 +77,8 @@ pub(crate) fn glance() -> Duration {
     GLANCE.get()
 }
 
-/// Whether a call failed because the disk is gone, and not because of the file it was about.
+/// Whether a call failed because the disk is gone or macOS refuses the folder, and not because of
+/// the file it was about.
 pub(crate) fn cut_off(e: &io::Error) -> bool {
     use io::ErrorKind::*;
     // Windows: the path or the name of the network was not found or is gone, or the network failed.
@@ -96,7 +97,9 @@ pub(crate) fn cut_off(e: &io::Error) -> bool {
             | NotConnected
             | StaleNetworkFileHandle
     );
-    network || e.raw_os_error().is_some_and(|code| codes.contains(&code))
+    network
+        || crate::refused_folder::is(e)
+        || e.raw_os_error().is_some_and(|code| codes.contains(&code))
 }
 
 impl Reach {

@@ -22,7 +22,15 @@ pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
     if info.state != State::Starting || info.cwd != Path::new(&boot.cwd) {
         return Err(invalid("session is already owned or cwd changed"));
     }
-    let result = host(&mut session, boot);
+    // Nobody waits for it any more, and it can have been started anew.
+    let late = now().abs_diff(info.created_ms) > LATEST_START.as_millis() as u64;
+    let result = if late {
+        Err(io::Error::other(
+            "Ruca's background program started too late, so nothing was run. Try again.",
+        ))
+    } else {
+        host(&mut session, boot)
+    };
     if !boot.interactive_workspace {
         // A stopped chat can lose its provider process before its temporary image guard drops.
         let _ = chat::images::cleanup(&session.directory);
@@ -84,6 +92,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let viewed =
         boot.interactive_workspace && session.db.table_exists(None, "view").map_err(db_err)?;
     let mut shown = if viewed { shown_as(&session.db)? } else { None };
+    if session.stop_requested()? {
+        return Err(io::Error::other("session startup cancelled"));
+    }
     let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,

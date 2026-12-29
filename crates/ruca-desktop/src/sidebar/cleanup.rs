@@ -3,6 +3,7 @@
 //! go on when the dialog is closed.
 use super::along::Branch;
 use super::force_delete::{self, Held};
+use super::sections::ReviewGroup;
 use super::*;
 use crate::status_bar::megabytes;
 use ruca_sessions::Uuid;
@@ -73,6 +74,8 @@ struct Row {
     /// Why it cannot be chosen.
     blocked: Option<String>,
     evidence: Option<Result<Evidence, String>>,
+    /// Its card is under Done, and the merged pull request ended with the commit it is at.
+    done: bool,
     /// None until it is measured.
     size: Option<Result<Size, String>>,
     /// All of it in one line.
@@ -99,9 +102,12 @@ impl Row {
     fn is(&self, preset: Preset, now: u64) -> bool {
         match preset {
             Preset::All => true,
-            Preset::Merged => self
-                .read()
-                .is_some_and(|e| matches!(e.landed, Landed::Merged(_))),
+            Preset::Merged => {
+                self.done
+                    || self
+                        .read()
+                        .is_some_and(|e| matches!(e.landed, Landed::Merged(_)))
+            }
             Preset::Idle => self.at.is_some_and(|at| now.saturating_sub(at) >= IDLE_MS),
             Preset::Clean => self.clean(),
             Preset::Changed => self.changed(),
@@ -129,6 +135,8 @@ impl Row {
             Some(Ok(e)) => {
                 facts.push(match &e.landed {
                     Landed::Merged(base) => format!("Merged into {base}"),
+                    // By a squash, for example. Git may not see it.
+                    _ if self.done => "Pull request merged".into(),
                     Landed::Unchanged(base) => format!("No commits beyond {base}"),
                     Landed::No(base) => format!("Not merged into {base}"),
                     Landed::Unknown => "Couldn't check whether it is merged".into(),
@@ -262,6 +270,11 @@ impl Cleanup {
 
     pub(super) fn finish(&self) -> Option<PathBuf> {
         self.run.as_ref()?.finish()
+    }
+
+    /// Whether the list to choose from is open.
+    pub(super) fn picks(&self) -> bool {
+        self.pick.is_some()
     }
 
     /// The saved output of terminals that was confirmed to go with each workspace that goes.
@@ -498,6 +511,24 @@ impl Desktop {
                 row.describe();
             }
         }
+        // GitHub can answer after the checks, and for this commit only.
+        for row in &mut pick.rows {
+            let Some(Ok(evidence)) = &row.evidence else {
+                continue;
+            };
+            let link = self.listed(&row.project).1.get(&row.path);
+            let listing = self.listings.get(&row.project.path);
+            let done = ReviewGroup::of(
+                (evidence.branch.as_deref(), Some(&evidence.head)),
+                listing,
+                link.and_then(|meta| meta.pull.as_ref()),
+            ) == ReviewGroup::Done
+                // A linked one puts the card there whatever was committed after it.
+                && listing.is_some_and(|row| row.pulls.merged(&evidence.head));
+            if std::mem::replace(&mut row.done, done) != done {
+                row.describe();
+            }
+        }
         self.cleanup.pick = Some(pick);
     }
 
@@ -540,6 +571,7 @@ impl Desktop {
             chosen: picked && blocked.is_none(),
             blocked: blocked.map(str::to_owned),
             evidence: None,
+            done: false,
             size: None,
             facts: String::new(),
         };

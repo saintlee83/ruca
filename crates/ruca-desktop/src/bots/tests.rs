@@ -607,6 +607,17 @@ fn a_bot_moves_past_its_neighbour_by_its_menu_without_the_pointer() -> io::Resul
     menu(&mut h);
     h.get_by_label("Rename…");
     assert!(h.query_by_label("Move up").is_none());
+    // In a low window the last item is still within reach.
+    h.key_press(egui::Key::Escape);
+    h.set_size(egui::vec2(640.0, 320.0));
+    h.run_steps(4);
+    h.get_by_label("Zebra").focus();
+    h.run_steps(4);
+    menu(&mut h);
+    h.get_by_label("Delete bot…").focus();
+    h.run_steps(6);
+    let last = h.get_by_label("Delete bot…").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
     Ok(())
 }
 

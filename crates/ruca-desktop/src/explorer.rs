@@ -6,6 +6,7 @@ pub(crate) mod sparse;
 use crate::document::{Document, FileIdentity, Look};
 use crate::image_decode::Revision;
 use crate::job::Job;
+use crate::refused_folder::explain;
 use cap_std::fs::{Dir, OpenOptions};
 use listing::{Listed, Reader};
 use ruca_workspace::{reach, spelling};
@@ -783,7 +784,8 @@ impl Explorer {
     /// Reads a file for the window's thread.
     fn read(&self, path: &Path, anyway: bool) -> io::Result<Document> {
         let (root, path) = (self.root.clone(), path.to_owned());
-        reach::within(&self.path, move || Document::open_as(&root, path, anyway))?
+        let read = reach::within(&self.path, move || Document::open_as(&root, path, anyway));
+        read.flatten().map_err(|e| explain(&self.path, e))
     }
 
     /// The same because the user asked for it, who is told when the workspace cannot be read.
@@ -1060,11 +1062,12 @@ impl Explorer {
     /// A picture's state and bytes, read through the same sandbox as the documents.
     pub fn picture(&self, path: &Path) -> io::Result<(Option<Revision>, Vec<u8>)> {
         let (root, path) = (self.root.clone(), path.to_owned());
-        reach::within(&self.path, move || {
+        let read = reach::within(&self.path, move || {
             let revision = Revision::read(&root, &path);
             let bytes = crate::document::read_file(&root, &path, PICTURE_BYTES)?;
             Ok((revision, bytes))
-        })?
+        });
+        read.flatten().map_err(|e| explain(&self.path, e))
     }
 
     /// The state that each of these files is in now, unless the disk does not answer.
@@ -1136,7 +1139,8 @@ impl Explorer {
     /// Whether the document in front can be saved, before anything of it is changed for that.
     pub fn check_save(&mut self) -> io::Result<()> {
         let doc = self.documents.get_mut(self.active);
-        doc.map_or(Ok(()), |doc| doc.check_save(&self.root, &self.path))
+        let checked = doc.map_or(Ok(()), |doc| doc.check_save(&self.root, &self.path));
+        checked.map_err(|e| explain(&self.path, e))
     }
 
     pub fn save(
@@ -1146,7 +1150,8 @@ impl Explorer {
         formatted: Option<String>,
     ) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
-            doc.save_prepared(&self.root, &self.path, final_newline, crlf, formatted)?;
+            doc.save_prepared(&self.root, &self.path, final_newline, crlf, formatted)
+                .map_err(|e| explain(&self.path, e))?;
         }
         Ok(())
     }
@@ -1180,7 +1185,7 @@ impl Explorer {
                 Err(_) => {}
             }
         }
-        first
+        first.map_err(|e| explain(&self.path, e))
     }
 }
 

@@ -9,8 +9,12 @@ use std::{
 };
 
 pub fn search_path() -> io::Result<OsString> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::join_paths(env::split_paths(&path).filter(|dir| dir.is_absolute()))
+    absolute(&env::var_os("PATH").unwrap_or_default())
+}
+
+/// A PATH without the entries that depend on where a program runs, which may be a repository.
+pub fn absolute(path: &OsStr) -> io::Result<OsString> {
+    env::join_paths(env::split_paths(path).filter(|dir| dir.is_absolute()))
         .map_err(io::Error::other)
 }
 

@@ -14,7 +14,10 @@ use super::{
     ApiPull, PullAction, PullRequest, access, address_of, checks, invalid, read_json, remote_with,
     repository_url, request, status, token, upstream_url,
 };
-use crate::accounts::Access;
+use crate::{
+    accounts::Access,
+    index::remote::{Online, reading},
+};
 use reqwest::{Method, blocking::Response, header::LINK};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path, time::Duration};
@@ -156,6 +159,20 @@ impl Header {
         Self::read_signed_in(path, &base, number)
     }
 
+    /// [`Self::read_remote`], until `online` is stopped.
+    pub fn read_until(
+        path: &Path,
+        remote: &'static str,
+        number: u64,
+        expected_repo: &str,
+        online: &Online,
+    ) -> io::Result<Self> {
+        let (path, repo) = (path.to_owned(), expected_repo.to_owned());
+        reading(online, move || {
+            Self::read_remote(&path, remote, number, Some(&repo))
+        })
+    }
+
     fn read_signed_in(path: &Path, base: &str, number: u64) -> io::Result<Self> {
         let access = access(path)?;
         Ok(Self {
@@ -224,14 +241,21 @@ impl Revision {
 
     /// Fetch only the reviewed ref, then confirm the origin and exact revision
     /// before letting a caller use the commit as a checkout base.
-    pub fn fetch_head(&self, profile: &Path, path: &Path, remote: &str) -> io::Result<String> {
+    pub fn fetch_head(
+        &self,
+        profile: &Path,
+        path: &Path,
+        remote: &str,
+        online: &Online,
+    ) -> io::Result<String> {
         let verify = || self.verify_remote(path, remote);
         verify()?;
         let number = u32::try_from(self.number)
             .ok()
             .and_then(std::num::NonZeroU32::new)
             .ok_or_else(|| invalid("Expected a positive pull request number"))?;
-        let (_, head) = crate::index::remote::review_head(profile, path, remote, "pr", number)?;
+        let (_, head) =
+            crate::index::remote::review_head(profile, path, remote, "pr", number, online)?;
         verify()?;
         if !head.eq_ignore_ascii_case(&self.head) {
             return Err(invalid(
@@ -250,7 +274,9 @@ impl Revision {
         limit: Duration,
     ) -> io::Result<()> {
         let remote = remote_with(path, &self.repo)?;
-        crate::index::remote::fetch_base(profile, path, remote, branch, Some(limit)).map(drop)
+        let online = Online::default();
+        crate::index::remote::fetch_base(profile, path, remote, branch, Some(limit), &online)
+            .map(drop)
     }
 
     fn verify_remote(&self, path: &Path, remote: &str) -> io::Result<()> {

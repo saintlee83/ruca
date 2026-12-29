@@ -53,7 +53,7 @@ fn only_bounded_unambiguous_one_time_intents_are_offered() {
 fn enablement_requires_a_new_personal_gemini_image_turn_in_default_or_ask_mode() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let chats = Store::at(&temp.path().join("profile"))?.chats()?;
-    let image = serde_json::to_string(&[Uuid::new_v4()])?;
+    let image = serde_json::to_string(&[(); 10].map(|()| Uuid::new_v4()))?;
     let insert = |chat: Uuid, images: &str| -> io::Result<Uuid> {
         let sid = Uuid::new_v4();
         chats.db.execute(

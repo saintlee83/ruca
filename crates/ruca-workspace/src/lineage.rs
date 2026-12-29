@@ -6,6 +6,7 @@ mod made;
 mod origins;
 mod records;
 pub mod registration;
+pub mod submodules;
 pub use origins::{Creation, CreationSource, WorkspaceDetails, WorkspaceIdentity};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod recovery;
@@ -34,9 +35,13 @@ pub struct Removal {
     pub removable_without_children: bool,
     pub locked: bool,
     pub pinned: bool,
-    /// Git removes no worktree with a submodule that is, or was, checked out. Not looked for in
-    /// one that is dirty.
-    pub submodules: bool,
+    /// What it has of submodules, which go with it. Not looked for in one that is dirty.
+    pub submodules: Vec<submodules::Submodule>,
+    /// Why one of them could not be judged.
+    pub submodules_unread: Option<String>,
+    /// Git removes no worktree with a submodule that is, or was, checked out. Ruca then does.
+    #[serde(skip)]
+    git_refuses: bool,
     /// Commits that only its own log still has. They go with it, and only a caller that says so
     /// may remove it.
     pub only_logged: u64,
@@ -50,6 +55,28 @@ pub struct NestedCheckout {
     is_bare: bool,
     is_main_worktree: bool,
 }
+impl Removal {
+    /// What of its submodules keeps it from being removed.
+    fn submodules_hold(&self) -> Option<String> {
+        if let Some(why) = &self.submodules_unread {
+            return Some(format!("Its submodules cannot be checked: {why}."));
+        }
+        let lines = self.submodules.iter().flat_map(|module| {
+            let made: Vec<_> = module.made().collect();
+            let made =
+                (!made.is_empty()).then(|| format!("Build output: {}", force::some_of(&made)));
+            module.losses().into_iter().chain(made)
+        });
+        let lines: Vec<_> = lines.collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "This would be lost. {}. To let it go, force delete the workspace in the desktop app, which asks first.",
+                lines.join(". ")
+            )
+        })
+    }
+}
+
 impl Store {
     pub fn lineage(&self, project: &Project) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
         let rows = self.listed_workspace_metadata(project, true)?;
@@ -168,10 +195,23 @@ impl Store {
             }
         }
         let profile = crate::canonical_path(self.profile_dir())?;
-        let (dirty_or_ignored, submodules) = match dirty {
-            Some(value) => (value, false),
-            None => local_files(path)?,
+        let index = match dirty {
+            Some(_) => None,
+            None => clean_index(path)?,
         };
+        let dirty_or_ignored = dirty.unwrap_or(index.is_none());
+        let (mut submodules, mut submodules_unread, mut git_refuses) = (vec![], None, false);
+        if let Some(index) = index.filter(|_| !ws.is_main) {
+            // What `git worktree remove` looks for.
+            git_refuses = in_git_dir(path, "modules")?
+                || submodules::listed(&index).any(|name| path.join(name).join(".git").exists());
+            if git_refuses || submodules::listed(&index).next().is_some() {
+                match submodules::read(path, &index, &BTreeSet::new()) {
+                    Ok(found) => submodules = found,
+                    Err(e) => submodules_unread = Some(e.to_string()),
+                }
+            }
+        }
         let only_logged = match &ws.head {
             Some(head) if dirty.is_none() && !ws.is_main => {
                 branch::only_in_own_log(&p.path, path, Some(head))?
@@ -189,7 +229,8 @@ impl Store {
             && !pinned
             && ws.branch.is_some()
             && !dirty_or_ignored
-            && !submodules
+            && submodules_unread.is_none()
+            && !submodules.iter().any(submodules::Submodule::loses)
             && nested.is_empty()
             && !profile.starts_with(path);
         let removable = removable_without_children && children.is_empty();
@@ -198,6 +239,8 @@ impl Store {
             locked,
             pinned,
             submodules,
+            submodules_unread,
+            git_refuses,
             only_logged,
             nested: nested.into_iter().collect(),
             children,
@@ -284,8 +327,11 @@ impl Store {
         head: &str,
         logged: u64,
     ) -> io::Result<Removal> {
-        self.change_catalog(|c| {
+        let plan = self.change_catalog_if(|c| {
             let plan = self.removal(c, p, path, None)?;
+            if let Some(why) = plan.submodules_hold() {
+                return Err(invalid(format!("Removal refused. {why}")));
+            }
             if !plan.removable || plan.workspace.head.as_deref() != Some(head) {
                 return Err(invalid(
                     "Removal refused. Review the current plan and full HEAD with preview-removal.",
@@ -296,6 +342,9 @@ impl Store {
                     "{} To let them go, delete the workspace in the desktop app, which asks first.",
                     only_logged(path, plan.only_logged)
                 )));
+            }
+            if plan.git_refuses {
+                return Ok((plan, false));
             }
             let removed = git::checked(
                 git::git(&p.path)
@@ -309,8 +358,29 @@ impl Store {
                 return Err(e);
             }
             Self::forget_removed(c, p, path);
-            Ok(plan)
-        })
+            Ok((plan, true))
+        })?;
+        if plan.git_refuses {
+            // Not `git worktree remove --force`, which looks at nothing before it deletes.
+            let now = self.preview_force_removal(p, path)?;
+            if now.head != head
+                || now.branch != plan.workspace.branch
+                || now.only_logged > logged
+                || !now.children.is_empty()
+                || now.loses_files()
+            {
+                return Err(invalid(
+                    "Removal refused: it was changed meanwhile. Review the current plan with preview-removal.",
+                ));
+            }
+            if let Some(why) = self.force_remove_worktree(p, &now, || Ok(()))? {
+                return Err(io::Error::other(format!(
+                    "{} is deleted, but Ruca could not record it: {why}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(plan)
     }
     /// A new checkout does not take over the name, notes, pin or archive mark of one that was
     /// at its path before and was removed outside Ruca.
@@ -413,15 +483,17 @@ fn in_git_dir(path: &Path, name: &str) -> io::Result<bool> {
     path.join(git::git_line(&file)?).try_exists()
 }
 
-/// Whether it holds files that go with it, and if none, whether Git keeps it for its submodules.
-fn local_files(path: &Path) -> io::Result<(bool, bool)> {
+/// What its index lists, or None when it holds files that go with it.
+fn clean_index(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut child = git::git(path)
         .args([
             "status",
             "--porcelain=v1",
             "--ignored",
             "--untracked-files=normal",
-            "--ignore-submodules=none",
+            // Whether one is at another commit. Its files are looked at apart, as this would start
+            // what its own configuration names.
+            "--ignore-submodules=dirty",
             "-z",
         ])
         .stdout(Stdio::piped())
@@ -446,12 +518,8 @@ fn local_files(path: &Path) -> io::Result<(bool, bool)> {
                     .args(["ls-files", "--stage", "-v", "-z"])
                     .output()?,
             )?;
-            let hidden = !force::hidden(path, &index).is_empty();
-            // What `git worktree remove` looks for. One that was never fetched is no hindrance.
-            let submodules = in_git_dir(path, "modules")?
-                || force::submodules(&index).any(|name| path.join(&*name).join(".git").exists());
-            Ok((hidden, submodules))
+            Ok(force::hidden(path, &index).is_empty().then_some(index))
         }
-        _ => Ok((true, false)),
+        _ => Ok(None),
     }
 }

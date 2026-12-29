@@ -5,13 +5,16 @@ use crate::{Desktop, Page, right_sidebar::Activity};
 use regex::Regex;
 use ruca_workspace::{
     index::conflict::markers::Left,
-    index::remote::{self, Online},
+    index::{
+        online::Online,
+        remote::{self, Destination},
+    },
     redact,
 };
 use std::{
     io,
-    path::Path,
-    sync::{Arc, LazyLock},
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 pub(super) type Files = Vec<(String, String)>;
@@ -35,6 +38,8 @@ pub(super) struct Context {
     settles: bool,
     /// The conflict that cannot be settled unasked, and what is left of it.
     pub asks: Option<(Resolution, Box<Left>)>,
+    /// The task whose push waits for an answer, and where it goes.
+    pub pushes: Option<(Op, Destination)>,
     /// The branch that was checked out.
     on: String,
     pub online: Arc<Online>,
@@ -88,6 +93,7 @@ impl Context {
                 _ => false,
             },
             asks: None,
+            pushes: None,
             on: status.map(|s| s.branch.clone()).unwrap_or_default(),
             online: Arc::default(),
         }
@@ -99,10 +105,14 @@ impl Context {
 pub(super) enum Outcome {
     Done(String),
     RemoteError(Operation, io::Error),
-    /// The user stopped it, which is no failure to fix.
+    /// The user stopped a transfer, which is no failure to fix.
     Stopped(String),
+    /// The user stopped what works in the checkout. Whether the commit was made all the same.
+    Halted(String, bool),
     /// Nothing was done, as the file may still have conflict markers.
     Asks(Resolution, Box<Left>),
+    /// Nothing was done, as the branch would be pushed to another place than usual.
+    AsksPush(Box<Op>, Destination),
 }
 
 #[derive(Default)]
@@ -168,7 +178,7 @@ impl Actions {
     pub fn finish_resolving(&self) {
         if let Some((of, job)) = self.pending.as_ref().filter(|(of, _)| of.settles) {
             // It is not to wait for a server first.
-            of.online.stop();
+            of.online.leave();
             job.settle(std::time::Duration::from_secs(10));
         }
     }
@@ -202,7 +212,12 @@ impl Actions {
     pub fn poll(&mut self) -> Option<Context> {
         let result = self.pending.as_ref()?.1.poll()?;
         let (mut context, _) = self.pending.take()?;
-        let committed = context.commit.is_some() && result.is_ok();
+        let committed = context.commit.is_some()
+            && match &result {
+                Ok(Outcome::Halted(_, made)) => *made,
+                Ok(Outcome::Asks(..) | Outcome::AsksPush(..)) | Err(_) => false,
+                Ok(_) => true,
+            };
         // A successful commit owns only the draft submitted with it. A
         // subsequent failed transfer must not encourage a duplicate commit.
         if committed
@@ -218,6 +233,15 @@ impl Actions {
             }
             Ok(Outcome::Asks(resolution, left)) => {
                 context.asks = Some((resolution, left));
+                return Some(context);
+            }
+            Ok(Outcome::AsksPush(op, to)) => {
+                context.pushes = Some((*op, to));
+                return Some(context);
+            }
+            Ok(Outcome::Halted(text, _)) => {
+                context.branch = None;
+                self.latest = Some(Ok(text));
                 return Some(context);
             }
             Ok(Outcome::Stopped(text)) => {
@@ -242,28 +266,6 @@ impl Actions {
             self.latest = Some(Err(text));
         }
         Some(context)
-    }
-
-    /// A way out while Git waits for a server, which can be for ever.
-    pub fn stop_offer(&self, ui: &mut Ui) {
-        let Some((context, _)) = &self.pending else {
-            return;
-        };
-        if !context.online.waiting() {
-            return;
-        }
-        ui.horizontal(|ui| {
-            let stopping = context.online.stopped();
-            if controls::ghost_button(ui, !stopping, "Stop").clicked() {
-                context.online.stop();
-            }
-            let text = if stopping {
-                "Stopping…"
-            } else {
-                "Waiting for the remote…"
-            };
-            ui.label(egui::RichText::new(text).size(12.0).weak());
-        });
     }
 
     /// What the last attempt said, and what the user then chose to do about it. A pull is offered
@@ -330,6 +332,66 @@ impl Actions {
     }
 }
 
+/// The tasks at work in each checkout, whichever page began them.
+type Started = Arc<Mutex<Vec<(PathBuf, Weak<Online>)>>>;
+
+fn started(ctx: &egui::Context) -> Started {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Started>("git-at-work".into())
+            .clone()
+    })
+}
+
+/// For the Git commands of a task in `worktree`, which Source Control then shows and can stop for
+/// as long as the task has this.
+pub(crate) fn at_work(ctx: &egui::Context, worktree: &Path) -> Arc<Online> {
+    let shown = ctx.clone();
+    let online = Arc::new(Online::waking(move || shown.request_repaint()));
+    let started = started(ctx);
+    let mut started = started.lock().unwrap_or_else(PoisonError::into_inner);
+    started.retain(|(_, task)| task.strong_count() > 0);
+    started.push((worktree.to_owned(), Arc::downgrade(&online)));
+    online
+}
+
+/// A way out of each Git command in `worktree` that takes long, and what it says meanwhile.
+pub(super) fn ways_out(ui: &mut Ui, worktree: &Path) {
+    let started = started(ui.ctx());
+    let tasks: Vec<_> = started
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(at, _)| at == worktree)
+        .filter_map(|(_, task)| task.upgrade())
+        .collect();
+    for (index, online) in tasks.iter().enumerate() {
+        ui.push_id(("at-work", index), |ui| way_out(ui, online));
+    }
+}
+
+pub(super) fn way_out(ui: &mut Ui, online: &Online) {
+    let Some(work) = online.work() else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        let stopping = online.stopped();
+        if work.stops() && controls::ghost_button(ui, !stopping, "Stop").clicked() {
+            online.stop();
+        }
+        let text = if stopping {
+            "Stopping…"
+        } else if work.server {
+            "Waiting for the remote…"
+        } else {
+            "Git is still at work…"
+        };
+        ui.label(egui::RichText::new(text).size(12.0).weak());
+    });
+    if !work.said.is_empty() {
+        output(ui, &work.said, true);
+    }
+}
+
 struct Failure {
     id: Uuid,
     attempt: Attempt,
@@ -346,14 +408,20 @@ pub(crate) fn said(ui: &mut Ui, error: &str) {
     let color = ui.visuals().error_fg_color;
     ui.colored_label(color, egui::RichText::new(error).size(12.0));
     if !output.is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt("git-said")
-            .max_height(120.0)
-            .show(ui, |ui| {
-                let output = egui::RichText::new(output).monospace().size(12.0);
-                ui.add(egui::Label::new(output).wrap().selectable(true));
-            });
+        self::output(ui, output, false);
     }
+}
+
+/// What Git and its hooks said. With `grows` its end stays in view.
+fn output(ui: &mut Ui, text: &str, grows: bool) {
+    egui::ScrollArea::vertical()
+        .id_salt("git-said")
+        .max_height(120.0)
+        .stick_to_bottom(grows)
+        .show(ui, |ui| {
+            let text = egui::RichText::new(text).monospace().size(12.0);
+            ui.add(egui::Label::new(text).wrap().selectable(true));
+        });
 }
 
 /// What a command wrote, without colors and other control characters.
@@ -547,4 +615,4 @@ impl Desktop {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

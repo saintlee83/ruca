@@ -715,7 +715,8 @@ impl ConflictReview {
         let unresolved = self.files.values().filter(|(_, live)| *live).count();
         let refresh = controls::toolbar_rows(ui, p.card, |ui| {
             if let Some(at) = &self.read_at {
-                ui.label(RichText::new(format!("{unresolved} unresolved conflicts")).strong());
+                let s = if unresolved == 1 { "" } else { "s" };
+                ui.label(RichText::new(format!("{unresolved} unresolved conflict{s}")).strong());
                 ui.label(RichText::new(format!("Snapshot captured at {at} UTC.")).weak());
             }
             controls::row_for(ui, controls::button_width(ui, "Refresh"));
@@ -726,7 +727,9 @@ impl ConflictReview {
             self.refresh(ui.ctx());
         }
         for error in self.failed.iter().chain(&self.unread) {
-            ui.colored_label(p.destructive, error);
+            // In line with the bar above it.
+            let line = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6));
+            line.show(ui, |ui| ui.colored_label(p.destructive, error));
         }
         if self.read_at.is_none() {
             if self.unread.is_none() {

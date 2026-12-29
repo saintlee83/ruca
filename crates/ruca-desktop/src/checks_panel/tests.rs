@@ -618,6 +618,7 @@ fn a_link_is_stored_for_its_workspace_and_every_view_follows_it() -> io::Result<
         open: vec![pull(7, "topic"), pull(8, "topic")],
         linked: vec![sidebar::Linked {
             pull: pull(23, "fork"),
+            commit: None,
             standing: Standing::Open,
         }],
         ..Default::default()

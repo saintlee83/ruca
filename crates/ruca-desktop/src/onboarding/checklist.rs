@@ -242,18 +242,14 @@ impl Desktop {
                     ui.strong(selected.title());
                     ui.label(selected.description());
                     ui.add_space(10.);
-                    let enabled = !matches!(action, Action::Workspace) || self.creation.is_none();
                     if let Some(p) = project
                         .as_ref()
                         .filter(|_| matches!(action, Action::Workspace | Action::Setup))
                     {
                         ui.weak(format!("Project · {}", p.name));
                     }
-                    if controls::primary_button(ui, enabled, label).clicked() {
+                    if controls::primary_button(ui, true, label).clicked() {
                         detail = Some(action);
-                    }
-                    if !enabled {
-                        ui.weak("Wait for workspace creation to finish.");
                     }
                 };
                 egui::ScrollArea::vertical()
