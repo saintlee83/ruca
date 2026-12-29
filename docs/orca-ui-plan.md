@@ -500,7 +500,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 20 tasks (S 1 · M 16 · L 3)
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `sidebar/held_order.rs`, `state/workspaces.rs` — Workspaces, projects and bots keep their places while the pointer or the keys are at the list.
-- ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`, `ruca-workspace github/sidebar.rs`. A second display of a pin still has one keyboard position. Merged work is under Done in a repository with any number of closed pull requests, and Review workspaces says the same.
+- ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`, `ruca-workspace github/sidebar.rs`. A second display of a pin still has one keyboard position. Merged work is under Done in a repository with any number of closed pull requests, and Review workspaces says the same. While GitHub does not answer, the marks and groups stay, and a line says since when.
 - ✓ [M] Record desktop, CLI, paired and automation creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`.
 - ✓ [M] Choose a card style, layout, agent row density and visible properties — `sidebar/display.rs`.
 - ✓ [L] Sleep a workspace's terminal panes after confirmation, dim the card and start a fresh shell on reopening — `sidebar/sleeping.rs`. Chat and editor tabs stay open. Prior commands are never replayed.
