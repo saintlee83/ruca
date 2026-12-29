@@ -330,8 +330,10 @@ fn damaged_packed_and_linked_files() -> io::Result<()> {
         let meta = json!({"type":"session_meta","payload":{"id":A,"cwd":"/work","source":"cli"}});
         let said = json!({"type":"event_msg","payload":{"type":"user_message","message":said}});
         // Tool output that is longer than any record that is read.
-        let long = "x".repeat(9 << 20);
-        format!("{meta}\n{{\"output\":\"{long}\"}}\nnot a record\n{said}\n")
+        let long = format!("{{\"output\":\"{}\"}}\n", "x".repeat(9 << 20));
+        // Together more than is read of a log that is not packed.
+        let long = long.repeat(8);
+        format!("{meta}\n{long}not a record\n{said}\n")
     };
     let roots = [("codex", f.path("codex")), ("gemini", f.path("gemini"))];
     let day = roots[0].1.join("2026/02/05");

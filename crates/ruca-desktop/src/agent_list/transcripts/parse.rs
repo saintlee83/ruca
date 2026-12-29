@@ -29,6 +29,9 @@ pub(super) const PREVIEW: usize = 5;
 // shortcut: of a longer log only the end is read for what was said, once more after each change;
 // read on from where the last look ended when agents write such files.
 const LOG: u64 = 64 * 1024 * 1024;
+/// A packed log has to be read from its start, and does not change any more. One that unpacks to
+/// more than this is left out, as its newest messages would be missing.
+const UNPACKED: u64 = 1024 * 1024 * 1024;
 /// The most text of one session, the newest, and of one message.
 pub(super) const SAID: usize = 4 * 1024 * 1024;
 const MESSAGE: usize = 256 * 1024;
@@ -322,15 +325,15 @@ pub(super) fn whole(file: &File) -> io::Result<Option<(Row, Said)>> {
         if file.path.extension().is_some_and(|e| e == "zst") {
             let unpacked =
                 StreamingDecoder::new_with_max_window_size(from, WINDOW).map_err(|_| invalid())?;
-            let from = BufReader::new(unpacked.take(LOG));
+            let mut from = BufReader::new(unpacked.take(UNPACKED));
             log(
                 &mut session,
                 file,
-                stream(from, &failed),
+                stream(&mut from, &failed),
                 std::iter::empty(),
             );
             // What cannot be unpacked is damaged, and is so at the next look too.
-            if failed.take().is_some() {
+            if failed.take().is_some() || from.get_ref().limit() == 0 {
                 return Err(invalid());
             }
         } else {
@@ -903,10 +906,16 @@ fn opencode_messages(session: &mut Session, path: &Path) {
         file.take(small.then_some(meta.len())?)
             .read_to_end(&mut bytes)
             .ok()?;
-        serde_json::from_slice::<Value>(&bytes).ok()
+        Some((serde_json::from_slice::<Value>(&bytes).ok()?, bytes.len()))
     };
-    for path in documents("message", &session.id) {
-        let Some(mut message) = read(&path) else {
+    // The newest first, until there is as much as is searched: older ones need not be read.
+    let mut said = vec![];
+    let mut size = 0;
+    for path in documents("message", &session.id).iter().rev() {
+        if size >= SAID {
+            break;
+        }
+        let Some((mut message, _)) = read(path) else {
             continue;
         };
         let user = match message["role"].as_str() {
@@ -915,13 +924,29 @@ fn opencode_messages(session: &mut Session, path: &Path) {
             _ => continue,
         };
         let id = path.file_stem().and_then(|id| id.to_str());
-        let parts = documents("part", id.unwrap_or_default());
-        let texts = parts.iter().filter_map(|path| read(path));
-        message["content"] = texts.filter(|part| part["type"] == "text").collect();
+        // As many as of a message in the database.
+        let mut parts = vec![];
+        let mut taken = 0;
+        for path in documents("part", id.unwrap_or_default()) {
+            if taken >= opencode::PART {
+                break;
+            }
+            if let Some((part, bytes)) = read(&path)
+                && part["type"] == "text"
+            {
+                taken += bytes;
+                parts.push(part);
+            }
+        }
+        message["content"] = parts.into();
         // The rule of the import, which refuses what it does not know.
         let text = opencode_text(&message, usize::MAX).unwrap_or_default();
-        if let Some(whole) = &mut session.talk.whole {
-            whole.add(user, &text);
+        size += text.len();
+        said.push((user, text));
+    }
+    if let Some(whole) = &mut session.talk.whole {
+        for (user, text) in said.iter().rev() {
+            whole.add(*user, text);
         }
     }
 }
