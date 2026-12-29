@@ -124,9 +124,11 @@ fn same(one: Option<&[u8]>, other: Option<&[u8]>) -> bool {
     one == other || values(one).is_some_and(|one| Some(one) == values(other))
 }
 
-/// Whether nothing moved but the times of activity and what was read since.
+/// Whether nothing moved but the times of activity, what was read since, and which questions the
+/// user was told of: after a crash they are told once more.
 fn still(saved: &Saved, now: &Saved) -> bool {
     let mut still = now.clone();
+    still.waited_told.clone_from(&saved.waited_told);
     for (chat, read) in &mut still.chats_read {
         if let Some(before @ Some(_)) = saved.chats_read.get(chat)
             && *before < *read

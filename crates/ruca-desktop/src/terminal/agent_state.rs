@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// A working agent draws its progress all the time. One quiet for this long has stopped
 /// without a word, unless it answers a single prompt without drawing.
-const LAPSE: Duration = Duration::from_secs(120);
+pub(crate) const LAPSE: Duration = Duration::from_secs(120);
 /// After a key it is soon plain whether that interrupted it, which no hook tells.
 const INTERRUPTED: Duration = Duration::from_secs(5);
 

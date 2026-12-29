@@ -440,6 +440,7 @@ mod tests {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Sign-in for all projects")
             .click();
         h.run_steps(3);
+        assert!(crate::github_refresh::take_signed_in(&h.ctx).is_none());
         h.get_by_label("work · RUCA_TEST_UNSET").click();
         h.run_steps(3);
         settle(
@@ -447,6 +448,8 @@ mod tests {
             "Not signed in: Set RUCA_TEST_UNSET for the selected account.",
         );
         assert!(h.query_by_label("7 of 60 REST requests left").is_none());
+        // The cards forget what the one before could read, in every project.
+        assert_eq!(crate::github_refresh::take_signed_in(&h.ctx), Some(None));
         Ok(())
     }
 }

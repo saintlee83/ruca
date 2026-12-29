@@ -1,8 +1,8 @@
 //! Read only the most recent turn's state for an already open native chat.
 //! Do not load its transcript, attachment data or tool output into Activity.
-use super::{Chats, Provider, Uuid, db_err};
+use super::{Chats, Conversation, Provider, Store, Uuid, db_err};
 use rusqlite::OptionalExtension;
-use std::{ffi::OsString, io, path::PathBuf};
+use std::{collections::HashMap, ffi::OsString, io, path::PathBuf};
 
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {
@@ -28,6 +28,65 @@ impl Snapshot {
         let turn = self.turn.filter(|_| ended)?;
         let finished = self.finished_ms.unwrap_or(0);
         Some(format!("{turn}/{}/{finished}", self.state))
+    }
+}
+
+/// A chat whose turn waits or runs, wherever it is and whether or not a window shows it.
+#[derive(Clone, Debug)]
+pub struct BusyChat {
+    pub chat: Conversation,
+    pub agent: &'static str,
+    pub sent_ms: u64,
+    /// Since when the turn waits for the user's answer.
+    pub asked_ms: Option<u64>,
+}
+
+impl Store {
+    /// Every chat at work, without those put to sleep. It looks at the worker of each, so call it
+    /// off the UI thread.
+    pub fn busy_chats(&self) -> io::Result<Vec<BusyChat>> {
+        const BUSY: &str = "SELECT chat FROM turns WHERE state IN ('queued','running')";
+        // An unused profile has no chat database, and looking must not make one.
+        if !self.root.join(super::DATABASE).exists() {
+            return Ok(vec![]);
+        }
+        let chats = self.chats()?;
+        let mut unknown = vec![];
+        for id in chats.ids(BUSY)? {
+            // Of one whose worker cannot be read nobody knows that it works.
+            if chats.reconcile(id).is_err() {
+                unknown.push(id);
+            }
+        }
+        // The compaction of an idle chat is nothing to come back for.
+        let mut turns = chats
+            .db
+            .prepare(
+                "SELECT t.chat,t.created,(SELECT min(a.created) FROM chat_asks a
+                    WHERE a.session=t.session AND a.state='pending')
+                 FROM turns t WHERE t.state IN ('queued','running')
+                    AND NOT EXISTS(SELECT 1 FROM chat_prompt_cache p WHERE p.compacted=t.number)",
+            )
+            .map_err(db_err)?;
+        let turns: HashMap<String, (u64, Option<u64>)> = turns
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let busy = chats.listed_by(&format!("?1 IS NULL AND c.id IN ({BUSY})"), None)?;
+        Ok(busy
+            .into_iter()
+            .filter(|chat| !unknown.contains(&chat.id))
+            .filter_map(|chat| {
+                let (sent_ms, asked_ms) = *turns.get(&chat.id.to_string())?;
+                Some(BusyChat {
+                    agent: chat.provider.name(),
+                    chat,
+                    sent_ms,
+                    asked_ms,
+                })
+            })
+            .collect())
     }
 }
 
@@ -170,6 +229,64 @@ mod tests {
             assert_eq!(after.state, "interrupted");
             assert_eq!(chats.read_activity(id)?.unwrap(), after);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn busy_chats_are_those_with_a_live_turn_in_any_folder() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().canonicalize()?;
+        let store = Store::at(&folder.join("profile"))?;
+        assert!(store.busy_chats()?.is_empty());
+        let made = store.root.join(super::super::DATABASE).exists();
+        assert!(!made, "looking makes no database");
+        let chats = store.chats()?;
+        // One sent in an hour can still get the worker it lacks.
+        let later = crate::now() + 3_600_000;
+        let turn = |place: &str, state: &str, created: u64| -> io::Result<(Uuid, String)> {
+            let id = chats.create(&folder.join(place), Provider::Claude)?;
+            let session = Uuid::new_v4().to_string();
+            let sql = "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,?,?)";
+            let row = rusqlite::params![id.to_string(), session, state, place, created];
+            chats.db.execute(sql, row).map_err(db_err)?;
+            Ok((id, session))
+        };
+        for place in ["asks", "works", "ended", "lost", "tidies"] {
+            std::fs::create_dir(folder.join(place))?;
+        }
+        let (asks, session) = turn("asks", "running", later)?;
+        let (works, _) = turn("works", "running", later)?;
+        turn("ended", "completed", later)?;
+        let (lost, _) = turn("lost", "running", 1)?;
+        let (tidies, _) = turn("tidies", "running", later)?;
+        let add =
+            "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES(?,?,?,?,'',?)";
+        for (item, at, state) in [
+            ("a", 5, "answered"),
+            ("b", 9, "pending"),
+            ("c", 7, "pending"),
+        ] {
+            let row = rusqlite::params![item, asks.to_string(), session, at, state];
+            chats.db.execute(add, row).map_err(db_err)?;
+        }
+        chats
+            .db
+            .execute(
+                "INSERT INTO chat_prompt_cache(chat,compacted)
+                 SELECT chat,number FROM turns WHERE chat=?",
+                [tidies.to_string()],
+            )
+            .map_err(db_err)?;
+        let mut busy = store.busy_chats()?;
+        busy.sort_by_key(|busy| busy.chat.title.clone());
+        let found: Vec<_> = busy
+            .iter()
+            .map(|busy| (busy.chat.id, busy.chat.title.as_deref(), busy.asked_ms))
+            .collect();
+        let expected = [(asks, Some("asks"), Some(7)), (works, Some("works"), None)];
+        assert_eq!(found, expected);
+        assert_eq!(busy[0].chat.cwd, folder.join("asks"));
+        assert_eq!(chats.read_activity(lost)?.unwrap().state, "interrupted");
         Ok(())
     }
 }

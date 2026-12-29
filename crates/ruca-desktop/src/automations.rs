@@ -185,7 +185,7 @@ pub(crate) struct Automations {
     /// Runs started by hand. A new run creates its worktree first.
     starting: Vec<crate::job::Job<()>>,
     /// The terminals that already waited for the user at the last pass.
-    waiting: std::collections::HashSet<Uuid>,
+    waiting: Option<std::collections::HashSet<Uuid>>,
     news: news::News,
     bots: Vec<BotTarget>,
     requested_bot: Option<Uuid>,
@@ -957,24 +957,23 @@ impl Desktop {
         let mut saved = false;
         if let Some(editor) = &mut page.editor {
             let (save, close) = editor.show(ui.ctx(), &self.store, &places, &providers, &page.bots);
-            if close {
-                page.editor = None;
-            } else if save {
-                let saved_as = self
-                    .sessions
-                    .chats()
-                    .and_then(|chats| editor.save(&chats, &self.store, &places, &providers));
-                match saved_as {
-                    Ok(schedule) => {
-                        if editor.original.is_some() {
-                            page.selected = Some(schedule.id);
-                        }
-                        page.editor = None;
-                        page.error = None;
-                        saved = true;
+            let mut limit = std::time::Duration::ZERO;
+            if save && !close {
+                editor.start_save(ui.ctx(), &self.sessions, &self.store, &places, &providers);
+                limit = crate::reach::glance();
+            }
+            match editor.saved(limit) {
+                Some(Ok(schedule)) => {
+                    if editor.original.is_some() {
+                        page.selected = Some(schedule.id);
                     }
-                    Err(error) => editor.error = Some(error.to_string()),
+                    page.editor = None;
+                    page.error = None;
+                    saved = true;
                 }
+                Some(Err(error)) if !close => editor.error = Some(error.to_string()),
+                _ if close => page.editor = None,
+                _ => {}
             }
         }
         // Orca asks before an automation goes, unless told not to.
@@ -1206,7 +1205,15 @@ impl Desktop {
     /// says it itself.
     fn waiting_news(&mut self, runs: Vec<WaitingRun>) -> Vec<crate::Quiet> {
         let now = runs.iter().map(|run| run.session).collect();
-        let before = std::mem::replace(&mut self.automations.waiting, now);
+        let before = match (&self.automations.waiting, &self.unopened.at_start) {
+            (Some(before), _) => before.clone(),
+            // The next pass knows what waited at the start.
+            (None, None) if self.unopened.on => return vec![],
+            // One notification told of those. Others wait without a word of their agent, or since
+            // then.
+            (None, told) => told.clone().unwrap_or_default(),
+        };
+        self.automations.waiting = Some(now);
         runs.into_iter()
             .map(|run| WaitingRun {
                 workspace: simplified_path(&run.workspace).to_owned(),

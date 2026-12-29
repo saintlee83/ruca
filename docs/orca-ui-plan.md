@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 29, 2026, **514 of 557 planned desktop UI tasks were complete (92.3%)**. Another 36 were partially implemented and 7 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 29, 2026, **517 of 559 planned desktop UI tasks were complete (92.5%)**. Another 36 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -50,7 +50,7 @@ Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keyc
 
 ### 2. Sidebar list chrome and project rows
 
-The default view of the app; backend already exists for every item — 15 tasks (S 12 · M 3 · L 0)
+The default view of the app; backend already exists for every item — 16 tasks (S 12 · M 4 · L 0)
 
 - ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — Uses Orca's wording when there are no bots.
 - ✓ [S] Title the ungrouped list Workspaces, toggle Expand/Collapse all and show Cmd+N on New workspace — `sidebar.rs`, `sidebar/options.rs`.
@@ -65,6 +65,7 @@ The default view of the app; backend already exists for every item — 15 tasks 
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
 - ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings` — By key or right-click the mark opens a menu with Git's words, Retry scan and Copy details.
 - ✓ [M] Start and list the other projects while the disk of one does not answer — `reach.rs, sidebar/listings.rs`, `ruca-workspace/src/reach.rs` — The window waits at most about a second for the last workspace, then opens without it. A silent project says so, with Retry, and keeps its rows, tabs and settings. Another workspace opens once its disk answers, and the open one can be used until then. A notification does not hold the window up either, and a project that is removed meanwhile does not open. On a slow disk the form for a new workspace offers the setup script that was last read.
+- ✓ [M] Cards follow branches, commits and worktrees that agents and terminals change in Git — `sidebar/listings/looks.rs`, `sidebar/listings/git_marks.rs` — Projects that are not open are looked at when a turn or command ends there, when the window returns, and every five minutes.
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — Ruca has no Discord or X destination for the menu.
 - ✓ [S] Step to the next and previous workspace from the other pages and with the sidebar closed — `sidebar.rs step_workspace`, `sidebar/sections.rs listed_order` — Settings keeps the keys to itself.
 
@@ -500,7 +501,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 20 tasks (S 1 · M 16 · L 3)
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `sidebar/held_order.rs`, `state/workspaces.rs` — Workspaces, projects and bots keep their places while the pointer or the keys are at the list.
-- ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`, `ruca-workspace github/sidebar.rs`. A second display of a pin still has one keyboard position. Merged work is under Done in a repository with any number of closed pull requests, and Review workspaces says the same.
+- ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`, `ruca-workspace github/sidebar.rs`. A second display of a pin still has one keyboard position. Merged work is under Done in a repository with any number of closed pull requests, and Review workspaces says the same. While GitHub does not answer, the marks and groups stay, and a line says since when.
 - ✓ [M] Record desktop, CLI, paired and automation creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`.
 - ✓ [M] Choose a card style, layout, agent row density and visible properties — `sidebar/display.rs`.
 - ✓ [L] Sleep a workspace's terminal panes after confirmation, dim the card and start a fresh shell on reopening — `sidebar/sleeping.rs`. Chat and editor tabs stay open. Prior commands are never replayed.
@@ -677,8 +678,9 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [M] Report desktop write failures and offer profile repair or recovery from a backup — `state/saving.rs, state/saving/stopped.rs, state/saving/recovery.rs, catalog_recovery.rs, chat_recovery.rs`, `ruca-workspace/src/catalog_recovery.rs`, `ruca-sessions/src/chat/database.rs` — Failed desktop saves are tried again by themselves. After a change on disk the user keeps this window's version or loads the other one with the next start, and the one that goes stays as a copy (the last five). Quitting with unsaved settings asks first. A user-created copy or fresh desktop settings can replace an unreadable layout, and the last backup or an empty list can replace a damaged project list, after preserving the original bytes. A damaged or missing chat file is reported, and set aside after a confirmation. A copy is kept for 14 days before the form of the file changes.
 - ✓ [S] Say why Ruca could not start — `start_failure.rs` — The window and the terminal name the reason, the folder and the remedy.
 - ✓ [S] Wait only briefly for the project list on the window's thread — `ruca-workspace/src/reach.rs`, `workspace_meta.rs`, `references.rs` — After three seconds Ruca says that nothing was changed. Opening a workspace or changing its details asks Git before it takes the lock.
+- ✓ [M] Know at the start which agents work or wait in workspaces that are not opened yet — `activity/unopened.rs`, `ruca-sessions/src/listen.rs` — Cards, Activity and the window's title show them. Running sessions and turns are read on a worker, without opening tabs, and what waited gives one notification.
 - ✓ [M] Go on while the disk of the open workspace stops answering — `reach.rs`, `explorer.rs`, `document/writing.rs`, `workbench.rs` — Files, Git state and terminals are read beside the frames. A notice names the workspace, a save waits, and all is read again once the disk is back. Not yet tried with a real network share.
-- [S] Ask the disk first where a project is added, in project settings, and in the editors of bots and automations — `main.rs`, `sidebar.rs`, `automations/editor.rs`, `bots/` — They still read on the thread of the window.
+- ✓ [S] Ask the disk first where a project is added, in project settings, and in the editors of bots and automations — `main.rs`, `sidebar.rs`, `automations/editor.rs`, `bots/` — A form names the folder that it waits for and keeps what was typed. An import that has begun cannot be cancelled. Not yet tried with a real network drive.
 - ✓ [M] Ask before unsent text is lost — `unsent.rs`, `unsent/places.rs`, `navigation.rs` — Quitting and restarting list the places first, then ask about unsaved files and settings. Covers messages that are not kept, answers to agents, commit messages, GitHub, Linear and Jira text, bots, automations, new workspaces, notes on web pages and open editors.
 - ✓ [M] Enter and Escape act only on what has the keyboard — `workbench.rs, focus.rs, new_markdown.rs, board.rs, chat.rs, find.rs` — The start page starts an agent only from its own field. Escape goes to the menu or dialog in front, else to the field or program with the keyboard. Unlike Orca, Escape in a terminal leaves the board open.
 - ✓ [M] The key that ends a syllable neither submits nor closes — `vendor/egui-winit/src/keys.rs` — One guard for every field on Linux and Windows. It does nothing on macOS, where winit withholds the key. Not tried with real input methods.

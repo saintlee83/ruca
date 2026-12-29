@@ -272,7 +272,7 @@ impl Options {
 
 /// The pattern for `text`, with its accents and Hangul syllables composed or not: a keyboard
 /// types the one, and a file can hold either.
-fn literal(text: &str) -> String {
+pub(crate) fn literal(text: &str) -> String {
     let exact = regex::escape(text);
     if text.is_ascii() {
         return exact;

@@ -92,6 +92,13 @@ impl Desktop {
                 }
             }
         }
+        for (.., row) in self.unopened_agents() {
+            level = level.max(match row.status {
+                "Needs attention" => Level::Attention,
+                "Working" => Level::Working,
+                _ => Level::Idle,
+            });
+        }
         let key = egui::Id::new("ruca-agent-window-level");
         let changed = ctx.data_mut(|data| {
             if data.get_temp::<Level>(key) == Some(level) {

@@ -292,6 +292,8 @@ impl Desktop {
         let answering = self
             .open_chats()
             .any(|(id, _, pane)| Some(id) == front && pane.is_some_and(Chat::answering));
+        // Where a turn ended. One that was stopped is told of nowhere else.
+        let mut ended = vec![];
         let feed = &mut self.inbox.native;
         if targets.is_empty() {
             feed.rows.clear();
@@ -312,7 +314,12 @@ impl Desktop {
             if targets == feed.requested
                 && let Ok((rows, unreadable)) = result
             {
-                for (_, path, snapshot) in &rows {
+                for (id, path, snapshot) in &rows {
+                    if feed.rows.get(id).is_some_and(Cached::working)
+                        && !matches!(snapshot.state.as_str(), "queued" | "running")
+                    {
+                        ended.push(path.clone());
+                    }
                     if let Some(tabs) = self.benches.get_mut(path) {
                         tabs.last_activity_at = tabs.last_activity_at.max(snapshot.finished_ms);
                     }
@@ -330,6 +337,10 @@ impl Desktop {
                 feed.rows.extend(kept);
             }
         }
+        for folder in ended {
+            self.ended_in(&folder);
+        }
+        let feed = &mut self.inbox.native;
         let delay = if self.activity_view || answering || feed.rows.values().any(Cached::working) {
             Duration::from_secs(2)
         } else {
@@ -491,7 +502,10 @@ impl Desktop {
     }
 
     pub(crate) fn visit_chat_thread(&mut self, workspace: PathBuf, chat: Uuid) {
-        if self.chat_index(&workspace, chat).is_none() {
+        let closed = (self.unopened_in(&workspace))
+            .find(|row| row.key == ThreadKey::Chat(chat))
+            .map(|row| row.title.clone());
+        if closed.is_none() && self.chat_index(&workspace, chat).is_none() {
             return;
         }
         if self.workspace.as_ref() != Some(&workspace) {
@@ -499,6 +513,13 @@ impl Desktop {
         }
         if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
             return;
+        }
+        // One at work or that asks gets a tab again.
+        if let Some(title) = closed
+            && self.chat_index(&workspace, chat).is_none()
+        {
+            let tabs = self.benches.entry(workspace.clone()).or_default();
+            tabs.reveal(Tab::Conversation(chat, title));
         }
         let Some(at) = self.chat_index(&workspace, chat) else {
             return;

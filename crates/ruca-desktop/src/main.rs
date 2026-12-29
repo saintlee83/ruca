@@ -672,8 +672,12 @@ const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 const RESTORE_FAILED: &str = "session-restore-failed";
 
 /// Why a new project's name will not do, as Orca checks it: empty, a path rather than a
-/// folder name, or a folder already in the parent.
-fn project_name_problem(name: &str, parent: &str) -> Option<String> {
+/// folder name, or a folder already in the parent, which `taken` says of the parent and the folder.
+fn project_name_problem(
+    name: &str,
+    parent: &str,
+    taken: impl FnOnce(&Path, PathBuf) -> bool,
+) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
         return None;
@@ -681,8 +685,8 @@ fn project_name_problem(name: &str, parent: &str) -> Option<String> {
     if name.contains(['/', '\\']) || name == "." || name == ".." {
         return Some("Use a folder name, not a path.".to_owned());
     }
-    let parent = parent.trim();
-    (!parent.is_empty() && provision::expand_home(parent).join(name).exists())
+    let folder = provision::expand_home(parent);
+    (!parent.trim().is_empty() && taken(&folder, folder.join(name)))
         .then(|| format!("A folder named {name} is already there."))
 }
 
@@ -731,7 +735,10 @@ fn workspace_destination(
     branch: &str,
 ) -> Option<PathBuf> {
     let root = provision::expand_home(&settings.workspace_directory);
-    let bare = || ruca_workspace::reach::answers(&project.path).is_ok() && project.is_bare();
+    let bare = || {
+        let of = project.clone();
+        ruca_workspace::reach::within(&project.path, move || of.is_bare()).unwrap_or(false)
+    };
     if root.as_os_str().is_empty() || !root.has_root() && bare() {
         return None;
     }
@@ -1047,6 +1054,8 @@ struct Desktop {
     /// Reads what the terminals print beside the frames. Tests read it themselves, but for those
     /// of this.
     reader: Option<std::sync::Arc<terminal_session::Reader>>,
+    /// What goes on where the window has no tab.
+    unopened: activity::Unopened,
     sleeping: sidebar::sleeping::Presence,
     /// Whether the window follows changes made on disk; flow tests change files themselves
     /// and turn it on only to check this.
@@ -1090,6 +1099,8 @@ struct Desktop {
     #[cfg(target_os = "macos")]
     pdf_export: Option<markdown::pdf::Export>,
     project_picker: Option<egui::Id>,
+    folder_look: Option<provision::looking::FolderLook>,
+    name_look: provision::looking::NameLook,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
@@ -1361,6 +1372,7 @@ impl Desktop {
         let keybindings =
             shortcuts::Keybindings::open(store.profile_dir(), &mut settings.shortcuts);
         let unsaved_files = unsaved_files::Keeper::new(store.profile_dir());
+        let unopened = activity::Unopened::new(saved.waited_told.clone());
         let mut app = Self {
             sessions,
             store,
@@ -1447,6 +1459,7 @@ impl Desktop {
             polled_at: std::time::Instant::now(),
             sessions_live: false,
             reader: (!cfg!(test)).then(Default::default),
+            unopened,
             sleeping: Default::default(),
             follows_disk: !cfg!(test),
             watched: None,
@@ -1487,6 +1500,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             pdf_export: None,
             project_picker: None,
+            folder_look: None,
+            name_look: Default::default(),
             prompt: None,
             markdown_dialog: None,
             listings: HashMap::new(),
@@ -2487,6 +2502,7 @@ impl Desktop {
             legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
             chats_read,
+            waited_told: self.unopened.told.clone(),
             review_comparisons: self
                 .review
                 .comparisons
@@ -2535,25 +2551,38 @@ impl Desktop {
         }
     }
 
-    /// A terminal tab of this window shows a session of the workspace that still runs.
+    /// A session of the workspace still runs that a terminal tab of this window shows, or will
+    /// once the workspace is opened.
     fn has_sessions(&self, workspace: &Path) -> bool {
         let tabs = self.benches.get(workspace).into_iter();
         tabs.flat_map(|tabs| tabs.terminals())
             .flat_map(|split| split.leaves())
             .any(|terminal| !terminal.ended)
+            || (self.unopened_in(workspace))
+                .any(|row| matches!(row.key, activity::ThreadKey::Terminal(_)))
     }
 
-    /// Workspace activity includes every live terminal and open native chat,
+    /// Workspace activity includes every live terminal and native chat, with a tab or without,
     /// including the rows currently folded away on a card.
     fn session_marks(&self, workspace: &Path) -> (bool, bool) {
-        let Some(tabs) = self.benches.get(workspace) else {
-            return (false, false);
-        };
         let (working, unread) = self.native_session_marks(workspace);
-        let terminals = || tabs.terminals().flat_map(|split| split.leaves());
+        let terminals = || {
+            let tabs = self.benches.get(workspace).into_iter();
+            tabs.flat_map(|tabs| tabs.terminals())
+                .flat_map(|split| split.leaves())
+        };
+        // A chat that asks works, too.
+        let works = |row: &activity::Row| match row.key {
+            activity::ThreadKey::Chat(_) => true,
+            activity::ThreadKey::Terminal(_) => row.status == "Working",
+        };
         (
-            working || terminals().any(|terminal| terminal.working),
-            unread || terminals().any(|terminal| self.inbox.unread(terminal)),
+            working
+                || terminals().any(|terminal| terminal.working)
+                || self.unopened_in(workspace).any(works),
+            unread
+                || terminals().any(|terminal| self.inbox.unread(terminal))
+                || (self.unopened_in(workspace)).any(|row| self.unopened_words(row).2),
         )
     }
 
@@ -2583,6 +2612,8 @@ impl Desktop {
         let mut live = false;
         // The panes that went quiet since the last look, and the workspace each is in.
         let mut quiet = Vec::new();
+        // The folders in which a command or a turn ended, which may have changed something in Git.
+        let mut ended = Vec::new();
         let now_ms = sidebar::now_ms();
         let now = std::time::Instant::now();
         for (path, tabs) in &mut self.benches {
@@ -2599,7 +2630,11 @@ impl Desktop {
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     terminal.follow_agent(self.settings.agent_status_hooks);
                     terminal.still_seen(ctx);
+                    let before = (terminal.working, terminal.ended);
                     let finished = terminal.poll();
+                    if finished || before.0 && !terminal.working || !before.1 && terminal.ended {
+                        ended.push(path.clone());
+                    }
                     terminal.follow_title(ctx);
                     terminal.follow_view(ctx);
                     if let Some(output) = terminal.last_output()
@@ -2616,6 +2651,9 @@ impl Desktop {
                         terminal.changed_ms = Some(now_ms);
                     }
                     let asked = terminal.asked();
+                    if asked {
+                        self.unopened.told.insert(terminal.id(), now_ms);
+                    }
                     terminal.attention |= rang || finished || asked;
                     // The one that says most first: the others about this pane are then left out.
                     let s = &self.settings;
@@ -2657,6 +2695,7 @@ impl Desktop {
                     };
                     // On Windows a chat has its folder in another form than a workspace.
                     let cwd = ruca_workspace::simplified_path(&info.cwd);
+                    ended.push(cwd.to_owned());
                     let muted = cwd
                         .to_str()
                         .is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
@@ -2684,6 +2723,9 @@ impl Desktop {
             self.chat_watch = (Some(std::time::Instant::now()), latest);
         }
         self.sessions_live = live;
+        for folder in ended {
+            self.ended_in(&folder);
+        }
         self.rest_terminals(ctx);
         self.announce(ctx, &quiet);
     }
@@ -2751,7 +2793,8 @@ impl Desktop {
             Some(Form::Worktree { .. }) => self.branch_prefix(),
             _ => String::new(),
         };
-        let mut add = None;
+        let mut add = self.looked_at(std::time::Duration::ZERO);
+        let mut look = None;
         if let Some(id) = self.project_picker
             && let Some(mut folders) = picker::take(ctx, id)
         {
@@ -2766,14 +2809,11 @@ impl Desktop {
             {
                 *path = folder.display().to_string();
                 if *step == AddStep::Start {
-                    if !provision::asks_about(&folder) {
-                        add = Some(folder);
-                    } else {
-                        *step = AddStep::Folder;
-                    }
+                    add = self.look_at(ctx, folder);
                 }
             }
         }
+        let looking = self.folder_look.is_some();
         let Some(form) = &mut self.form else { return };
         let mut browse = false;
         let mut provision = None;
@@ -2893,7 +2933,10 @@ impl Desktop {
                                 }
                                 let field = parent(ui, path);
                                 // Orca's name checks: a folder name, not one already there.
-                                let problem = project_name_problem(name, path).filter(|_| !busy);
+                                let look = &mut self.name_look;
+                                let taken = |parent: &Path, folder| look.taken(ctx, parent, folder);
+                                let problem =
+                                    project_name_problem(name, path, taken).filter(|_| !busy);
                                 if let Some(problem) = &problem {
                                     ui.colored_label(ui.visuals().error_fg_color, problem);
                                 }
@@ -3027,15 +3070,19 @@ impl Desktop {
                                 let typed = base.trim();
                                 let settable =
                                     !typed.is_empty() && default.as_deref() != Some(typed);
+                                let setting = (self.saving.iter().map(|(after, _)| after))
+                                    .chain(self.saves.iter().map(|(after, _)| after))
+                                    .any(|after| matches!(after, sidebar::AfterSave::Base(_)));
+                                let caption = if setting { "Setting…" } else { "Set as default" };
                                 let set =
-                                    ui.add_enabled(settable, egui::Button::new("Set as default"));
+                                    ui.add_enabled(settable && !setting, egui::Button::new(caption));
                                 if set.clicked()
                                     && let Some(project) = &project
                                 {
-                                    match self.store.set_base(&project.path, Some(typed)) {
-                                        Ok(_) => crate::toast::info(ui.ctx(), "Set as default"),
-                                        Err(e) => self.error = Some(e.to_string()),
-                                    }
+                                    let path = project.path.clone();
+                                    let set = sidebar::saves::base(path.clone(), typed.to_owned());
+                                    self.saves.push_back((sidebar::AfterSave::Base(path), set));
+                                    ui.ctx().request_repaint();
                                 }
                                 start
                             })
@@ -3453,7 +3500,7 @@ impl Desktop {
                     }
                 });
                 let (submittable, submitted_field) = body.inner;
-                let submittable = submittable && !busy;
+                let submittable = submittable && !busy && !looking;
                 // The scroll area measures its content on the first pass.
                 // Recenter before publishing the new pointer targets.
                 let height_key = body.id.with("last-height");
@@ -3481,6 +3528,7 @@ impl Desktop {
                             Form::Project { step, .. } => match step {
                                 AddStep::Create if busy => "Creating…",
                                 _ if busy => "Cloning…",
+                                _ if looking => "Checking folder…",
                                 AddStep::Start => "Add project",
                                 AddStep::Clone => "Clone",
                                 AddStep::Create => "Create project",
@@ -3493,7 +3541,7 @@ impl Desktop {
                             ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
-                        if busy {
+                        if busy || looking {
                             ui.add(crate::motion::Spinner::new().size(14.0));
                         }
                         if worktree {
@@ -3520,12 +3568,8 @@ impl Desktop {
                                     AddStep::Start | AddStep::Folder => {
                                         match provision::typed_folder(path) {
                                             // A folder without Git is asked about first.
-                                            Ok(folder)
-                                                if *step == AddStep::Start
-                                                    && provision::asks_about(&folder)
-                                                    && folder.is_dir() =>
-                                            {
-                                                *step = AddStep::Folder;
+                                            Ok(folder) if *step == AddStep::Start => {
+                                                look = Some(folder);
                                             }
                                             Ok(folder) => add = Some(folder),
                                             Err(e) => self.error = Some(e.to_string()),
@@ -3685,7 +3729,11 @@ impl Desktop {
         if add_project_form {
             self.open_project_step(AddStep::Start);
         }
-        if let Some(path) = add {
+        if let Some(folder) = look.filter(|_| !closed) {
+            add = self.look_at(ctx, folder);
+        }
+        // Its answer can come with the frame that Cancel is pressed in.
+        if let Some(path) = add.filter(|_| !closed) {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
@@ -3757,6 +3805,7 @@ impl Desktop {
             self.review.invalidate_worktree(path);
         }
         if workspace_changed {
+            self.notice_open_project();
             self.read_again(ctx);
         }
     }
@@ -3921,8 +3970,13 @@ impl Desktop {
         self.offer_chat_agents(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
+            self.notice_projects();
         }
-        if let Some(path) = github_refresh::take_merged(ctx) {
+        if let Some(project) = github_refresh::take_signed_in(ctx) {
+            self.forget_pulls(project.as_deref());
+        }
+        if let Some((path, confirmed)) = github_refresh::take_merged(ctx) {
+            self.note_pull(&confirmed);
             self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
@@ -3961,6 +4015,7 @@ impl Desktop {
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
+        self.poll_unopened(ctx);
         self.stopped_chats(ctx);
         self.continue_queues(ctx);
         self.finish_creation(ctx);
@@ -4710,6 +4765,8 @@ mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(1);
+        // Saved off the UI thread.
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         let project = harness.state().project.clone().unwrap();
         let settings = harness.state().store.repo_settings(&project.path)?;
         assert_eq!(settings.base_ref.as_deref(), Some("feature"));
@@ -6556,7 +6613,7 @@ mod tests {
                 own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
-                bare: false,
+                bare: Some(false),
                 name: project.name.clone(),
                 base: String::new(),
                 base_picker: Default::default(),
@@ -9013,7 +9070,7 @@ mod tests {
                 own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
-                bare: false,
+                bare: Some(false),
                 name: "Renamed".into(),
                 base: base.into(),
                 base_picker: Default::default(),
@@ -10368,6 +10425,8 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         std::fs::create_dir(parent.path().join("taken")).unwrap();
         let at = parent.path().display().to_string();
+        let project_name_problem =
+            |name, at| project_name_problem(name, at, |_, folder| folder.exists());
         assert_eq!(project_name_problem("fresh", &at), None);
         assert!(
             project_name_problem("taken", &at)

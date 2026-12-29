@@ -23,6 +23,8 @@ pub struct Plan {
     pub target: String,
     /// The repository on GitHub.com that takes the push, as `owner/name`.
     pub repository: Option<String>,
+    /// The pull request that Ruca made the remote for, as `owner/name#7`.
+    pub pull: Option<String>,
     /// The target is the remote's default branch.
     pub default: bool,
     /// How many commits on the remote are not in the branch, and the latest of them.
@@ -283,6 +285,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
         ],
     )?;
     Ok(Plan {
+        pull: pull_fork::pull_of(path, &remote)?,
         branch,
         remote,
         target,

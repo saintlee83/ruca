@@ -420,4 +420,7 @@ fn the_files_of_a_commit_are_listed_anew_when_their_lines_are_counted_differentl
     assert_eq!(count("1\t1\ta\0"), 1);
     // As an attribute or a setting for renames makes of the same commits.
     assert_eq!(count("-\t-\ta\x001\t0\tb\0"), 2);
+    // A name is found however its syllables are written.
+    let text = "1\t0\t\u{1112}\u{1161}\u{11ab}.md\x001\t0\tb\0";
+    assert_eq!(list.refresh(&source, text, "한", (&folds, true)), 1);
 }

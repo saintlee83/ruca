@@ -29,6 +29,7 @@ pub(crate) use catalog::Catalog;
 pub(crate) use editor::NewBot;
 pub(crate) use picture::Pictures;
 pub(crate) use preferences::Preferences;
+use visit::BotPlace;
 pub(crate) use visit::Visit;
 
 use crate::{

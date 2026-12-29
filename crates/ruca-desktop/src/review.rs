@@ -24,6 +24,7 @@ use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::pulls::Pulls;
+use crate::search::fold;
 use crate::theme::{self, Palette};
 pub(crate) use base_ref::Selection;
 use base_ref::Target;
@@ -2462,8 +2463,8 @@ impl Review {
                                         .clicked()
                                 {
                                     let mut discard = self.submodules.discard(entries.iter());
-                                    let wanted = self.filter.trim().to_lowercase();
-                                    let named = |name: &&String| name.to_lowercase().contains(&wanted);
+                                    let wanted = fold(self.filter.trim());
+                                    let named = |name: &&String| fold(name).contains(&wanted);
                                     discard.kept.extend(status.nested.iter().filter(named).cloned());
                                     self.discarding = Some(discard);
                                 }
@@ -2625,6 +2626,14 @@ impl Review {
                                             worktree.join(&target),
                                             |path| path.symlink_metadata().is_ok(),
                                         );
+                                        // The review says what to do about one in its place.
+                                        let folder = present && crate::watch::known(
+                                            ui.ctx(),
+                                            worktree,
+                                            "folder",
+                                            worktree.join(&target),
+                                            |path| path.symlink_metadata().is_ok_and(|m| m.is_dir()),
+                                        );
                                         let choices = [
                                             (
                                                 Resolution::MarkResolved,
@@ -2642,7 +2651,7 @@ impl Review {
                                         ];
                                         for (resolution, icon, verb, how) in choices {
                                             let label = format!("{verb} {name} {how}");
-                                            if resolution.allowed_for(letters, present)
+                                            if !folder && resolution.allowed_for(letters, present)
                                                 && controls::small_icon_button(
                                                     &mut actions,
                                                     icon,
