@@ -56,7 +56,8 @@ pub(super) fn status(db: &Connection) -> io::Result<Value> {
     let mut messages = 0u64;
     let mut due = 0u64;
     // What one step brings in is left to the next search.
-    let behind = initialized && next_step(db)?.is_some_and(|(_, last)| !last);
+    let behind =
+        initialized && next_step(db)?.is_some_and(|(_, last)| !last) || old_index(db)?.is_some();
     if initialized {
         let mut stmt=db.prepare("SELECT c.provider,count(DISTINCT t.chat),sum((f.prompt!='')+(f.answer!=''))
             FROM chat_search_fts f JOIN turns t ON t.number=f.rowid JOIN chats c ON c.id=t.chat GROUP BY c.provider").map_err(db_err)?;
@@ -129,14 +130,17 @@ impl Chats {
             drop_index(&tx)?;
         }
         tx.commit().map_err(db_err)?;
+        if !enabled {
+            self.empty_log()?;
+        }
         // Counting takes a while, and nobody has to wait for it.
         self.vault_search_status()
     }
 
     /// Brings everything into the index that was begun, in short transactions with pauses in which
-    /// others write. After each, `go_on` hears how many turns are still to come, of how many. False
-    /// if it had enough, or if the search was turned off or its index cleared meanwhile. While
-    /// another window or command does this work, it only watches.
+    /// others write, and then removes what is left of an index that was turned off or cleared. After
+    /// each, `go_on` hears how many turns are still to come, of how many. False if it had enough, or
+    /// if there is no index any more. While another window or command does this work, it only watches.
     pub fn index_messages(&self, mut go_on: impl FnMut(u64, u64) -> bool) -> io::Result<bool> {
         let count = |table| {
             let sql = format!("SELECT count(*) FROM {table}");
@@ -144,17 +148,14 @@ impl Chats {
         };
         let all: u64 = count("turns")?;
         // Two at work would take turns with the write lock and leave no pause for anybody else.
-        let only = private::ownership_file(&self.store.root.join(WORKING), true)?;
-        let mut mine = false;
+        let path = self.store.root.join(WORKING);
+        let mut mine = None;
+        let mut removed = false;
         loop {
-            if !mine {
-                mine = match only.try_lock() {
-                    Ok(()) => true,
-                    Err(fs::TryLockError::WouldBlock) => false,
-                    Err(fs::TryLockError::Error(e)) => return Err(e),
-                };
+            if mine.is_none() {
+                mine = private::try_lock(&path, true)?;
             }
-            let tx = if mine {
+            let tx = if mine.is_some() {
                 crate::outlast(|| {
                     Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
                 })?
@@ -162,28 +163,51 @@ impl Chats {
                 self.db.unchecked_transaction().map_err(db_err)?
             };
             let begun = Instant::now();
-            if control(&tx)?.0 == Some(false) || !index_exists(&tx)? {
-                return Ok(false);
-            }
-            let complete = mine && refresh_index(&tx)?;
-            let left = if complete {
+            let on = control(&tx)?.0 != Some(false) && index_exists(&tx)?;
+            let left = if !on || mine.is_some() && refresh_index(&tx)? {
                 0
             } else {
                 count("chat_search_dirty")?
             };
+            let done = left == 0
+                && (old_index(&tx)?.is_none()
+                    || mine.is_some() && {
+                        removed = true;
+                        remove_old(&tx, REMOVAL)?
+                    });
             tx.commit().map_err(db_err)?;
-            if left == 0 {
-                return Ok(true);
+            if done {
+                if removed {
+                    self.empty_log()?;
+                }
+                return Ok(on);
             }
-            if !go_on(left, all.max(left)) {
+            if !go_on(left, all.max(left).max(1)) {
                 return Ok(false);
             }
-            pause(if mine {
+            pause(if mine.is_some() {
                 begun.elapsed()
             } else {
                 Duration::from_secs(1)
             });
         }
+    }
+
+    /// What was overwritten in the file can still be read in the write-ahead log until that is
+    /// emptied. Somebody who reads just now prevents it; then the last who closes the file does it.
+    pub(super) fn empty_log(&self) -> io::Result<()> {
+        // It keeps others from writing while it waits.
+        self.db
+            .busy_timeout(Duration::from_millis(50))
+            .map_err(db_err)?;
+        for _ in 0..20 {
+            let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+            if self.db.query_row(sql, [], |r| r.get(0)) == Ok(false) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.db.busy_timeout(crate::PATIENCE).map_err(db_err)
     }
 }
 

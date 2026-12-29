@@ -141,3 +141,28 @@ fn after_a_failure_nothing_is_tried_again_before_the_user_says_so() -> io::Resul
     assert!(h.query_by_label("The disk is full").is_none());
     Ok(())
 }
+
+#[test]
+fn what_is_left_of_an_index_that_was_turned_off_goes_when_the_panel_opens() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = behind(temp.path())?;
+    // As when Ruca was closed while it removed a large one.
+    let db = open(temp.path())?;
+    db.execute_batch(
+        "UPDATE chat_search_control SET enabled=0;
+         DROP TRIGGER chat_search_insert; DROP TRIGGER chat_search_update;
+         DROP TRIGGER chat_search_delete; DROP TABLE chat_search_dirty;
+         ALTER TABLE chat_search_fts RENAME TO chat_search_gone_1;",
+    )
+    .map_err(io::Error::other)?;
+    h.state_mut().activity = Activity::Agents;
+    let left = || {
+        let sql = "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'chat_search_gone_*'";
+        db.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap()
+    };
+    until(&mut h, |_| left() == 0);
+    settle(&mut h);
+    h.get_by_label("Titles only · search off");
+    assert!(!h.state().agent_list.index.building());
+    Ok(())
+}

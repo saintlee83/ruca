@@ -84,18 +84,69 @@ fn index_exists(db: &Connection) -> io::Result<bool> {
     .map_err(db_err)
 }
 
+/// Ends the index at once. Its texts go in steps, the first of them here: a large one is too much
+/// for one transaction. [`Chats::index_messages`] takes the others.
 fn drop_index(tx: &Transaction<'_>) -> io::Result<()> {
     tx.execute_batch(
         "
             DROP TRIGGER IF EXISTS chat_search_insert;
             DROP TRIGGER IF EXISTS chat_search_update;
             DROP TRIGGER IF EXISTS chat_search_delete;
-            DROP TABLE IF EXISTS chat_search_fts;
             DROP TABLE IF EXISTS chat_search_dirty;
         ",
     )
     .map_err(db_err)?;
+    if index_exists(tx)? {
+        // The one before can still be on its way out.
+        let sql = format!(
+            "ALTER TABLE chat_search_fts RENAME TO chat_search_gone_{}",
+            Uuid::new_v4().simple()
+        );
+        tx.execute_batch(&sql).map_err(db_err)?;
+    }
+    remove_old(tx, REMOVAL)?;
     search_control::changed(tx, None)
+}
+
+/// How long one transaction removes the texts of an index that was ended.
+const REMOVAL: Duration = Duration::from_millis(50);
+
+/// An index that was ended and is not all removed.
+fn old_index(db: &Connection) -> io::Result<Option<String>> {
+    db.query_row(
+        "SELECT name FROM sqlite_schema WHERE name GLOB 'chat_search_gone_*'
+         AND sql LIKE 'CREATE VIRTUAL TABLE%' LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+/// Freed space in the file must not keep what the index had copied. For this connection.
+fn overwrite_freed(db: &Connection) -> io::Result<()> {
+    db.execute_batch("PRAGMA secure_delete=ON").map_err(db_err)
+}
+
+/// Removes what is left of ended indexes, for about as long as `limit`. True if that was all.
+fn remove_old(tx: &Transaction<'_>, limit: Duration) -> io::Result<bool> {
+    overwrite_freed(tx)?;
+    let begun = Instant::now();
+    while let Some(old) = old_index(tx)? {
+        for part in ["content", "data"] {
+            let sql = format!(
+                r#"DELETE FROM "{old}_{part}" WHERE id IN (SELECT id FROM "{old}_{part}" LIMIT 16)"#
+            );
+            while tx.execute(&sql, []).map_err(db_err)? > 0 {
+                if begun.elapsed() >= limit {
+                    return Ok(false);
+                }
+            }
+        }
+        tx.execute_batch(&format!(r#"DROP TABLE "{old}""#))
+            .map_err(db_err)?;
+    }
+    Ok(true)
 }
 
 /// The most text and the most turns that one transaction brings into the index: the write lock is
@@ -106,19 +157,24 @@ const STEP_TURNS: usize = 1000;
 /// From which turn on, the newest first, one step takes in what the index lacks, and whether that
 /// is all of it. None if it lacks nothing.
 fn next_step(db: &Connection) -> io::Result<Option<(u64, bool)>> {
-    // Only the lengths are read here, not the texts.
+    // Only the lengths are read here, not the texts. A turn at work does not count: it is written
+    // again and again, and a long one would fill every step.
     let mut query = db
         .prepare(
-            "SELECT turn,coalesce(octet_length(prompt)+octet_length(answer)+octet_length(steps),0)
+            "SELECT turn,CASE WHEN state='running' THEN 0 ELSE
+               coalesce(octet_length(prompt)+octet_length(answer)+octet_length(steps),0) END
              FROM chat_search_dirty LEFT JOIN turns ON number=turn ORDER BY turn DESC",
         )
         .map_err(db_err)?;
     let mut rows = query.query([]).map_err(db_err)?;
     let (mut from, mut turns, mut bytes) = (None, 0, 0);
     while let Some(row) = rows.next().map_err(db_err)? {
-        bytes += row.get::<_, u64>(1).map_err(db_err)?;
+        let size: u64 = row.get(1).map_err(db_err)?;
+        bytes += size;
         turns += 1;
-        if let Some(from) = from.filter(|_| turns > STEP_TURNS || bytes > STEP_BYTES) {
+        // The first that counts is taken in whatever its size.
+        let full = turns > STEP_TURNS || bytes > STEP_BYTES && bytes > size;
+        if let Some(from) = from.filter(|_| full) {
             return Ok(Some((from, false)));
         }
         from = Some(row.get(0).map_err(db_err)?);
@@ -130,6 +186,7 @@ fn next_step(db: &Connection) -> io::Result<Option<(u64, bool)>> {
 /// index begins with every turn still to come, so one that was left half built says so itself.
 fn refresh_index(tx: &Transaction<'_>) -> io::Result<bool> {
     search_control::refresh_allowed(tx)?;
+    overwrite_freed(tx)?;
     let new = !index_exists(tx)?;
     if new {
         tx.execute_batch(
@@ -238,7 +295,8 @@ impl Chats {
         if index_exists(&tx)? {
             drop_index(&tx)?;
         }
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.empty_log()
     }
 
     pub fn search(

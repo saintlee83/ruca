@@ -139,6 +139,8 @@ fn older(meta: &io::Result<fs::Metadata>, age: Duration) -> bool {
     let changed = meta.as_ref().ok().and_then(|m| m.modified().ok());
     changed.is_some_and(|at| at.elapsed().is_ok_and(|passed| passed > age))
 }
+/// How long a write waits for somebody else's.
+const PATIENCE: Duration = Duration::from_secs(3);
 fn connect(path: &Path, create: bool) -> io::Result<Connection> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -147,7 +149,7 @@ fn connect(path: &Path, create: bool) -> io::Result<Connection> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let db = Connection::open_with_flags(path, flags).map_err(db_err)?;
-    db.busy_timeout(Duration::from_secs(3)).map_err(db_err)?;
+    db.busy_timeout(PATIENCE).map_err(db_err)?;
     Ok(db)
 }
 

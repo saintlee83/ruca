@@ -28,6 +28,20 @@ impl Fixture {
         Store::at(&self.root.path().join("profile"))?.chats()
     }
 
+    /// How often the files of the database have `word`, free pages and the log included.
+    fn kept(&self, word: &str) -> io::Result<usize> {
+        let file = self.chats()?.store.root.join("chats.sqlite3");
+        let mut count = 0;
+        for path in [file.clone(), file.with_extension("sqlite3-wal")] {
+            let bytes = fs::read(path)?;
+            count += bytes
+                .windows(word.len())
+                .filter(|at| *at == word.as_bytes())
+                .count();
+        }
+        Ok(count)
+    }
+
     fn turn(&self, chats: &Chats, prompt: &str) -> io::Result<()> {
         chats
             .db
@@ -191,19 +205,23 @@ fn turning_it_off_or_clearing_it_ends_the_work_and_leaves_nothing() -> io::Resul
     let f = Fixture::new()?;
     let chats = f.chats()?;
     let other = f.chats()?;
+    chats.empty_log()?;
+    let before = f.kept("word")?;
     for off in [true, false] {
         chats.configure_vault_search(true)?;
         let mut steps = 0;
         assert!(!chats.index_messages(|_, _| {
             steps += 1;
-            if off {
+            if steps > 1 {
+                // A slow computer removes it in more than one step.
+            } else if off {
                 other.configure_vault_search(false).unwrap();
             } else {
                 other.clear_search_index().unwrap();
             }
             true
         })?);
-        assert_eq!(steps, 1);
+        assert_eq!(f.kept("word")?, before);
         let rest = "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'chat_search_*'
                     AND name NOT IN ('chat_search_control','chat_search_identity','chat_search_rename')";
         assert_eq!(number(&chats, rest)?, 0);
@@ -213,5 +231,64 @@ fn turning_it_off_or_clearing_it_ends_the_work_and_leaves_nothing() -> io::Resul
             (&json!(!off), &json!("idle"))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn an_index_that_was_ended_and_not_removed_goes_later_and_leaves_no_text() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chats = f.chats()?;
+    chats.empty_log()?;
+    let before = f.kept("word")?;
+    chats.configure_vault_search(true)?;
+    assert!(chats.index_messages(|_, _| true)?);
+    assert!(f.kept("word")? > before);
+    // As the first step of turning it off leaves a large one behind.
+    let tx =
+        Transaction::new_unchecked(&chats.db, TransactionBehavior::Immediate).map_err(db_err)?;
+    tx.execute_batch(
+        "UPDATE chat_search_control SET enabled=0;
+         DROP TRIGGER chat_search_insert; DROP TRIGGER chat_search_update;
+         DROP TRIGGER chat_search_delete; DROP TABLE chat_search_dirty;
+         ALTER TABLE chat_search_fts RENAME TO chat_search_gone_1;",
+    )
+    .map_err(db_err)?;
+    assert!(!remove_old(&tx, Duration::ZERO)?);
+    tx.commit().map_err(db_err)?;
+    drop(chats);
+
+    let chats = f.chats()?;
+    let phase = || -> io::Result<_> { Ok(chats.vault_search_status()?["phase"].clone()) };
+    assert_eq!(phase()?, "indexing");
+    // It can be turned on again before that.
+    chats.configure_vault_search(true)?;
+    assert!(chats.index_messages(|_, _| true)?);
+    sound(&chats)?;
+    assert!(old_index(&chats.db)?.is_none());
+    chats.configure_vault_search(false)?;
+    assert!(!chats.index_messages(|_, _| true)?);
+    assert_eq!(phase()?, "idle");
+    assert_eq!(f.kept("word")?, before);
+    Ok(())
+}
+
+#[test]
+fn a_long_turn_at_work_does_not_keep_the_others_out() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chats = f.chats()?;
+    let agent = f.chats()?;
+    f.turn(&agent, &"y ".repeat(STEP_BYTES as usize))?;
+    let run = |sql: &str| agent.db.execute(sql, []).unwrap();
+    run("UPDATE turns SET state='running' WHERE number=(SELECT max(number) FROM turns)");
+    chats.configure_vault_search(true)?;
+    let mut steps = 0;
+    assert!(chats.index_messages(|_, _| {
+        steps += 1;
+        assert!(steps < 20, "only the turn at work is indexed");
+        run("UPDATE turns SET answer=answer||' more' WHERE state='running'");
+        true
+    })?);
+    sound(&chats)?;
+    assert_eq!(indexed(&chats, "word0")?, 1);
     Ok(())
 }

@@ -266,7 +266,7 @@ impl AgentList {
             // A read of before knows the old state.
             self.job = None;
             self.read = None;
-            self.results = Default::default();
+            self.results.again();
         }
     }
 

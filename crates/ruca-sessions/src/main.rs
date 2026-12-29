@@ -623,6 +623,7 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
         ChatAction::SearchIndex { clear } => {
             if clear {
                 chats.clear_search_index()?;
+                chats.index_messages(|_, _| true)?;
             }
             println!("{}", serde_json::to_string_pretty(&chats.search_status()?)?);
         }

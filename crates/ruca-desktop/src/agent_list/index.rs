@@ -19,7 +19,7 @@ use std::{
 pub struct Status {
     pub on: bool,
     messages: u64,
-    /// It lacks more than a search brings in by itself.
+    /// It lacks more than a search brings in by itself, or an ended one is not all removed.
     behind: bool,
 }
 
@@ -99,6 +99,9 @@ impl Index {
     }
 
     pub fn turn(&mut self, ctx: &Context, store: &Store, on: bool) {
+        if !self.building() {
+            self.percent.store(0, Ordering::Relaxed);
+        }
         self.ask(ctx, store, Ask::Turn(on), move |chats| {
             chats.configure_vault_search(on)
         });
@@ -174,7 +177,7 @@ impl Index {
                 Err(e) => self.failed("Ruca's chats could not be indexed", &e),
             }
         }
-        let behind = self.status.is_some_and(|status| status.on && status.behind);
+        let behind = self.status.is_some_and(|status| status.behind);
         if behind && !self.loading() && self.error.is_none() {
             self.percent = Default::default();
             let (store, percent) = (store.clone(), self.percent.clone());
