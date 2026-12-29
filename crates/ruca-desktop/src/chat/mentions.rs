@@ -5,7 +5,7 @@
 use super::{Uuid, hidden, picker::rank};
 use crate::{Desktop, activity, search::fold, tabs::Tab};
 use ruca_sessions::chat::mentions::{Mention, Target, parts, split};
-use std::{path::Path, sync::OnceLock};
+use std::path::Path;
 
 /// An agent or a chat that a message can mention.
 pub(crate) struct Peer {
@@ -41,30 +41,9 @@ pub(super) struct Mentions(Vec<(Option<Uuid>, Mention)>);
 /// The command that reads chats and terminals, as a shell takes it. Every package has it beside
 /// the app; without it nothing is offered.
 fn tool() -> Option<&'static str> {
-    static TOOL: OnceLock<Option<String>> = OnceLock::new();
-    let find = || {
-        let name = format!("ruca-session{}", std::env::consts::EXE_SUFFIX);
-        let path = ruca_workspace::program::path().ok()?.with_file_name(name);
-        path.is_file().then(|| quoted(&path)).flatten()
-    };
     // A test has no app to look beside.
     let test = cfg!(test).then_some("ruca-session");
-    TOOL.get_or_init(find).as_deref().or(test)
-}
-
-/// None for a path that no quotes hold in every shell.
-fn quoted(path: &Path) -> Option<String> {
-    path.to_str()?;
-    // Forward slashes work in every shell of an agent on Windows.
-    let path = crate::slash_path(path);
-    if path
-        .chars()
-        .all(|c| c.is_alphanumeric() || "-_./:".contains(c))
-    {
-        return Some(path.into_owned());
-    }
-    let unsafe_in_quotes = |c: char| c.is_control() || "\"`$!\\".contains(c);
-    (!path.contains(unsafe_in_quotes)).then(|| format!("\"{path}\""))
+    ruca_sessions::own_programs::session_command().or(test)
 }
 
 impl Desktop {

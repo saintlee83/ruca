@@ -7,6 +7,7 @@ use std::{io, path::Path};
 
 const FAILED: &str = "the last turn failed";
 const LIMITED: &str = "the agent reached its usage limit";
+const SIGNED_OUT: &str = "the agent is not signed in";
 const STOPPED: &str = "the last turn was stopped";
 const DIED: &str = "the agent ended unexpectedly";
 const RESTARTED: &str = "Ruca was closed before these messages were sent";
@@ -105,6 +106,7 @@ pub(super) fn read(db: &Connection, chat: Uuid, since: u64) -> io::Result<Upcomi
                 .is_some_and(|at| at >= since && stop.is_none_or(|stop| at > stop));
             let (before, held) = match (&*state, stop) {
                 ("failed", _) if find("chat_usage_limits", "1")?.is_some() => (ALL, LIMITED),
+                ("failed", _) if find("chat_signed_out", "1")?.is_some() => (ALL, SIGNED_OUT),
                 _ if send_now => (0, STOPPED),
                 ("failed", _) => (ALL, FAILED),
                 // Also when the turn completed before the stop reached it.

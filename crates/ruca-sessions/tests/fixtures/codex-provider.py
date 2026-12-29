@@ -479,6 +479,8 @@ elif mode == "reviewed":
     tell("item/autoApprovalReview/started", review={})
 elif mode == "limit":
     finish("failed", {"message": "You've hit your usage limit. Try again later."})
+elif mode == "unauthorized":
+    finish("failed", {"message": "Please sign in again.", "codexErrorInfo": "unauthorized"})
 elif mode == "broken":
     print('{"id": 1, "method"', flush=True)
 finish()

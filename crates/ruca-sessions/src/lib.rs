@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod gitlab_issues;
 pub mod legacy_restore;
 pub mod listen;
+pub mod own_programs;
 mod private;
 #[cfg(all(test, unix))]
 #[path = "../tests/fixtures/program.rs"]
@@ -793,6 +794,7 @@ impl Store {
             {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
             }
+            own_programs::lend(&mut command, Path::new(&boot.profile), &worker_exe);
             if interactive_workspace {
                 // The launcher may be a colorless log client or another agent.
                 // Its output preferences should not disable the workspace PTY.

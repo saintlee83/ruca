@@ -178,6 +178,14 @@ fn main() -> eframe::Result {
             Err(e) => store = Err(e),
         }
     }
+    // What terminals that still run from before find, too.
+    #[cfg(unix)]
+    if let Ok(found) = &store
+        && let Err(e) = ruca_workspace::program::path()
+            .and_then(|own| ruca_sessions::own_programs::claim(found.profile_dir(), &own))
+    {
+        eprintln!("ruca-desktop: `ruca` is not ready for terminals and agents: {e}");
+    }
     let run = || run_desktop(store, instance, open, background, program);
     #[cfg(target_os = "macos")]
     let result = {
@@ -4737,6 +4745,8 @@ mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(1);
+        // Saved off the UI thread.
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         let project = harness.state().project.clone().unwrap();
         let settings = harness.state().store.repo_settings(&project.path)?;
         assert_eq!(settings.base_ref.as_deref(), Some("feature"));

@@ -11,7 +11,7 @@ use super::{
     invalid, live,
     model_list::Listed,
     options::Options,
-    params, rewind, steps, subagents, wire,
+    params, rewind, signed_out, steps, subagents, wire,
 };
 use serde_json::{Value, json};
 use std::{
@@ -297,9 +297,7 @@ pub(super) fn failure(error: &Value) -> io::Error {
     let said = error["message"].as_str().unwrap_or("The request failed");
     // The protocol's code for a missing sign-in.
     if error["code"] == -32000 {
-        return io::Error::other(format!(
-            "Copilot is not signed in: {said}. Run `copilot login` in a terminal, then send the message again"
-        ));
+        return signed_out::error(said);
     }
     io::Error::other(format!("Copilot: {said}"))
 }
@@ -852,6 +850,8 @@ pub(super) fn end(
     };
     Err(match printed(diagnostics).trim() {
         "" => error,
+        // What it prints beside this can be of any kind, and the cause is known.
+        _ if signed_out::is(&error) => error,
         printed => io::Error::other(format!("{error} ({printed})")),
     })
 }

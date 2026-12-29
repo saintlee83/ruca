@@ -27,6 +27,13 @@ pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
 }
 
 impl Chats {
+    /// Whether the agent of a chat runs this command, as far as it does not hide it: nothing in the
+    /// same account can tell for certain.
+    pub fn called_by_agent() -> bool {
+        let given = |name| env::var_os(name).is_some();
+        given(CHAT_ENV) || given(TURN_ENV)
+    }
+
     fn turn_proof(&self, session: Uuid) -> PathBuf {
         self.store.root.join(session.to_string()).join("caller")
     }

@@ -296,6 +296,11 @@ fn a_first_turn_that_hits_the_usage_limit_keeps_its_session() -> io::Result<()> 
         let limit = f.chats.usage_limit(f.chat)?.unwrap();
         assert_eq!(limit.resumable, kept, "{mode}");
     }
+    let f = Fixture::new()?;
+    f.send("signed-out")?;
+    let error = f.settled()?.error.unwrap();
+    assert!(error.starts_with("Claude is not signed in."), "{error}");
+    assert!(f.chats.signed_out(f.chat)?.is_some());
     Ok(())
 }
 

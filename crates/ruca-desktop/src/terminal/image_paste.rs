@@ -45,6 +45,9 @@ fn has_picture(rich: &[u8]) -> bool {
     })
 }
 
+/// What to say where [`Terminal::paste_notes`] refuses.
+const NOTES_REFUSED: &str = "No agent takes the notes in that terminal, and a shell would run them. Start an agent in it, or use Send to Chat.";
+
 struct Prepared {
     file: TempPath,
     size: u64,
@@ -109,7 +112,6 @@ pub(super) struct Images {
     size: u64,
     pending: Option<Pending>,
     /// The pictures of page notes, which the notes hold too.
-    #[cfg(target_os = "macos")]
     notes: Vec<std::sync::Arc<TempPath>>,
 }
 
@@ -221,17 +223,26 @@ impl Terminal {
         true
     }
 
-    /// Pastes notes that quote a page and name `files`, which stay until the pane closes.
-    /// Refused where the program takes a pasted line as entered: the page's words would run.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn paste_notes(&mut self, text: &str, files: Vec<std::sync::Arc<TempPath>>) -> bool {
-        if !self.session.with_screen(|s| s.bracketed_paste()) {
-            return false;
+    /// Pastes notes for an agent that name `files`, which stay until the pane closes. Refused, with
+    /// what to tell the user, where the program takes a pasted line as entered, and where only the
+    /// pane's shell is left: the words would run.
+    pub(crate) fn paste_notes(
+        &mut self,
+        text: &str,
+        files: Vec<std::sync::Arc<TempPath>>,
+    ) -> Result<(), String> {
+        self.arrive(true);
+        // An agent that was killed can leave this on in a shell that does not know of it.
+        if !self.session.with_screen(|s| s.bracketed_paste()) || self.only_shell_left() {
+            return Err(NOTES_REFUSED.into());
         }
-        let images = self.pasted.get_or_insert_with(Default::default);
-        images.notes.extend(files);
-        self.paste(text);
-        true
+        self.send_input(&paste(text, true))
+            .map_err(|err| format!("The notes were not pasted, and are still here. {err}"))?;
+        if !files.is_empty() {
+            let images = self.pasted.get_or_insert_with(Default::default);
+            images.notes.extend(files);
+        }
+        Ok(())
     }
 
     pub(super) fn finish_image(&mut self) {

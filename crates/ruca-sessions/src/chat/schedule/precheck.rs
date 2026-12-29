@@ -90,6 +90,7 @@ impl Chats {
         // An app started from the Finder lacks the folders the user's own commands are in.
         shell_env::settle();
         shell_env::lend(&mut command, false);
+        crate::own_programs::lend(&mut command, profile, worker);
         command
             .arg(flag)
             .arg(run.to_string())
