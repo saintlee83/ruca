@@ -288,7 +288,12 @@ impl Desktop {
     pub(crate) fn wants_awake(&self) -> bool {
         match self.settings.keep_awake.as_str() {
             "on" => true,
-            "auto" => self.benches.keys().any(|path| self.session_marks(path).0),
+            "auto" => {
+                self.benches.keys().any(|path| self.session_marks(path).0)
+                    || self
+                        .unopened_agents()
+                        .any(|(.., row)| row.status == "Working")
+            }
             _ => false,
         }
     }

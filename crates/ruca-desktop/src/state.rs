@@ -13,7 +13,7 @@ mod saving;
 pub(crate) mod workspaces;
 pub(crate) use saving::{Repair, WindowWrites};
 
-const FILE: &str = "desktop.json";
+pub(crate) const FILE: &str = "desktop.json";
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

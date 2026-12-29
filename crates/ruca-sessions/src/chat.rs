@@ -616,6 +616,10 @@ impl Chats {
         } else {
             "?1 IS NULL"
         };
+        self.listed_by(of, cwd)
+    }
+    /// Those of which `of` holds, where `?1` is `cwd`.
+    fn listed_by(&self, of: &str, cwd: Option<Vec<u8>>) -> io::Result<Vec<Conversation>> {
         let sql = titles::select(
             &self.db,
             &format!("SELECT id,cwd,c.provider,created,coalesce(:native_title,chat_imports.title,

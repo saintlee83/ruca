@@ -1046,6 +1046,8 @@ struct Desktop {
     /// Reads what the terminals print beside the frames. Tests read it themselves, but for those
     /// of this.
     reader: Option<std::sync::Arc<terminal_session::Reader>>,
+    /// What goes on where the window has no tab.
+    unopened: activity::Unopened,
     sleeping: sidebar::sleeping::Presence,
     /// Whether the window follows changes made on disk; flow tests change files themselves
     /// and turn it on only to check this.
@@ -1362,6 +1364,7 @@ impl Desktop {
         let keybindings =
             shortcuts::Keybindings::open(store.profile_dir(), &mut settings.shortcuts);
         let unsaved_files = unsaved_files::Keeper::new(store.profile_dir());
+        let unopened = activity::Unopened::new(store.profile_dir());
         let mut app = Self {
             sessions,
             store,
@@ -1448,6 +1451,7 @@ impl Desktop {
             polled_at: std::time::Instant::now(),
             sessions_live: false,
             reader: (!cfg!(test)).then(Default::default),
+            unopened,
             sleeping: Default::default(),
             follows_disk: !cfg!(test),
             watched: None,
@@ -2538,25 +2542,38 @@ impl Desktop {
         }
     }
 
-    /// A terminal tab of this window shows a session of the workspace that still runs.
+    /// A session of the workspace still runs that a terminal tab of this window shows, or will
+    /// once the workspace is opened.
     fn has_sessions(&self, workspace: &Path) -> bool {
         let tabs = self.benches.get(workspace).into_iter();
         tabs.flat_map(|tabs| tabs.terminals())
             .flat_map(|split| split.leaves())
             .any(|terminal| !terminal.ended)
+            || (self.unopened_in(workspace))
+                .any(|row| matches!(row.key, activity::ThreadKey::Terminal(_)))
     }
 
-    /// Workspace activity includes every live terminal and open native chat,
+    /// Workspace activity includes every live terminal and native chat, with a tab or without,
     /// including the rows currently folded away on a card.
     fn session_marks(&self, workspace: &Path) -> (bool, bool) {
-        let Some(tabs) = self.benches.get(workspace) else {
-            return (false, false);
-        };
         let (working, unread) = self.native_session_marks(workspace);
-        let terminals = || tabs.terminals().flat_map(|split| split.leaves());
+        let terminals = || {
+            let tabs = self.benches.get(workspace).into_iter();
+            tabs.flat_map(|tabs| tabs.terminals())
+                .flat_map(|split| split.leaves())
+        };
+        // A chat that asks works, too.
+        let works = |row: &activity::Row| match row.key {
+            activity::ThreadKey::Chat(_) => true,
+            activity::ThreadKey::Terminal(_) => row.status == "Working",
+        };
         (
-            working || terminals().any(|terminal| terminal.working),
-            unread || terminals().any(|terminal| self.inbox.unread(terminal)),
+            working
+                || terminals().any(|terminal| terminal.working)
+                || self.unopened_in(workspace).any(works),
+            unread
+                || terminals().any(|terminal| self.inbox.unread(terminal))
+                || (self.unopened_in(workspace)).any(|row| self.unopened_words(row).2),
         )
     }
 
@@ -3970,6 +3987,7 @@ impl Desktop {
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
+        self.poll_unopened(ctx);
         self.stopped_chats(ctx);
         self.continue_queues(ctx);
         self.finish_creation(ctx);

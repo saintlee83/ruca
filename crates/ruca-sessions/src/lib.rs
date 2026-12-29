@@ -9,6 +9,7 @@ pub mod control;
 pub mod desktop;
 pub mod gitlab_issues;
 pub mod legacy_restore;
+pub mod listen;
 mod private;
 #[cfg(all(test, unix))]
 #[path = "../tests/fixtures/program.rs"]

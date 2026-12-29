@@ -79,16 +79,31 @@ fn journal(store: &Store) -> io::Result<Option<((u64, u64), u64)>> {
     }
 }
 
+/// A file's time and size. Only the name is looked at, as in `identity`.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(file: PathBuf) -> Stamp {
+    let meta = std::fs::symlink_metadata(file).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 impl Store {
     /// Changes with everything that is written about the chats: the time and size of their
     /// database and of its journal.
-    pub fn chats_stamp(&self) -> [Option<(std::time::SystemTime, u64)>; 2] {
-        ["", "-wal"].map(|end| {
-            // As in `identity`: only the name is looked at.
-            let file = self.root.join(format!("{}{end}", super::DATABASE));
-            let meta = std::fs::symlink_metadata(file).ok()?;
-            Some((meta.modified().ok()?, meta.len()))
-        })
+    pub fn chats_stamp(&self) -> [Stamp; 2] {
+        ["", "-wal"].map(|end| stamp(self.root.join(format!("{}{end}", super::DATABASE))))
+    }
+
+    /// The same for a session: what its worker writes, and what its agent reports.
+    pub fn session_stamp(&self, id: Uuid) -> [Stamp; 3] {
+        let folder = self.root.join(id.to_string());
+        ["session.sqlite3", "session.sqlite3-wal", "agent-report"]
+            .map(|name| stamp(folder.join(name)))
+    }
+
+    /// Changes when a session is started or deleted.
+    pub fn sessions_stamp(&self) -> Stamp {
+        stamp(self.root.clone())
     }
 }
 
