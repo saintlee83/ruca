@@ -221,13 +221,36 @@ impl Runs {
                         ui.strong(summarize(&report.summary));
                         ui.weak(format!("Head {}", &rev.head[..8]));
                         if let Some(links) = links
-                            && report.head_sha == rev.head && report.number == rev.number
-                            && report.checks.iter().any(|c| matches!(c.conclusion, Some("failure" | "timed_out")))
-                            && ui.button("Fix checks with AI").on_hover_text("Review a prompt with failing check names and outcomes. Logs are excluded.").clicked()
+                            && report.head_sha == rev.head
+                            && report.number == rev.number
+                            && report
+                                .checks
+                                .iter()
+                                .any(|c| matches!(c.conclusion, Some("failure" | "timed_out")))
+                            && ui
+                                .button("Fix checks with AI")
+                                .on_hover_text(super::actions::FIX_CHECKS)
+                                .clicked()
                         {
-                            let prompt = super::actions::failure_prompt(report.checks.iter()
-                                .map(|check| (check.name.as_str(), check.conclusion.unwrap_or(check.status))));
-                            links.help = Some(super::actions::Request::checks(header, prompt));
+                            let prompt =
+                                super::actions::failure_prompt(report.checks.iter().map(|check| {
+                                    (
+                                        check.name.as_str(),
+                                        check.conclusion.unwrap_or(check.status),
+                                    )
+                                }));
+                            let request = super::actions::Request::checks(header, prompt);
+                            links.help =
+                                Some(request.with_logs(report.checks.iter().map(|check| {
+                                    let status = check.conclusion.unwrap_or(check.status);
+                                    (
+                                        check.name.as_str(),
+                                        status,
+                                        check.kind,
+                                        check.id,
+                                        check.workflow_run_id,
+                                    )
+                                })));
                         }
                         rerun.buttons(ui, path, header, report);
                     });

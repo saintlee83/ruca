@@ -395,7 +395,8 @@ fn only_completed_failures_offer_an_agent_prompt_in_the_checks_panel() {
     settle(&mut h);
     h.get_by_label("Fix checks with AI").click();
     h.run_steps(3);
-    assert!(h.state_mut().checks.help.take().is_some());
+    let help = h.state_mut().checks.help.take().unwrap();
+    assert_eq!(help.wants(), [("Build".to_owned(), 7)]);
     assert!(h.state().opened.is_none());
     let mut pending = failure();
     pending.status = "pending";

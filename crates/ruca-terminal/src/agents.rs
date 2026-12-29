@@ -170,8 +170,32 @@ impl Agent {
                 argv.push(text.into());
             }
         }
+        if too_long(&argv) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "This prompt is too long to start {} in a terminal. Shorten it, or use a chat.",
+                    self.id
+                ),
+            ));
+        }
         Ok(argv)
     }
+}
+
+/// Whether the system would refuse to start `argv`. Windows has room for 32,767 UTF-16 units in
+/// all, where quotes and backslashes can take two, and arguments from the settings still come.
+/// Linux takes less than 128 KiB in one argument, and macOS 1 MiB with the environment.
+fn too_long(argv: &[OsString]) -> bool {
+    if cfg!(windows) {
+        let units = |arg: &OsString| {
+            let arg = arg.to_string_lossy();
+            3 + arg.encode_utf16().count() + arg.matches(['"', '\\']).count()
+        };
+        return argv.iter().map(units).sum::<usize>() > 32_000;
+    }
+    let most = if cfg!(target_os = "macos") { 768 } else { 128 } * 1024;
+    argv.iter().any(|arg| arg.len() >= most)
 }
 
 fn discover(path: &OsStr, omp_config: Option<&Path>) -> Vec<Agent> {
@@ -399,6 +423,29 @@ pub fn version_lines<'a>(stdout: &'a [u8], stderr: &'a [u8]) -> impl Iterator<It
         .filter_map(|bytes| std::str::from_utf8(bytes).ok())
         .map(str::trim)
         .filter(|line| !line.is_empty() && line.len() <= 512 && !line.chars().any(char::is_control))
+}
+
+#[cfg(test)]
+#[test]
+fn a_prompt_that_the_system_would_refuse_starts_nothing() {
+    let agent = Agent {
+        id: "claude",
+        executable: "claude".into(),
+        accepts_prompt_argument: true,
+        args: vec![],
+        prompt: Positional,
+    };
+    let most = match env::consts::OS {
+        "windows" => 31_900,
+        "macos" => 700_000,
+        _ => 131_000,
+    };
+    assert!(agent.argv(Some(&"a".repeat(most))).is_ok());
+    let error = agent.argv(Some(&"a".repeat(most + 100_000))).unwrap_err();
+    assert!(error.to_string().contains("too long to start claude"));
+    // Quotes take twice the room on Windows.
+    let quotes = agent.argv(Some(&"\"".repeat(16_100)));
+    assert_eq!(quotes.is_err(), cfg!(windows));
 }
 
 #[cfg(all(test, unix))]

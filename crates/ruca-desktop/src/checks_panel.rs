@@ -922,7 +922,7 @@ impl Checks {
                                             && matches!(pull.state, "Open" | "Draft")
                                             && report.rows.iter().any(|row| matches!(row.status, "failure" | "timed_out"))
                                             && controls::ghost_button(ui, !loading, "Fix checks with AI")
-                                                .on_hover_text("Review the failing check names and outcomes before launching an agent.")
+                                                .on_hover_text(crate::pulls::actions::FIX_CHECKS)
                                                 .clicked()
                                         {
                                             let prompt = crate::pulls::actions::failure_prompt(
@@ -930,7 +930,9 @@ impl Checks {
                                             );
                                             self.help = crate::pulls::actions::Request::sidebar(
                                                 url, pull.number, &pull.sha, &pull.head, &pull.title, prompt
-                                            );
+                                            ).map(|request| request.with_logs(report.rows.iter().map(|r| {
+                                                (r.name.as_str(), r.status, r.kind, r.id, r.workflow)
+                                            })));
                                             if self.help.is_none() {
                                                 crate::toast::info(ui.ctx(), "Refresh the pull request to verify its GitHub link.");
                                             }
