@@ -82,7 +82,7 @@ pub enum TerminalAction {
         /// Workspace path, or "active" for the workspace enclosing the current directory.
         #[arg(long, default_value = "active")]
         worktree: PathBuf,
-        /// Name of the tab. The command stands behind it.
+        /// Name of the tab. It stands behind the command.
         #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
         /// Program and arguments, after --. No shell reads them. Omit to open your shell.
@@ -260,7 +260,11 @@ impl std::error::Error for TimeUp {}
 
 /// A title is what a program made of it, and must not reach the caller's terminal as a command.
 pub(super) fn one_line(text: &str) -> String {
-    plain_transcript(text.as_bytes()).replace(['\n', '\t'], " ")
+    // Nor turn the order of the columns around.
+    let turns = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    plain_transcript(text.as_bytes())
+        .replace(['\n', '\t'], " ")
+        .replace(turns, "")
 }
 
 fn word(state: State) -> &'static str {
@@ -283,16 +287,23 @@ fn list(store: &Store, worktree: &Path, json: bool) -> io::Result<()> {
     for terminal in listed {
         let id = terminal.id;
         let info = match sessions.open(id).and_then(|session| session.info()) {
-            Ok(info) => info,
+            Ok(info) => Some(info),
             // Its record was deleted: the tab goes when the workspace is opened.
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(io::Error::new(e.kind(), format!("Terminal {id}: {e}"))),
+            // It does not hide the others.
+            Err(_) => None,
         };
-        let program = one_line(&info.title);
+        let state = info.as_ref().map_or("unreadable", |info| word(info.state));
+        let exit_code = info.as_ref().and_then(|info| info.exit_code);
+        let (program, cwd) = info.map_or_else(Default::default, |info| {
+            (
+                one_line(&info.title),
+                info.cwd.to_string_lossy().into_owned(),
+            )
+        });
         let title = terminal.title.as_deref().map(one_line);
         let title = title.unwrap_or_else(|| program.clone());
-        let (state, cwd) = (word(info.state), info.cwd.to_string_lossy());
-        let code = info.exit_code.map(|code| format!(" {code}"));
+        let code = exit_code.map(|code| format!(" {code}"));
         lines.push(format!(
             "{id}\t{state}{}\t{program}\t{title}\t{}",
             code.unwrap_or_default(),
@@ -303,7 +314,7 @@ fn list(store: &Store, worktree: &Path, json: bool) -> io::Result<()> {
             "title": title,
             "cwd": cwd,
             "state": state,
-            "exitCode": info.exit_code,
+            "exitCode": exit_code,
             "program": program,
         }));
     }

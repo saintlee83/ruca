@@ -46,6 +46,20 @@ fn the_last_lines_are_those_the_terminal_shows() -> io::Result<()> {
     assert!(more);
     let (all, more) = it.0.last_lines(1000)?;
     assert_eq!((all.len(), more), (302, false));
+    // Lines of several rows count as one, also when the program has cleared what was before. No
+    // letter turns the others around.
+    let script = format!(
+        "echo old; i=0; while [ $i -lt 60 ]; do echo; i=$((i+1)); done; printf '\\033[3J'; \
+         i=0; while [ $i -lt 60 ]; do echo {long}; i=$((i+1)); done; \
+         printf 'a\\342\\200\\256b\\n'"
+    );
+    let it = start(root.path(), &script)?;
+    it.0.wait_for(None, LONG)?;
+    let (lines, more) = it.0.last_lines(50)?;
+    assert_eq!((lines.len(), more), (50, true));
+    assert!(lines[..49].iter().all(|line| *line == long));
+    assert_eq!(lines[49], "ab");
+    assert!(it.0.last_lines(5000)?.0.len() >= 61);
     // The screen of a full-screen program, and not what it drew before.
     let it = start(
         root.path(),
@@ -82,12 +96,12 @@ fn a_text_counts_on_the_screen_and_in_what_comes_and_no_earlier() -> io::Result<
     thread::scope(|scope| {
         let waiting = scope.spawn(|| {
             let store = Store::at(&root.path().join("profile"))?;
-            store.open(id)?.wait_for(Some("serving"), LONG)
+            store.open(id)?.wait_for(Some("ready and serving"), LONG)
         });
         thread::sleep(Duration::from_millis(600));
         fs::write(&go, "")?;
         let line = found(waiting.join().unwrap()?);
-        assert!(line.ends_with("and serving"), "{line}");
+        assert_eq!(line, "ready and serving");
         io::Result::Ok(())
     })?;
     let Waited::Ended(info) = it.0.wait_for(Some("never"), LONG)? else {
@@ -95,4 +109,30 @@ fn a_text_counts_on_the_screen_and_in_what_comes_and_no_earlier() -> io::Result<
     };
     assert_eq!((info.state, info.exit_code), (State::Exited, Some(7)));
     Ok(())
+}
+
+#[test]
+fn what_stands_in_two_places_is_no_text_in_one_line() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let it = start(
+        root.path(),
+        "printf '\\033[?1049hmenu'; while [ ! -e go ]; do sleep 0.1; done; \
+         printf '\\033[5;1Hrea\\033[9;1Hdy'; sleep 0.5; printf '\\033[3;1H\\355\\225\\234'; \
+         sleep 0.5; printf '\\033[1m\\352\\270\\200'; sleep 60",
+    )?;
+    found(it.0.wait_for(Some("menu"), LONG)?);
+    let id = it.0.id();
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let store = Store::at(&root.path().join("profile"))?;
+            store
+                .open(id)?
+                .wait_for(Some("ready"), Duration::from_secs(4))
+        });
+        thread::sleep(Duration::from_millis(600));
+        fs::write(root.path().join("go"), "")?;
+        assert_eq!(found(it.0.wait_for(Some("한글"), LONG)?), "한글");
+        assert!(matches!(waiting.join().unwrap()?, Waited::TimeUp));
+        io::Result::Ok(())
+    })
 }

@@ -11,11 +11,13 @@ fn the_command_is_always_in_the_name() {
     let dev = ["npm", "run", "dev"];
     assert_eq!(named(Some(""), &dev).as_deref(), Some("npm run dev"));
     let titled = named(Some("Tests"), &dev);
-    assert_eq!(titled.as_deref(), Some("Tests: npm run dev"));
+    assert_eq!(titled.as_deref(), Some("npm run dev (Tests)"));
     // Nothing in it can hide or break the line.
     let odd = named(None, &["sh", "-c", "a\n\u{1b}[2K\u{202e}b"]).unwrap();
     assert!(odd.contains("U+202E"), "{odd}");
     assert!(!odd.contains(char::is_control), "{odd:?}");
+    let odd = named(Some("a\u{202e}   b"), &dev).unwrap();
+    assert_eq!(odd, "npm run dev (a⟨U+202E⟩ b)");
     let long = named(None, &["x"; 2000]).unwrap();
     assert_eq!(long.chars().count(), TITLE_LIMIT + 1);
 }
@@ -67,7 +69,8 @@ mod started {
         let pane = { pane }.find(|pane| pane.id() == id).unwrap();
         assert!(!pane.grabs_focus());
         let name = pane.name.clone().unwrap();
-        assert!(name.starts_with("Dev: /bin/sh -c "), "{name}");
+        assert!(name.starts_with("/bin/sh -c "), "{name}");
+        assert!(name.ends_with(" (Dev)"), "{name}");
         let list = Command::List {
             worktree: workspace.clone(),
         };
@@ -97,9 +100,23 @@ mod started {
         assert_eq!(sessions.list()?.len(), before);
 
         h.state().store.add(&other)?;
+        // What the user left there, and put to sleep.
+        let left = [SavedTab::Draft(Uuid::new_v4()), SavedTab::File("a".into())];
+        let key = other.to_str().unwrap().to_owned();
+        let strip = crate::state::SavedTabs {
+            tabs: left.to_vec(),
+            front: 1,
+            asleep: true,
+            ..Default::default()
+        };
+        h.state_mut().saved.workspaces.insert(key, strip);
         let done = request(&mut h, create(&other, None)).unwrap();
         let id = done.terminal.unwrap();
         assert!(!h.state().benches.contains_key(&other));
+        let strip = h.state().saved.workspace_tabs(&other).unwrap();
+        assert_eq!((strip.asleep, strip.front), (false, 1));
+        assert!(strip.tabs[..2] == left, "what was there is lost");
+        assert_eq!(strip.tabs.len(), 3);
         let list = Command::List {
             worktree: other.clone(),
         };

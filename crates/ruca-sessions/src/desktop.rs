@@ -177,7 +177,7 @@ pub fn ask(profile: &Path, command: &Command, limit: Duration) -> io::Result<Don
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "Ruca accepted the request but did not say how it ended. \
-                     Look at the window before you try again.",
+                     Look at the window or `ruca terminal list` before you try again.",
                 ));
             }
             match fs::remove_file(&request) {

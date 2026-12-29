@@ -24,24 +24,27 @@ pub(super) struct Created {
     name: Option<String>,
 }
 
-/// What the tab is called. The command is always in it: the title is the caller's word only, and
-/// the user has not seen what was started.
+/// What the tab is called. The command stands first, as a tab shows some thirty letters: the title
+/// is the caller's word only, and the user has not seen what was started.
 fn name(title: Option<&str>, argv: &[OsString]) -> Option<String> {
-    let title = title.filter(|title| !title.is_empty());
+    let plain = |text: &str| {
+        let text = hidden::reveal(text);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let title = title.map(plain).filter(|title| !title.is_empty());
     if argv.is_empty() {
-        return title.map(str::to_owned);
+        return title;
     }
     let words = argv.iter().map(|word| {
         shell_word(Path::new(word)).unwrap_or_else(|| word.to_string_lossy().into_owned())
     });
-    let words = hidden::reveal(&words.collect::<Vec<_>>().join(" "));
-    let mut command = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut command = plain(&words.collect::<Vec<_>>().join(" "));
     if let Some((end, _)) = command.char_indices().nth(TITLE_LIMIT) {
         command.truncate(end);
         command.push('…');
     }
     Some(match title {
-        Some(title) => format!("{title}: {command}"),
+        Some(title) => format!("{command} ({title})"),
         None => command,
     })
 }
@@ -117,6 +120,11 @@ impl Desktop {
             // Without its tab the first visit still finds the program, if that runs then.
             self.save_tab(&workspace, SavedTab::Terminal(Split::Leaf(id)))
                 .map_err(|e| format!("Terminal {id} runs, but its tab could not be saved: {e}"))?;
+            if let Some(key) = self.saved.workspace_key(&workspace).map(str::to_owned)
+                && let Some(strip) = self.saved.workspaces.get_mut(&key)
+            {
+                strip.asleep = false;
+            }
         }
         self.history.refresh();
         Ok(Done {
