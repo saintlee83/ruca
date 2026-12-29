@@ -3,12 +3,12 @@
 use super::Job;
 use crate::{
     controls, focus,
-    review::{SwitchTo, branches},
+    review::{SwitchTo, at_work, branches},
 };
 use eframe::egui::{self, Key, Ui};
 use ruca_workspace::{
     comparison::history::{Head, head},
-    index::{BranchAction, change_branch},
+    index::{BranchAction, change_branch_online, online::Online},
 };
 use std::{io, path::Path};
 
@@ -47,13 +47,15 @@ fn changed(what: &str) -> io::Error {
 
 impl GraphAction {
     /// Does it, if the checkout is still `on` what the question said.
-    pub fn run(self, path: &Path, on: &Head) -> io::Result<String> {
+    /// `online` can stop it.
+    pub fn run(self, path: &Path, on: &Head, online: &Online) -> io::Result<String> {
+        let change = |action| change_branch_online(path, action, Some(online));
         if head(path)? != *on {
             return Err(changed("What is checked out"));
         }
         match self {
             Self::Checkout(commit) => {
-                change_branch(path, BranchAction::Detach { commit: &commit })?;
+                change(BranchAction::Detach { commit: &commit })?;
                 Ok(format!("Checked out {}.", short(&commit)))
             }
             Self::Switch(name, commit) => {
@@ -65,20 +67,20 @@ impl GraphAction {
                     SwitchTo::Local(local) if remote => Err(io::Error::other(format!(
                         "There is a local branch {local} already. Check that one out."
                     ))),
-                    target => target.switch(path),
+                    target => target.switch(path, Some(online)),
                 }
             }
             Self::Branch(name, commit) => {
                 let (name, start) = (&*name, &*commit);
-                change_branch(path, BranchAction::CreateAndSwitch { name, start })?;
+                change(BranchAction::CreateAndSwitch { name, start })?;
                 Ok(format!("Created {name}."))
             }
             Self::CherryPick(commit) => {
-                change_branch(path, BranchAction::CherryPick { commit: &commit })?;
+                change(BranchAction::CherryPick { commit: &commit })?;
                 Ok(format!("Cherry-picked {}.", short(&commit)))
             }
             Self::Revert(commit) => {
-                change_branch(path, BranchAction::Revert { commit: &commit })?;
+                change(BranchAction::Revert { commit: &commit })?;
                 Ok(format!("Reverted {}.", short(&commit)))
             }
         }
@@ -172,8 +174,9 @@ impl Asking {
                 if let GraphAction::Branch(name, _) = &mut action {
                     *name = name.trim().to_owned();
                 }
+                let online = at_work(ui.ctx(), path);
                 let (disk, path) = (path, path.to_owned());
-                let job = Job::on(ui.ctx(), disk, move || action.run(&path, &on));
+                let job = Job::on(ui.ctx(), disk, move || action.run(&path, &on, &online));
                 answer = Some(Answer::Confirmed(job));
             }
             if controls::ghost_button(ui, true, "Cancel").clicked()

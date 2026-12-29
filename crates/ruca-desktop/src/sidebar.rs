@@ -894,7 +894,7 @@ fn group_items(
         chosen = Some(GroupChange::New(project.clone()));
     }
     if !groups.is_empty() {
-        ui.menu_button("Move to group", |ui| {
+        let list = |ui: &mut Ui| {
             for group in groups {
                 let here = group.projects.contains(&project.path);
                 if ui.selectable_label(here, &group.name).clicked() {
@@ -904,7 +904,8 @@ fn group_items(
                     ));
                 }
             }
-        });
+        };
+        ui.menu_button("Move to group", |ui| controls::menu_entries(ui, 24.0, list));
     }
     if groups.iter().any(|g| g.projects.contains(&project.path))
         && ui.button("Remove from group").clicked()
@@ -2513,13 +2514,12 @@ impl Desktop {
         }
 
         ui.add_space(8.0);
-        let can_branch = self.creation.is_none()
-            && (self.is_git()
-                || self
-                    .project
-                    .as_ref()
-                    .and_then(|p| self.folder_group(p))
-                    .is_some());
+        let can_branch = self.is_git()
+            || self
+                .project
+                .as_ref()
+                .and_then(|p| self.folder_group(p))
+                .is_some();
         controls::strip(ui, 32.0, 8.0, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -2975,8 +2975,7 @@ impl Desktop {
                     let menu = ui.put(actions, |ui: &mut Ui| {
                         controls::small_icon_button(ui, Icon::Ellipsis, "Project actions")
                     });
-                    let can_create =
-                        (git || self.folder_group(project).is_some()) && self.creation.is_none();
+                    let can_create = git || self.folder_group(project).is_some();
                     let new = ui.put(create, |ui: &mut Ui| {
                         ui.add_enabled_ui(can_create, |ui| {
                             controls::small_icon_button(ui, Icon::Plus, "Create workspace")
@@ -2993,7 +2992,8 @@ impl Desktop {
                 }
                 let mut items = |ui: &mut Ui| {
                     let beside = self.projects_beside(&drawn, index);
-                    if let Some(action) = project_menu(ui, project, &self.groups, beside) {
+                    let menu = |ui: &mut Ui| project_menu(ui, project, &self.groups, beside);
+                    if let Some(action) = controls::menu_entries(ui, 24.0, menu) {
                         project_action = Some((project.clone(), action));
                         ui.close();
                     }
@@ -3393,17 +3393,24 @@ impl Desktop {
                 let (pinned, unread) = meta.map_or((false, false), |m| (m.pinned, m.unread));
                 let status = meta.and_then(|m| m.status.clone()).unwrap_or_default();
                 // Orca's menu, in its order.
-                card.context_menu(|ui| {
+                let menu = |ui: &mut Ui| {
                     let patch = |patch: Patch| Some((w.clone(), patch));
                     if asleep {
                         if ui.button("Wake workspace").clicked() {
-                            if selected {wake=true;} else {open_workspace=Some(w.path.clone());}
+                            if selected {
+                                wake = true;
+                            } else {
+                                open_workspace = Some(w.path.clone());
+                            }
                             ui.close();
                         }
-                    }else{
-                        let plan=self.sleep_plan(&w.path);
-                        if ui.add_enabled(plan.is_some(),egui::Button::new("Sleep")).clicked() {
-                            request_prompt=plan.map(Prompt::Sleep);
+                    } else {
+                        let plan = self.sleep_plan(&w.path);
+                        if ui
+                            .add_enabled(plan.is_some(), egui::Button::new("Sleep"))
+                            .clicked()
+                        {
+                            request_prompt = plan.map(Prompt::Sleep);
                             ui.close();
                         }
                     }
@@ -3571,7 +3578,8 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                });
+                };
+                card.context_menu(|ui| controls::menu_entries(ui, 24.0, menu));
             }
             if let Lane::Project(index) = lane {
                 let project = &self.projects[index];
@@ -3988,13 +3996,9 @@ impl Desktop {
 
     pub(crate) fn open_worktree_form_with_shell(&mut self, project: Option<Project>, has_sh: bool) {
         self.create_status = None;
-        // One worktree is created at a time.
         let Some(target) = project.filter(|p| p.kind == ProjectKind::Git) else {
             return;
         };
-        if self.creation.is_some() {
-            return;
-        }
         self.error = None;
         self.creation_lookup = Default::default();
         let prefix = self.branch_prefix();
@@ -4243,6 +4247,9 @@ impl Desktop {
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
+                            for line in deletion::submodules(plan, &[]) {
+                                quiet(ui, line);
+                            }
                             for line in deletion::logs(plan, &[]) {
                                 ui.colored_label(p.destructive, line);
                             }
@@ -4261,12 +4268,13 @@ impl Desktop {
                             if plan.workspace.branch.is_none() {
                                 quiet(ui, "It is on no branch.".into());
                             }
-                            if plan.submodules {
-                                quiet(
-                                    ui,
-                                    "It holds submodules, and Git does not remove such a worktree."
-                                        .into(),
-                                );
+                            let losing = plan.submodules.iter().filter(|m| m.loses());
+                            for module in losing {
+                                let name = &module.name;
+                                quiet(ui, format!("Its submodule {name} holds work that is only here."));
+                            }
+                            if let Some(why) = &plan.submodules_unread {
+                                quiet(ui, format!("Its submodules cannot be checked: {why}."));
                             }
                             if !plan.children.is_empty() {
                                 quiet(
@@ -4278,10 +4286,9 @@ impl Desktop {
                                 );
                             }
                             if !plan.nested.is_empty() {
-                                quiet(
-                                    ui,
-                                    format!("It contains {} other checkouts.", plan.nested.len()),
-                                );
+                                let (one, many) = ("other checkout", "other checkouts");
+                                let nested = plural(plan.nested.len(), one, many);
+                                quiet(ui, format!("It contains {nested}."));
                             }
                             if !held.unsaved.is_empty() {
                                 quiet(ui, "It has unsaved edits in open tabs.".into());
@@ -4298,6 +4305,9 @@ impl Desktop {
                                 }
                                 quiet(ui, deletion::go_too(along, terminals_below));
                                 along.show_below(ui);
+                                for line in deletion::submodules(plan, &along.below) {
+                                    quiet(ui, line);
+                                }
                                 for line in deletion::logs(plan, &along.below) {
                                     ui.colored_label(p.destructive, line);
                                 }

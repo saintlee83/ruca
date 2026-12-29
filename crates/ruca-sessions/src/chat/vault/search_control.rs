@@ -85,6 +85,12 @@ impl Chats {
         status(&tx)
     }
 
+    /// What changes with the index, while search is on. Unlike the status it counts nothing.
+    pub fn vault_search_generation(&self) -> io::Result<Option<u64>> {
+        let (enabled, generation, _) = control(&self.db)?;
+        Ok((enabled == Some(true)).then_some(generation))
+    }
+
     pub fn configure_vault_search(&self, enabled: bool) -> io::Result<Value> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;

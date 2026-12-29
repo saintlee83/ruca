@@ -2,18 +2,25 @@
 //! history lists them, newest activity first.
 
 pub(crate) mod keys;
+mod older;
 pub(crate) mod open;
 mod search;
 pub(crate) mod transcripts;
 mod view;
 use crate::job::Job;
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, chat::kept::Stand};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 pub(crate) use view::View;
+
+/// The search of the messages. The agents' own files are not part of it.
+pub(crate) const INSIDE: &str = "Search inside Ruca's chats";
+
+/// How many chats are listed of all folders, the newest first; the most `vault_list` gives.
+const NEWEST: usize = 2000;
 
 /// Native and imported chats both store the canonical working directory.
 /// Resolve the desktop's selected folder in the worker before building
@@ -80,7 +87,12 @@ pub struct AgentList {
     /// Orca's index status: whether search is on, and how many messages it holds.
     pub search: Option<(bool, u64)>,
     read: Option<(Instant, PathBuf, bool)>,
-    job: Option<Job<Read>>,
+    /// None when nothing was written since the last read.
+    job: Option<Job<Option<Read>>>,
+    seen: Option<Seen>,
+    /// How many chats are older than the ones listed.
+    left_out: u64,
+    pub older: older::Older,
     /// Set with the first read: what a session in an agent's own file must be, to be listed.
     known: Option<Known>,
     scan: transcripts::Scan,
@@ -100,8 +112,20 @@ pub struct AgentList {
 
 pub const PAGE: usize = 25;
 
-/// A read of the list: its rows, and whether search is on with how many messages it holds.
-type Read = (Vec<Row>, (bool, u64), Option<u64>, Known);
+/// A read of the list.
+struct Read {
+    rows: Vec<Row>,
+    left_out: u64,
+    /// Whether search is on, and how many messages it holds.
+    search: (bool, u64),
+    /// Of the search's index, while search is on.
+    generation: Option<u64>,
+    known: Known,
+    seen: Seen,
+}
+
+/// What the store stood at before a read, the folder that was read, and the search's generation.
+type Seen = (Stand, Option<String>, Option<u64>);
 
 /// The folder it must be in, unless every folder is listed, and the sessions the store has.
 type Known = (Option<PathBuf>, HashSet<(String, String)>);
@@ -113,6 +137,9 @@ impl Default for AgentList {
             search: None,
             read: None,
             job: None,
+            seen: None,
+            left_out: 0,
+            older: Default::default(),
             known: None,
             scan: Default::default(),
             making: None,
@@ -128,8 +155,8 @@ impl Default for AgentList {
 }
 
 impl AgentList {
-    /// Reads the list again when it is older than a few seconds, for another folder or
-    /// scope, or when `now` asks; takes in a read that finished.
+    /// Looks every few seconds whether anything was written and reads the list again then, for
+    /// another folder or scope, or when `now` asks; takes in a read that finished.
     pub fn refresh(
         &mut self,
         ctx: &eframe::egui::Context,
@@ -153,17 +180,21 @@ impl AgentList {
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             match result {
-                Ok((rows, search, generation, known)) => {
-                    if !search.0
+                Ok(None) => {}
+                Ok(Some(read)) => {
+                    if !read.search.0
                         || self.results.generation.is_some()
-                            && self.results.generation != generation
+                            && self.results.generation != read.generation
                     {
                         self.results = Default::default();
                     }
-                    self.rows = rows;
-                    self.search = Some(search);
-                    self.known = Some(known);
+                    self.rows = read.rows;
+                    self.left_out = read.left_out;
+                    self.search = Some(read.search);
+                    self.known = Some(read.known);
+                    self.seen = Some(read.seen);
                     self.merge();
+                    self.older.again(&self.rows);
                 }
                 Err(e) => failed = Some(e),
             }
@@ -180,33 +211,88 @@ impl AgentList {
             self.read = Some((Instant::now(), workspace.to_owned(), self.everywhere));
             let sessions = sessions.clone();
             let scope = (!self.everywhere).then(|| workspace.to_owned());
+            let kept = crate::chat::shared_connection(ctx);
+            let (seen, counted) = (self.seen.clone(), self.search);
             self.job = Some(Job::start(ctx, move || {
-                let mut within = None;
-                let args = match scope {
+                let folder = scope.as_deref().map(folder_scope).transpose()?;
+                // Before the read: what is written meanwhile shows at the next look.
+                let stand = kept.lock().look(&sessions)?.1;
+                if (seen.as_ref()).is_some_and(|(at, of, _)| (at, of) == (&stand, &folder)) {
+                    return Ok(None);
+                }
+                let args = match &folder {
                     Some(folder) => {
-                        let folder = folder_scope(&folder)?;
-                        let path = ruca_workspace::simplified_path(Path::new(&folder));
-                        within = Some(view::normalize(path));
-                        json!({"scopePaths": [folder], "scopeOnly": true, "limit": 2000})
+                        json!({"scopePaths": [folder], "scopeOnly": true, "limit": NEWEST})
                     }
-                    None => json!({"limit": 2000}),
+                    None => json!({"limit": NEWEST}),
                 };
+                let within = folder.as_ref().map(|folder| {
+                    view::normalize(ruca_workspace::simplified_path(Path::new(folder)))
+                });
                 let chats = sessions.chats()?;
-                let status = chats.vault_search_status()?;
-                let search = (
-                    status["enabled"].as_bool().unwrap_or(false),
-                    status["messagesIndexed"].as_u64().unwrap_or(0),
-                );
-                Ok((
-                    rows(&chats.vault_list(args, None)?),
+                let generation = chats.vault_search_generation()?;
+                // The messages of the index are counted only when it changed.
+                let same = generation.is_some() && seen.is_some_and(|seen| seen.2 == generation);
+                let search = match counted.filter(|_| same) {
+                    Some(counted) => counted,
+                    None => {
+                        let status = chats.vault_search_status()?;
+                        (
+                            status["enabled"].as_bool().unwrap_or(false),
+                            status["messagesIndexed"].as_u64().unwrap_or(0),
+                        )
+                    }
+                };
+                let (listing, left_out) = chats.vault_titled(args, None)?;
+                Ok(Some(Read {
+                    rows: rows(&listing),
+                    left_out,
                     search,
-                    status["generation"].as_u64(),
-                    (within, chats.provider_sessions()?),
-                ))
+                    generation,
+                    known: (within, chats.provider_sessions()?),
+                    seen: (stand, folder, generation),
+                }))
             }));
         }
         ctx.request_repaint_after(Duration::from_secs(10));
         failed
+    }
+
+    /// Looks for a title the user types among the sessions too old for the list as well.
+    pub fn look_for(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        sessions: &ruca_sessions::Store,
+        title: &str,
+    ) {
+        if !title.is_empty() {
+            self.scan.look_further();
+        }
+        // Without older chats the list itself has them all.
+        let title = if self.left_out > 0 { title } else { "" };
+        self.older.update(ctx, sessions, title, &self.rows);
+    }
+
+    /// Whether sessions older than the list are still being looked through.
+    pub fn looks_further(&self) -> bool {
+        self.older.loading() || self.scan.looks_further()
+    }
+
+    /// What is not in the list, and how to reach it; `searching` for a title finds the older ones.
+    pub fn left_out(&self, searching: bool) -> Vec<String> {
+        let mut lines = self.scan.left_out(searching);
+        if self.left_out > 0 && !searching {
+            let listed = self.rows.iter().filter(|row| row.log.is_none()).count();
+            lines.insert(
+                0,
+                format!(
+                    "Of Ruca's {} chats, only the newest {} are read. Type a title to find an older one.",
+                    thousands(listed + self.left_out as usize),
+                    thousands(listed)
+                ),
+            );
+        }
+        lines
     }
 
     /// Lists the sessions of the agents' own files beside the store's, each session once.
@@ -230,6 +316,7 @@ impl AgentList {
         let mut rows: Vec<&Row> = self
             .rows
             .iter()
+            .chain(&self.older.rows)
             .filter(|row| {
                 view.accepts(row)
                     && (needle.is_empty() || row.title.to_lowercase().contains(&needle))
@@ -264,8 +351,24 @@ impl AgentList {
 
     pub fn loading(&self) -> bool {
         let asked = self.making.is_some() || self.open.asked();
-        asked || self.job.is_some() || self.scan.loading() || self.results.loading()
+        asked
+            || self.job.is_some()
+            || self.scan.loading()
+            || self.results.loading()
+            || self.looks_further()
     }
+}
+
+fn thousands(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// The sessions of a history listing.

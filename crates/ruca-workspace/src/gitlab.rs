@@ -10,7 +10,11 @@ pub use instance::instance_origin;
 pub(crate) use stack_api::ReviewStackApi;
 mod pipeline;
 mod work_items;
-use crate::{api, canonical_path, git, invalid};
+use crate::{
+    api, canonical_path, git,
+    index::remote::{Online, reading, review_head},
+    invalid,
+};
 pub use manage::Edit;
 use reqwest::{
     Method, Url,
@@ -380,16 +384,20 @@ impl GitLab {
         Ok((number, head.to_owned()))
     }
     /// Fetches the reviewed commit of a merge request of `origin`, from a fork too, and
-    /// returns it. The remote must name the same project before and after.
+    /// returns it. The remote must name the same project before and after. `online` can stop it.
     pub fn fetch_merge_request_head(
         profile: &Path,
         path: &Path,
         url: &str,
         reviewed: Option<&str>,
+        online: &Online,
     ) -> io::Result<String> {
-        let (number, head) = Self::for_worktree(path)?.merge_request_head(url, reviewed)?;
-        let (_, fetched) =
-            crate::index::remote::review_head(profile, path, "origin", "mr", number)?;
+        let (at, address) = (path.to_owned(), url.to_owned());
+        let expected = reviewed.map(str::to_owned);
+        let (number, head) = reading(online, move || {
+            Self::for_worktree(&at)?.merge_request_head(&address, expected.as_deref())
+        })?;
+        let (_, fetched) = review_head(profile, path, "origin", "mr", number, online)?;
         Self::for_worktree(path)?.iid(Resource::MergeRequest, url)?;
         if !fetched.eq_ignore_ascii_case(&head) {
             return Err(invalid(

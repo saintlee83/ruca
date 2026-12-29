@@ -2055,6 +2055,156 @@ fn an_interrupted_clone_removes_only_its_own_folder() {
     assert!(!root.join("copy").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
+    use std::time::{Duration, Instant};
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let main = root.join("main");
+    fs::write(main.join("slow"), "text").unwrap();
+    fs::write(main.join(".gitattributes"), "slow filter=slow\n").unwrap();
+    git(&main, &["add", "."]);
+    git(
+        &main,
+        &["-c", "commit.gpgSign=false", "commit", "-qm", "slow"],
+    );
+    git(
+        &main,
+        &["remote", "add", "origin", "ssh://example.invalid/demo.git"],
+    );
+    // Whatever Git calls the first branch here.
+    git(&main, &["branch", "-M", "main"]);
+    git(&main, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let begun = |what: &str| format!("echo > '{}'; sleep 600", root.join(what).display());
+    let ssh = format!("{} #", begun("asked"));
+    // With no signal it is Ctrl+C at a terminal, where Git can also ask the user something.
+    let interrupt = |args: &[&str], sign: &str, signal: Option<i32>| {
+        use std::{
+            io::Write,
+            os::{fd::FromRawFd, unix::process::CommandExt},
+        };
+        let _ = fs::remove_file(root.join(sign));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca"));
+        let mut keys = None;
+        if signal.is_none() {
+            let (mut ours, mut its, none) = (0, 0, std::ptr::null_mut());
+            // SAFETY: both are open and belong to nobody else once this succeeds. The hook calls
+            // only what a child may call before it becomes another program.
+            unsafe {
+                let made = libc::openpty(&mut ours, &mut its, none, none.cast(), none.cast());
+                assert_eq!(made, 0);
+                // Nobody reads what is echoed, and macOS lets the command end only after that.
+                let mut mode = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(its, &mut mode), 0);
+                mode.c_lflag &= !libc::ECHO;
+                assert_eq!(libc::tcsetattr(its, libc::TCSANOW, &mode), 0);
+                keys = Some(fs::File::from_raw_fd(ours));
+                cmd.stdin(fs::File::from_raw_fd(its)).pre_exec(|| {
+                    if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let ssh = if let Some(keys) = &mut keys {
+            keys.write_all(b"yes\n").unwrap();
+            format!("read answer </dev/tty; {ssh}")
+        } else {
+            ssh.clone()
+        };
+        let child = cmd
+            .current_dir(root)
+            .env("RUCA_HOME", root.join("profile"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("empty-config"))
+            // A server that never answers.
+            .env("GIT_SSH_COMMAND", &ssh)
+            .env("GIT_SSH_VARIANT", "simple")
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(90);
+        while !root.join(sign).exists() {
+            assert!(Instant::now() < until, "{args:?} never began");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Some(keys) = &mut keys {
+            keys.write_all(b"\x03").unwrap();
+        } else {
+            // Only to Ruca: it has to stop Git itself.
+            assert_eq!(unsafe { libc::kill(child.id() as i32, signal.unwrap()) }, 0);
+        }
+        let asked = Instant::now();
+        let out = child.wait_with_output().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(30), "{args:?}");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let clean = || {
+        assert_eq!(git(&main, &["branch", "--format=%(refname:short)"]), "main");
+        assert_eq!(git(&main, &["worktree", "list"]).lines().count(), 1);
+        assert!(!root.join("copy").exists());
+        for lock in [
+            "index.lock",
+            "HEAD.lock",
+            "packed-refs.lock",
+            "shallow.lock",
+        ] {
+            assert!(!main.join(".git").join(lock).exists(), "{lock}");
+        }
+    };
+    let create = [
+        "worktree", "create", "--repo", "main", "--name", "copy", "--path", "copy",
+    ];
+    let refreshed = [&create[..], &["--base", "origin/main", "--refresh-base"]].concat();
+    for signal in [Some(libc::SIGINT), Some(libc::SIGTERM), None] {
+        for args in [
+            &refreshed[..],
+            &[
+                "worktree",
+                "prepare-base",
+                "--repo",
+                "main",
+                "--base",
+                "main",
+                "--remote",
+                "origin",
+            ],
+            &["review", "--worktree", "main", "prepare-base", "pr", "7"],
+        ] {
+            let error = interrupt(args, "asked", signal);
+            assert!(error.contains("The fetch was stopped."), "{error}");
+            clean();
+        }
+        git(&main, &["config", "filter.slow.smudge", &begun("writes")]);
+        let error = interrupt(&create, "writes", signal);
+        assert!(error.contains("cancelled"), "{error}");
+        clean();
+    }
+
+    // A hook that hangs ends too. All files are there by then, and Ruca says so.
+    git(&main, &["config", "filter.slow.smudge", "cat"]);
+    git(&main, &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = main.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\n{}\n", begun("hook"))).unwrap();
+    fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (name, signal) in [("copy", Some(libc::SIGINT)), ("other", None)] {
+        let create = create.map(|arg| if arg == "copy" { name } else { arg });
+        let error = interrupt(&create, "hook", signal);
+        assert!(error.contains("remains on disk"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join(name).join("slow")).unwrap(),
+            "text"
+        );
+    }
+}
+
 /// Linux lets a folder have such a name. macOS does not, but Git can still have it on record,
 /// for a worktree that is gone by now.
 #[cfg(unix)]

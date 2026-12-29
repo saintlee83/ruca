@@ -805,6 +805,10 @@ fn tabs_of_the_same_title_are_each_their_own_row_of_the_plus_menu() -> io::Resul
         let mut rows = drawn(&h, "Switch to tab");
         rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
         assert_eq!(rows.len(), 2);
+        for name in names {
+            let row = format!("{name} Switch to tab");
+            assert_eq!(h.query_all_by_label(&row).count(), 1, "{name}");
+        }
         let pos = rows[at].center();
         h.input_mut().events.push(Event::PointerMoved(pos));
         h.step();
@@ -869,5 +873,58 @@ fn a_list_that_stopped_at_its_limit_says_so_in_every_place() -> io::Result<()> {
         &none,
     );
     assert!(matches!(rows.last(), Some(Row::Name(_))));
+    Ok(())
+}
+
+#[test]
+fn the_plus_menu_and_the_empty_workspace_fit_a_small_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let names = ["one-a.rs", "one-b.rs", "one-c.rs", "one-d.rs", "one-e.rs"];
+    let mut h = with_files(root.path(), &names)?;
+    h.set_size(egui::vec2(640.0, 340.0));
+    settle(&mut h);
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    type_text(&mut h, "one");
+    settle(&mut h);
+    let screen = h.ctx.screen_rect();
+    let inside = |h: &Window, name: &str| {
+        let rect = h.get_by_label(name).rect();
+        assert!(screen.contains_rect(rect), "{name} is at {rect:?}");
+    };
+    inside(&h, "one-a.rs Open file");
+    h.get_by_label("one-a.rs Open file").hover();
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(30);
+    inside(&h, "Session history…");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    // So does the keyboard, from one end to the other and back.
+    h.set_size(egui::vec2(640.0, 170.0));
+    settle(&mut h);
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    h.key_press(Key::ArrowUp);
+    h.run_steps(30);
+    let last = h.get_by_label("Session history…").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(30);
+    let back = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!((back.top() - field.top()).abs() < 1.0, "{back:?} {field:?}");
+    h.key_press(Key::Escape);
+    h.set_size(egui::vec2(640.0, 340.0));
+    settle(&mut h);
+    let workspace = h.state().workspace.clone().unwrap();
+    let tabs = h.state_mut().benches.entry(workspace).or_default();
+    tabs.list.clear();
+    settle(&mut h);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!(screen.contains_rect(field), "{field:?}");
     Ok(())
 }

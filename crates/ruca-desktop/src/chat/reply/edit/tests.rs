@@ -167,7 +167,10 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
     edit(&mut h);
     let words = "one, but better";
     open(&mut h, &f).editing.as_mut().unwrap().write(words);
-    h.run_steps(3);
+    // Before it is known what was kept for it, nothing is, and Ruca asks before it quits.
+    wait(&mut h, |h| {
+        !f.chat(h).editing.as_ref().unwrap().loses_words()
+    });
     let mut h = restart(h)?;
     wait(&mut h, |h| holds(h, &f, words));
     assert_eq!(f.queued()?.pop().unwrap().prompt, "one");

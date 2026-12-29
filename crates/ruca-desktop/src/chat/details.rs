@@ -116,6 +116,7 @@ impl Shared {
 
     fn switch(&mut self, ctx: &egui::Context, target: SwitchTo) {
         let path = self.path.clone();
+        let online = review::at_work(ctx, &path);
         let job = Job::start(ctx, move || {
             // The files may have changed since the menu opened.
             if let Some((why, dirty)) = review::switch_blocker(&path, true)?
@@ -123,7 +124,7 @@ impl Shared {
             {
                 return Err(io::Error::other(why));
             }
-            let said = target.switch(&path)?;
+            let said = target.switch(&path, Some(&online))?;
             Ok((target.name().to_owned(), said))
         });
         self.switching = Some((self.path.clone(), job));

@@ -3,18 +3,24 @@ mod failure;
 pub mod force;
 mod update;
 
+pub use super::online::Online;
 pub use failure::{Failure, brief, sentence, why};
-pub(crate) use failure::{listen, rest};
+pub(crate) use failure::{Said, listen, rest};
 pub use update::Bring;
 
-use super::{check_oid, checkout, repository};
-use crate::{git, invalid};
+use super::{
+    check_oid, checkout,
+    online::{Heard, Patience},
+    repository,
+};
+use crate::{git, github::pull_fork, invalid};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Seek},
     path::Path,
     process::{Child, Command, ExitStatus},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc::{self, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -33,7 +39,7 @@ pub(crate) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
         .map_err(|_| invalid("Expected UTF-8 Git metadata"))
 }
 
-fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
+pub(crate) fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
     let out = git::git(path).args(["config", "--get", key]).output()?;
     match out.status.code() {
         Some(1) => Ok(None),
@@ -46,7 +52,7 @@ fn config(path: &Path, key: &str) -> io::Result<Option<String>> {
     }
 }
 
-pub(super) fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     name.len() <= 100
         && name.split('/').all(|part| {
             part.as_bytes()
@@ -149,67 +155,11 @@ pub const PULL_DIVERGED: &str = "Pull needs a Git pull policy for divergent bran
 pub const PULL_REWRITTEN: &str =
     "The remote still has the commits this branch had before you rewrote it.";
 
-/// The parts of a transfer that wait for its server. Only those can be stopped.
-#[derive(Default)]
-pub struct Online {
-    waiting: AtomicBool,
-    stopped: AtomicBool,
-}
-
-impl Online {
-    pub fn waiting(&self) -> bool {
-        self.waiting.load(Ordering::Relaxed)
-    }
-
-    /// Ends the transfer as soon as it waits for its server.
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed)
-    }
-
-    /// Waits for the login shell, which the Git that is to follow needs.
-    fn await_shell(&self) -> io::Result<()> {
-        self.waiting.store(true, Ordering::Relaxed);
-        let read = git::await_shell(|| self.stopped());
-        self.waiting.store(false, Ordering::Relaxed);
-        read
-    }
-
-    /// Runs `cmd` until it ends or is stopped with whatever it started.
-    fn finish(&self, mut cmd: Command) -> io::Result<ExitStatus> {
-        if self.stopped() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn()?;
-        self.waiting.store(true, Ordering::Relaxed);
-        let ended = loop {
-            match child.try_wait() {
-                Ok(None) if self.stopped() => {
-                    stop(&mut child, GRACE);
-                    break Err(io::ErrorKind::Interrupted.into());
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Ok(Some(status)) => break Ok(status),
-                Err(error) => break Err(error),
-            }
-        };
-        self.waiting.store(false, Ordering::Relaxed);
-        #[cfg(test)]
-        pull_policy_tests::ENDED.with_borrow(|then| then.iter().for_each(|then| then()));
-        ended
-    }
-}
-
 /// [`lines`] for a Git that asks a server.
 fn asked(
     path: &Path,
     args: &[&str],
-    finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
+    finish: impl FnOnce(Command, &Heard) -> io::Result<ExitStatus>,
 ) -> io::Result<String> {
     let mut out = tempfile::tempfile()?;
     failure::explained(path, git::git(path), args, Some(&out), finish)?;
@@ -231,10 +181,30 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
     run_with(path, args, None)
 }
 
+/// Runs a Git that asks a server.
 fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
     if let Some(online) = online {
         online.await_shell()?;
     }
+    run_by(path, args, |mut cmd, said| match online {
+        Some(online) => online.finish(cmd, said),
+        None => cmd.status(),
+    })
+}
+
+/// Runs a Git that works in the checkout alone.
+fn run_local(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
+    run_by(path, args, |mut cmd, said| match online {
+        Some(online) => online.local(cmd, std::slice::from_ref(said)),
+        None => cmd.status(),
+    })
+}
+
+fn run_by(
+    path: &Path,
+    args: &[&str],
+    finish: impl FnOnce(Command, &Heard) -> io::Result<ExitStatus>,
+) -> io::Result<()> {
     let mut cmd = git::git(path);
     // This very repository can be read by a user who allows no remote that is a folder. Hooks get
     // the setting too, so nobody else has it changed.
@@ -252,24 +222,7 @@ fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<(
         // The messages stay as Git prepares them, as when a rebase is continued.
         cmd.env("GIT_EDITOR", "true");
     }
-    failure::explained(path, cmd, args, None, |mut cmd| match online {
-        Some(online) => online.finish(cmd),
-        None => cmd.status(),
-    })
-}
-
-/// [`run`] for a Git nobody watches: a question it would ask fails it, and past `limit` it is
-/// stopped with whatever it started.
-fn run_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<()> {
-    let mut cmd = git::git(path);
-    cmd.env("GCM_INTERACTIVE", "never");
-    // Empty turns the password dialogs off. A program the user named can answer on its own.
-    for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
-        if std::env::var_os(key).is_none() {
-            cmd.env(key, "");
-        }
-    }
-    failure::explained(path, cmd, args, None, |cmd| within(cmd, args[0], limit))
+    failure::explained(path, cmd, args, None, finish)
 }
 
 /// Runs `cmd`, a `git` with this command, until it ends. Past `limit` it is stopped with whatever
@@ -343,7 +296,7 @@ pub enum Operation {
     Pull {
         ff_only: bool,
     },
-    /// Fetches the branch, which can be stopped, and then brings it in.
+    /// Fetches the branch and then brings it in. Both can be stopped.
     Update(Bring),
     Push {
         force_with_lease: bool,
@@ -371,27 +324,69 @@ pub(crate) fn fetch_base(
     remote: &str,
     branch: &str,
     limit: Option<Duration>,
+    online: &Online,
 ) -> io::Result<String> {
     repository(path)?;
     validate_remote(path, remote, false)?;
     git::check_branch(path, branch)?;
     let reference = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("refs/heads/{branch}:{reference}");
-    fetch_one(profile, path, remote, &refspec, limit)?;
+    let patience = Patience {
+        silent: SILENT,
+        whole: limit,
+    };
+    fetch_one(profile, path, remote, &refspec, patience, online)?;
     Ok(reference)
 }
 
-/// With a `limit` the fetch runs hidden, as [`run_within`] does.
+/// How long a fetch waits for a server that says nothing. It can be asking the user for a sign-in.
+const SILENT: Duration = Duration::from_secs(120);
+
+/// How things are after a fetch that was stopped.
+fn fetch_stopped() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        "The fetch was stopped. Your files and local branches are as they were.",
+    )
+}
+
+/// Runs `read`, which asks a server and changes nothing, until it ends or `online` is stopped. Then
+/// nobody hears its answer.
+pub(crate) fn reading<T: Send + 'static>(
+    online: &Online,
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (tell, told) = mpsc::channel();
+    std::thread::spawn(move || drop(tell.send(read())));
+    loop {
+        match told.recv_timeout(Duration::from_millis(20)) {
+            _ if online.stopped() => return Err(fetch_stopped()),
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other(
+                    "The background task stopped unexpectedly.",
+                ));
+            }
+        }
+    }
+}
+
+/// With a limit for the whole of it nobody watches the fetch: a question it would ask fails it.
 fn fetch_one(
     profile: &Path,
     path: &Path,
     remote: &str,
     refspec: &str,
-    limit: Option<Duration>,
+    patience: Patience,
+    online: &Online,
 ) -> io::Result<()> {
+    online.await_shell()?;
     let _mutation = super::activity::begin_in(profile, path)?;
     let args = [
         "fetch",
+        // Else a server that is at work cannot be told from one that is gone.
+        "--progress",
         "--no-tags",
         "--no-recurse-submodules",
         "--no-write-fetch-head",
@@ -400,21 +395,49 @@ fn fetch_one(
         remote,
         refspec,
     ];
-    match limit {
-        Some(limit) => run_within(path, &args, limit),
-        None => run(path, &args),
+    let fetch = || {
+        let mut cmd = git::git(path);
+        if patience.whole.is_some() {
+            cmd.env("GCM_INTERACTIVE", "never");
+            // Empty turns the password dialogs off. A program the user named can answer on its own.
+            for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+                if std::env::var_os(key).is_none() {
+                    cmd.env(key, "");
+                }
+            }
+        }
+        let finish = |cmd, said: &Heard| online.fetch(cmd, said, patience);
+        failure::explained(path, cmd, &args, None, finish)
+    };
+    let (_, brought) = refspec.rsplit_once(':').expect("a place for it");
+    let there = || lines(path, &["rev-parse", "--verify", "--quiet", brought]).ok();
+    let before = there();
+    let mut ended = fetch();
+    // Git refuses to move what another fetch of the same moved meanwhile. Now it is up to date.
+    if let Err(error) = &ended
+        && error.kind() != io::ErrorKind::TimedOut
+        && !online.stopped()
+        && there() != before
+    {
+        ended = fetch();
     }
+    // It can have ended first, but what is to follow it does not begin.
+    if online.stopped() {
+        return Err(fetch_stopped());
+    }
+    ended
 }
 
-/// Fetch one advertised pull/merge request head and return its exact commit.
+/// Fetch one advertised pull/merge request head and return its exact commit. `online` can stop it,
+/// with an error of the kind `Interrupted`.
 pub fn review_head(
     profile: &Path,
     path: &Path,
     remote: &str,
     kind: &str,
     number: std::num::NonZeroU32,
+    online: &Online,
 ) -> io::Result<(String, String)> {
-    use sha2::{Digest, Sha256};
     let collection = match kind {
         "pr" => "pull",
         "mr" => "merge-requests",
@@ -427,7 +450,11 @@ pub fn review_head(
     let identity = Sha256::digest(format!("{remote}\0{origin}").as_bytes());
     let reference = format!("refs/ruca/reviews/{identity:x}/{collection}/{number}");
     let refspec = format!("+refs/{collection}/{number}/head:{reference}");
-    fetch_one(profile, path, remote, &refspec, None)?;
+    let patience = Patience {
+        silent: SILENT,
+        whole: None,
+    };
+    fetch_one(profile, path, remote, &refspec, patience, online)?;
     if url()? != origin {
         return Err(invalid("The review remote changed during the fetch"));
     }
@@ -470,6 +497,7 @@ pub(crate) fn refresh_base(
     project: &crate::Project,
     base: &str,
     limit: Option<Duration>,
+    online: &Online,
 ) -> io::Result<Refreshed> {
     use crate::repo_settings::resolve_base;
     let path = &project.path;
@@ -522,9 +550,11 @@ pub(crate) fn refresh_base(
         _ => return Err(invalid("Could not inspect the remote-tracking reference")),
     };
     let reference = format!("refs/remotes/{remote}/{branch}");
-    let fetched = fetch_base(profile, path, remote, branch, limit);
+    let fetched = fetch_base(profile, path, remote, branch, limit, online);
     match (fetched, resolve_base(project, &reference)) {
         (Ok(_), result) => Ok((reference, result?, "fetched", None)),
+        // Whoever stopped it wants no older copy either.
+        (Err(error), _) if error.kind() == io::ErrorKind::Interrupted => Err(error),
         (Err(error), Ok(cached)) => Ok((reference, cached, "cached", Some(error))),
         (Err(error), Err(_)) => Err(error),
     }
@@ -600,6 +630,88 @@ pub(crate) fn push_target(path: &Path) -> io::Result<(String, String, String)> {
     Ok((current, remote, dest))
 }
 
+/// The setting of a branch with the place that the user agreed to.
+pub(crate) const AGREED: &str = "rucaPushTo";
+
+/// Where a push of the checked-out branch goes, for [`transfer`] to be told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub branch: String,
+    pub remote: String,
+    pub target: String,
+    /// The repository on GitHub.com that takes the push, as `owner/name`.
+    pub repository: Option<String>,
+    /// The pull request that Ruca made the remote for, as `owner/name#7`.
+    pub pull: Option<String>,
+    /// That is not the usual place, so the user [is to be asked](Self::asks) first.
+    pub elsewhere: bool,
+    /// The user's answer goes for later pushes too.
+    pub once: bool,
+    /// Stands for the address, which can hold a password, the branch there and the pull request.
+    place: String,
+}
+
+impl Destination {
+    fn agreed(&self) -> String {
+        format!("branch.{}.{AGREED}", self.branch)
+    }
+
+    /// Whether the user has to agree to the place before the push.
+    pub fn asks(&self, path: &Path) -> bool {
+        let agreed = || matches!(config(path, &self.agreed()), Ok(Some(to)) if to == self.place);
+        self.elsewhere && !(self.once && agreed())
+    }
+
+    /// Notes that the user agreed. If that fails, the next push asks again.
+    pub fn agree(&self, path: &Path) {
+        if self.elsewhere && self.once {
+            let key = self.agreed();
+            let _ = lines(
+                path,
+                &["config", "--local", "--replace-all", &key, &self.place],
+            );
+            if self.pull.is_some() {
+                pull_fork::agreed(path, &self.branch, &self.remote, &self.target);
+            }
+        }
+    }
+}
+
+/// The usual place is a branch of the same name: in origin, in the remote that the user set for
+/// pushes, or where the branch was published before. That is not the project a fork comes from,
+/// nor the default branch of another remote than origin, which a branch often only follows, nor
+/// where a pull request comes from. The first two are asked about at each push.
+pub fn push_destination(path: &Path) -> io::Result<Destination> {
+    let (branch, remote, target) = push_target(path)?;
+    let chosen = config(path, &format!("branch.{branch}.pushRemote"))?
+        .or(config(path, "remote.pushDefault")?)
+        .is_some();
+    let shared = remote == "upstream" || force::known_default(path, &remote, &target);
+    let others = remote != "origin"
+        && !chosen
+        && lines(path, &["remote"])?.lines().any(|r| r == "origin")
+        && shared;
+    let address = lines(
+        path,
+        &["remote", "get-url", "--push", "--all", "--", &remote],
+    );
+    let address = address.unwrap_or_default();
+    let pull = pull_fork::pull_of(path, &remote)?;
+    Ok(Destination {
+        elsewhere: target != branch || others || pull.is_some(),
+        once: pull.is_some() || !shared,
+        repository: crate::github::repository_name(&address),
+        place: format!(
+            "{:x}",
+            Sha256::digest(format!("{address}\0{target}\0{pull:?}").as_bytes())
+        ),
+        pull,
+        branch,
+        remote,
+        target,
+    })
+}
+
 /// Push exactly this commit to this branch of origin, whatever is checked out by now.
 pub(crate) fn push_commit(path: &Path, commit: &str, branch: &str) -> io::Result<()> {
     checkout(path)?;
@@ -642,8 +754,8 @@ pub fn transfer(
 }
 
 /// [`transfer`] that `online` can stop while it waits for the server: a fetch, a push, and of an
-/// update its fetch. The error is then of the kind `Interrupted` and says how things
-/// are.
+/// update its fetch and what brings it in. The error is then of the kind `Interrupted` and says
+/// how things are.
 pub fn transfer_online(
     path: &Path,
     op: Operation,
@@ -682,7 +794,8 @@ pub fn transfer_online(
         run_online(
             &args,
             "The fetch was stopped. Your files and local branches are as they were.",
-        )?;
+        )
+        .map_err(|error| pull_fork::not_fetched(path, remote, error, online))?;
         return Ok(Target {
             remote: remote.into(),
             branch: None,
@@ -711,8 +824,10 @@ pub fn transfer_online(
             {
                 args.push("--no-rebase");
             }
-            args.extend(["--", remote, dest]);
-            run(path, &args)?;
+            // By its whole name: a branch can start with a plus, and a tag can be called the same.
+            let source = format!("refs/heads/{dest}");
+            args.extend(["--", remote, &source]);
+            run(path, &args).map_err(|error| pull_fork::not_fetched(path, remote, error, None))?;
         }
         Operation::Update(how) => {
             let refmap = tracking_refspec(path, remote)?.map(|spec| format!("--refmap={spec}"));
@@ -721,14 +836,15 @@ pub fn transfer_online(
             // By its whole name, as the remote can have a tag that is called the same.
             let source = format!("refs/heads/{dest}");
             args.extend(["--", remote, &source]);
-            // Only this leaves the files alone, so only this can be stopped.
             run_online(
                 &args,
                 "The pull was stopped while it was fetching. Your files and local branches are as they were.",
-            )?;
-            update::bring_in(path, &current, (remote, dest), how)?;
+            )
+            .map_err(|error| pull_fork::not_fetched(path, remote, error, online))?;
+            update::bring_in(path, &current, (remote, dest), how, online)?;
         }
         Operation::Push { force_with_lease } => {
+            pull_fork::check(path, remote, dest, online)?;
             let destination = format!("refs/heads/{dest}");
             let refspec = format!("HEAD:{destination}");
             let mut args = vec![
@@ -753,7 +869,8 @@ pub fn transfer_online(
                 args.push(&lease);
             }
             args.extend(["--", remote, &refspec]);
-            run_online(&args, &push_stopped(dest, remote))?;
+            run_online(&args, &push_stopped(dest, remote))
+                .map_err(|error| pull_fork::not_pushed(path, remote, error))?;
         }
         Operation::Fetch => unreachable!(),
     }
@@ -885,13 +1002,13 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
         None => cmd.status(),
     };
     let online = |args: &[&str]| {
-        let finish = |cmd| finish(cmd, args[0]);
+        let finish = |cmd, _: &Heard| finish(cmd, args[0]);
         failure::explained(path, git::git(path), args, None, finish)
     };
     let advertised = asked(
         path,
         &["ls-remote", "--symref", "--", "upstream", "HEAD"],
-        |cmd| finish(cmd, "ls-remote"),
+        |cmd, _| finish(cmd, "ls-remote"),
     );
     if let Err(error) = &advertised
         && let Some(late) = late(error, unchanged("upstream"))
@@ -1022,26 +1139,291 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
 mod limit_tests {
     use super::*;
 
-    #[test]
-    fn a_hidden_git_that_never_answers_is_stopped_with_what_it_started() {
+    /// A repository with one commit, whose `origin` is at `address`.
+    fn repo(address: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        // An alias stands in for a fetch whose remote never answers.
-        let config = "alias.stall=!sleep 300 & echo $! > started; wait";
-        let init = git::git(dir.path()).args(["init", "-q"]).status().unwrap();
-        assert!(init.success());
-        let asked = Instant::now();
-        let error =
-            run_within(dir.path(), &["-c", config, "stall"], Duration::from_secs(3)).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(asked.elapsed() < Duration::from_secs(60));
-        let started = std::fs::read_to_string(dir.path().join("started")).unwrap();
-        let started: i32 = started.trim().parse().unwrap();
+        let root = crate::canonical_path(dir.path()).unwrap();
+        let path = root.join("repo");
+        std::fs::create_dir(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&path, &["remote", "add", "origin", address]);
+        git(&path, &["config", "ssh.variant", "simple"]);
+        git(&path, &["update-ref", "refs/remotes/origin/main", "main"]);
+        (dir, path)
+    }
+
+    fn git(path: &Path, args: &[&str]) -> String {
+        let author = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
+        let mut cmd = git::git(path);
+        let out = cmd.args(author).args(["-c", "commit.gpgSign=false"]);
+        let out = git::checked(out.args(args).output().unwrap()).unwrap();
+        String::from_utf8(out).unwrap().trim().to_owned()
+    }
+
+    /// A server that takes calls and never answers, and its address for Git.
+    fn silent() -> (std::net::TcpListener, String) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("git://{}/app", server.local_addr().unwrap());
+        (server, address)
+    }
+
+    /// SSH is played by a shell that is known, as a new program is looked at for long on macOS.
+    const HANGS: &str =
+        "sh -c 'sleep 300 & echo $! > ../child.new; mv ../child.new ../child; wait' ssh";
+
+    fn child(repo: &Path) -> Option<i32> {
+        let text = std::fs::read_to_string(repo.with_file_name("child")).ok()?;
+        text.trim().parse().ok()
+    }
+
+    fn gone(pid: i32) -> bool {
         let deadline = Instant::now() + Duration::from_secs(30);
         // SAFETY: signal 0 only asks whether the process is there.
-        while unsafe { libc::kill(started, 0) } == 0 {
-            assert!(Instant::now() < deadline, "the child of Git still runs");
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
+        true
+    }
+
+    fn left_locks(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut found = vec![];
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(left_locks(&path));
+            } else if path.extension().is_some_and(|end| end == "lock") {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// Runs `fetch`, stops it once `began` returns, and looks at what is left.
+    fn stopped<T: std::fmt::Debug + Send>(
+        repo: &Path,
+        began: impl FnOnce(),
+        fetch: impl FnOnce(&Online) -> io::Result<T> + Send,
+    ) {
+        let profile = repo.with_file_name("profile");
+        let refs = git(repo, &["for-each-ref"]);
+        let online = Online::default();
+        let (error, took) = std::thread::scope(|scope| {
+            let fetch = scope.spawn(|| fetch(&online));
+            began();
+            let asked = Instant::now();
+            online.stop();
+            (fetch.join().unwrap().unwrap_err(), asked.elapsed())
+        });
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(git(repo, &["for-each-ref"]), refs);
+        assert_eq!(
+            left_locks(&repo.join(".git")),
+            Vec::<std::path::PathBuf>::new()
+        );
+        // A child that another test is spawning can share the lock for a moment.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while super::super::activity::mutation_in_flight(&profile, repo).unwrap() {
+            assert!(Instant::now() < deadline, "the fetch is still on record");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_fetch_that_waits_for_a_server_is_stopped_at_once_and_leaves_nothing() {
+        let (server, address) = silent();
+        let (_dir, repo) = repo(&address);
+        let profile = repo.with_file_name("profile");
+        let one = std::num::NonZeroU32::MIN;
+        let mut call = None;
+        stopped(
+            &repo,
+            || call = Some(server.accept().unwrap().0),
+            |online| review_head(&profile, &repo, "origin", "pr", one, online),
+        );
+        // Whoever had it open is gone.
+        let mut call = call.unwrap();
+        let limit = Some(Duration::from_secs(60));
+        call.set_read_timeout(limit).unwrap();
+        call.read_to_end(&mut vec![]).unwrap();
+
+        // Not from the copy that is there, nor from another base.
+        let store = crate::Store::new(profile.clone());
+        store.add(&repo).unwrap();
+        let mut calls = vec![];
+        for (asked, set) in [(Some("origin/main"), None), (None, Some("origin/main"))] {
+            store.set_base(&repo, set).unwrap();
+            stopped(
+                &repo,
+                || calls.push(server.accept().unwrap()),
+                |online| {
+                    let limit = Some(Duration::from_secs(600));
+                    store.refresh_worktree_base(&repo, asked, limit, online)
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn the_fetch_of_a_pull_request_ends_with_all_that_it_started_and_nothing_else() {
+        let (_dir, repo) = repo("git@github.com:team/app.git");
+        git(&repo, &["config", "core.sshCommand", HANGS]);
+        let mut other = Command::new("sleep").arg("300").spawn().unwrap();
+        let sha = "a".repeat(40);
+        let item = serde_json::json!({
+            "number": 7, "id": 9, "head": {"sha": sha},
+            "base": {"sha": sha, "repo": {"full_name": "team/app"}},
+        });
+        let revision = crate::github::pull_details::Revision::from_item("team/app", 7, &item);
+        let revision = revision.unwrap();
+        stopped(
+            &repo,
+            || {
+                let deadline = Instant::now() + Duration::from_secs(90);
+                while child(&repo).is_none() {
+                    assert!(Instant::now() < deadline, "Git never asked");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            },
+            |online| revision.fetch_head(&repo.with_file_name("profile"), &repo, "origin", online),
+        );
+        assert!(gone(child(&repo).unwrap()), "the child of Git still runs");
+        let runs = other.try_wait().unwrap().is_none();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(runs, "a program of somebody else was ended");
+    }
+
+    #[test]
+    fn a_fetch_ends_by_itself_when_the_server_falls_silent_and_not_while_it_works() {
+        let (_server, address) = silent();
+        let (_dir, repo) = repo(&address);
+        let profile = repo.with_file_name("profile");
+        let spec = "+refs/heads/main:refs/remotes/origin/main";
+        let fetch = |silent, whole: Option<u64>| {
+            let patience = Patience {
+                silent: Duration::from_secs(silent),
+                whole: whole.map(Duration::from_secs),
+            };
+            fetch_one(
+                &profile,
+                &repo,
+                "origin",
+                spec,
+                patience,
+                &Online::default(),
+            )
+        };
+        for (silent, whole, why) in [
+            (2, None, "The server said nothing for 2 seconds"),
+            (600, Some(2), "The fetch was not done after 2 seconds"),
+        ] {
+            let asked = Instant::now();
+            let error = fetch(silent, whole).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            let said = error.to_string();
+            assert!(
+                said.starts_with(why) && said.contains("Check the network"),
+                "{said}"
+            );
+            assert!(asked.elapsed() < Duration::from_secs(60));
+        }
+        // With a limit for all of it, what Git started goes too.
+        git(
+            &repo,
+            &["remote", "set-url", "origin", "git@example.invalid:app"],
+        );
+        git(&repo, &["config", "core.sshCommand", HANGS]);
+        assert!([3, 20, 60].into_iter().any(|whole| {
+            let error = fetch(600, Some(whole)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            child(&repo).is_some()
+        }));
+        assert!(gone(child(&repo).unwrap()), "the child of Git still runs");
+
+        // Slower in all than it may be silent.
+        let other = repo.with_file_name("other");
+        git(&repo, &["clone", "-q", ".", other.to_str().unwrap()]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        let works = format!(
+            "sh -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo at work >&2; sleep 1; done; exec git-upload-pack \"{}\"' ssh",
+            other.display()
+        );
+        git(&repo, &["config", "core.sshCommand", &works]);
+        fetch(10, None).unwrap();
+        let tip = git(&other, &["rev-parse", "HEAD"]);
+        assert_eq!(git(&repo, &["rev-parse", "origin/main"]), tip);
+        // How far it was is not among what Git complains of.
+        git(
+            &repo,
+            &[
+                "config",
+                "core.sshCommand",
+                "sh -c 'printf \"Receiving objects:  9%% (1/9)\\rfatal: no luck\\n\" >&2; exit 1' ssh",
+            ],
+        );
+        let said = fetch(600, None).unwrap_err().to_string();
+        assert!(said.contains("no luck") && !said.contains("9%"), "{said}");
+    }
+
+    #[test]
+    fn a_fetch_that_another_of_the_same_was_faster_than_works() {
+        let (_dir, repo) = repo("git@example.invalid:app");
+        let server = repo.with_file_name("server");
+        git(&repo, &["clone", "-q", ".", server.to_str().unwrap()]);
+        git(&server, &["update-ref", "refs/pull/1/head", "HEAD"]);
+        // As the server packs the objects, the other fetch is done.
+        let packs = repo.with_file_name("packs");
+        let other = repo.with_file_name("other");
+        let script = format!(
+            "if [ -f '{0}' ]; then (unset $(env | sed -n 's/^\\(GIT_[A-Z_]*\\)=.*/\\1/p'); GIT_CONFIG_NOSYSTEM=1 git -C '{1}' fetch -q '{2}' \"$(cat '{0}')\") >&2; rm '{0}'; fi\nexec \"$@\"\n",
+            other.display(),
+            repo.display(),
+            server.display(),
+        );
+        std::fs::write(&packs, script).unwrap();
+        let ssh = format!(
+            "sh -c 'exec git -c \"uploadpack.packObjectsHook=sh {}\" upload-pack \"{}\"' ssh",
+            packs.display(),
+            server.display()
+        );
+        git(&repo, &["config", "core.sshCommand", &ssh]);
+        let profile = repo.with_file_name("profile");
+        let one = std::num::NonZeroU32::MIN;
+        let fetch = || review_head(&profile, &repo, "origin", "pr", one, &Online::default());
+        let (reference, _) = fetch().unwrap();
+        git(&server, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        git(&server, &["update-ref", "refs/pull/1/head", "HEAD"]);
+        std::fs::write(&other, format!("+refs/pull/1/head:{reference}")).unwrap();
+        let (_, commit) = fetch().unwrap();
+        assert!(!other.exists(), "the other fetch did not run");
+        assert_eq!(commit, git(&server, &["rev-parse", "HEAD"]));
+    }
+
+    #[test]
+    fn a_page_that_never_comes_is_not_waited_for_after_a_stop() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        let online = Online::default();
+        let (error, took) = std::thread::scope(|scope| {
+            let reading = scope.spawn(|| {
+                reading(&online, move || {
+                    let page = crate::api::client()?.get(address).send();
+                    page.map(drop).map_err(io::Error::other)
+                })
+            });
+            let _call = server.accept().unwrap();
+            let asked = Instant::now();
+            online.stop();
+            (reading.join().unwrap().unwrap_err(), asked.elapsed())
+        });
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert_eq!(reading(&Online::default(), || Ok(7)).unwrap(), 7);
     }
 
     #[test]
@@ -1165,13 +1547,13 @@ mod fork_tests {
 }
 
 #[cfg(test)]
-mod pull_policy_tests {
+pub(super) mod pull_policy_tests {
     use super::*;
     use std::{cell::RefCell, sync::Arc};
 
     thread_local! {
         /// What happens right after a Git that asks a server ended.
-        pub(super) static ENDED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+        pub(in crate::index) static ENDED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     }
 
     #[test]

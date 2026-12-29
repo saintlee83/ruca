@@ -116,6 +116,18 @@ impl Failure {
     pub(super) fn no_branch(&self) -> bool {
         self.reason == Some(Reason::NoBranch)
     }
+
+    /// The repository or its branch is not there, at least not for this user.
+    pub(crate) fn missing(&self) -> bool {
+        use Reason::*;
+        matches!(self.reason, Some(Access | NoRepository | NoBranch))
+    }
+
+    /// The server does not let this user push.
+    pub(crate) fn refused(&self) -> bool {
+        use Reason::*;
+        matches!(self.reason, Some(Access | NoRepository | Refused))
+    }
 }
 
 impl fmt::Display for Failure {
@@ -154,7 +166,7 @@ pub(super) fn explained(
     mut cmd: Command,
     args: &[&str],
     answer: Option<&File>,
-    finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
+    finish: impl FnOnce(Command, &Arc<Mutex<Said>>) -> io::Result<ExitStatus>,
 ) -> io::Result<()> {
     crate::git::lend_what_the_shell_says(&mut cmd, path);
     // Not a file: on Linux a hook that writes to `/dev/stderr` would empty it.
@@ -166,7 +178,7 @@ pub(super) fn explained(
     cmd.stderr(pipe).env("GIT_TERMINAL_PROMPT", "0").args(args);
     speak_english(&mut cmd, std::env::var_os("LC_ALL"));
     let said = listen(said);
-    let ended = finish(cmd)?;
+    let ended = finish(cmd, &said)?;
     if ended.success() {
         return Ok(());
     }
@@ -192,6 +204,8 @@ fn speak_english(cmd: &mut Command, language: Option<OsString>) {
 #[derive(Default)]
 pub(crate) struct Said {
     pub end: Vec<u8>,
+    /// How much was said, also of what is not kept.
+    pub heard: usize,
     cut: bool,
     all: bool,
 }
@@ -214,6 +228,7 @@ pub(crate) fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
                 }
                 Ok(read) => {
                     said.end.extend_from_slice(&bytes[..read]);
+                    said.heard += read;
                     let more = said.end.len().saturating_sub(WINDOW);
                     said.cut |= more > 0;
                     // Not for every few bytes.
@@ -230,6 +245,7 @@ pub(crate) fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
 /// What Git said, which has ended.
 fn heard(said: &Mutex<Said>) -> (String, bool) {
     let (end, cut) = rest(said);
+    let end = crate::provision::progress::without(&end);
     (redact::tidy(&String::from_utf8_lossy(&end)), cut)
 }
 

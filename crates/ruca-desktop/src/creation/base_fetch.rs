@@ -2,7 +2,7 @@
 //! for it: only what Create itself would fetch, and once for each base.
 use super::source::Source;
 use crate::Store;
-use ruca_workspace::index::remote::{Refreshed, left_out};
+use ruca_workspace::index::remote::{Online, Refreshed, left_out};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -20,6 +20,8 @@ pub(crate) struct Fetch {
     project: PathBuf,
     base: Option<String>,
     began: Instant,
+    /// Who cancels a workspace that waits for this stops it for all.
+    pub(super) online: Arc<Online>,
     done: OnceLock<io::Result<Refreshed>>,
 }
 
@@ -29,6 +31,7 @@ impl Fetch {
             project: project.to_owned(),
             base: base.map(str::to_owned),
             began: Instant::now(),
+            online: Arc::default(),
             done: OnceLock::new(),
         })
     }
@@ -40,6 +43,7 @@ impl Fetch {
     /// Whether it still runs, or worked and is no older than `age`. One that failed is tried again.
     fn serves(&self, project: &Path, base: Option<&str>, age: Duration) -> bool {
         self.is_for(project, base)
+            && !self.online.stopped()
             && match self.done.get() {
                 None => true,
                 Some(Ok((.., None))) => self.began.elapsed() < age,
@@ -50,7 +54,8 @@ impl Fetch {
     /// What came of it. This waits while another thread is at it, and else does it.
     pub(super) fn result(&self, store: &Store) -> &io::Result<Refreshed> {
         self.done.get_or_init(|| {
-            store.refresh_worktree_base(&self.project, self.base.as_deref(), Some(LIMIT))
+            let base = self.base.as_deref();
+            store.refresh_worktree_base(&self.project, base, Some(LIMIT), &self.online)
         })
     }
 }

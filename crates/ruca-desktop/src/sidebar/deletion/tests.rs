@@ -1,5 +1,7 @@
 //! Over a real temporary repository. No terminal or agent is started.
-use super::super::force_delete::tests::{Window, git, press, record_run, says, until, window};
+use super::super::force_delete::tests::{
+    Window, git, press, record_run, says, submodule, until, window,
+};
 use super::*;
 use std::fs;
 
@@ -300,5 +302,36 @@ fn commits_that_only_a_workspace_s_own_log_has_are_named_before_they_go() -> io:
     press(&mut h, "Delete");
     until(&mut h, |h| h.state().deletion.is_none());
     assert!(!path.join("readme").exists());
+    Ok(())
+}
+
+#[test]
+fn a_submodule_that_goes_is_named_and_must_still_be_the_one_shown() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let child = nested(&h, "child", &topic.path)?;
+    submodule(root.path(), &child)?;
+    ask(&mut h, &topic.path)?;
+    let named = "1 submodule goes with it, Git data included: lib.";
+    let of_child = format!("{}: {named}", child.display());
+    assert!(says(&h, &of_child) && says(&h, "Delete all also removes"));
+    h.state_mut().prompt = None;
+
+    ask(&mut h, &child)?;
+    assert!(says(&h, named));
+    // Work that came after the question.
+    fs::write(child.join("lib/late"), "mine")?;
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    assert!(child.join("lib/late").exists());
+    comes_back(&mut h);
+    assert!(says(&h, "Its submodule lib holds work that is only here."));
+    h.state_mut().prompt = None;
+
+    fs::remove_file(child.join("lib/late"))?;
+    ask(&mut h, &child)?;
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    assert!(!child.exists() && topic.path.exists());
     Ok(())
 }

@@ -508,18 +508,28 @@ impl Desktop {
         archive_change: &mut Option<(PathBuf, bool)>,
     ) {
         let current = self.project.as_ref() == Some(project);
-        if let Some(job) = self.creation.as_ref().filter(|c| &c.project == project) {
-            controls::strip(ui, 28.0, 0.0, |ui| {
+        let several = self.creations().count() > 1;
+        for job in self.creations().filter(|c| &c.project == project) {
+            let text = if several {
+                format!("Creating {}…", job.branch)
+            } else {
+                "Creating workspace…".to_owned()
+            };
+            let row = |ui: &mut Ui| {
                 ui.add_space(8.0);
                 ui.add(crate::motion::Spinner::new().size(12.0));
-                ui.add(
-                    Label::new(RichText::new("Creating workspace…").size(12.0).weak())
-                        .selectable(false),
-                );
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - 28.0).max(40.0));
+                    let text = RichText::new(text).size(12.0).weak();
+                    ui.add(Label::new(text).selectable(false).truncate())
+                        .on_hover_text(&job.branch);
+                });
                 if !job.progress.cancelled() {
-                    job.progress.cancel_button(ui, true);
+                    let branch = several.then_some(job.branch.as_str());
+                    job.progress.cancel_button(ui, true, branch);
                 }
-            });
+            };
+            ui.push_id(job.progress.id(), |ui| controls::strip(ui, 28.0, 0.0, row));
         }
         if current && !self.archived.is_empty() {
             let label = format!("Archived, {} worktrees", self.archived.len());

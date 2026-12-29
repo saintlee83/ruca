@@ -1083,3 +1083,51 @@ fn changing_selection_or_closing_the_graph_cancels_pending_copy_intent() -> io::
     );
     Ok(())
 }
+
+#[test]
+fn the_details_leave_the_list_its_room_when_the_tab_gets_narrow() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = fixture(root.path())?;
+    let beside = h.get_by_label("Open diff").rect();
+    assert!(beside.left() > 700.0, "beside the list: {beside:?}");
+    for height in [600.0, 400.0] {
+        h.set_size(egui::vec2(560.0, height));
+        h.run_steps(6);
+        let details = h.get_by_label("Open diff").rect();
+        // The row says its commit and its author too.
+        let row = h.get_by_label_contains(" Merge subject").rect();
+        assert!(row.bottom() < details.top(), "{row:?} and {details:?}");
+        assert!(details.top() > height * 0.35, "{details:?} of {height}");
+    }
+    // Nor do they shrink to the spinner while another commit is read.
+    let before = h.get_by_label("Open diff").rect();
+    h.get_by_label_contains(" Add side").click();
+    h.run_steps(2);
+    settled(&mut h);
+    h.run_steps(3);
+    let after = h.get_by_label("Open diff").rect();
+    assert_eq!(before.top(), after.top());
+    Ok(())
+}
+
+#[test]
+fn the_details_keep_their_width_and_the_selected_commit_stays_in_view() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 60)?;
+    let mut h = window(tmp.path(), &path)?;
+    let edge = |h: &Window| h.get_by_label("Open diff").rect().left();
+    let wide = edge(&h);
+    assert!(wide < 1100.0, "{wide}");
+    let id = git(&path, &["rev-parse", "HEAD~28"]);
+    let selected = label(&id, "Revision 031");
+    click(&mut h, &selected);
+    settled(&mut h);
+    h.run_steps(3);
+    assert_eq!(edge(&h), wide);
+    h.set_size(egui::vec2(560.0, 960.0));
+    h.run_steps(6);
+    let row = h.get_by_label(&selected).rect();
+    let details = h.get_by_label("Open diff").rect();
+    assert!(row.bottom() < details.top(), "{row:?} and {details:?}");
+    Ok(())
+}

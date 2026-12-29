@@ -1091,11 +1091,11 @@ impl Desktop {
         project: Option<crate::Project>,
         start: crate::issues::Start,
     ) {
-        if self.form.is_some() || self.creation.is_some() {
+        if self.form.is_some() {
             return;
         }
         self.open_worktree_form_in(project);
-        // The form opens only when a worktree can be created now.
+        // The form opens only for a Git project.
         if let Some(Form::Worktree {
             name,
             branch,
@@ -1211,9 +1211,7 @@ impl Desktop {
                     self.open_project_form();
                 }
             } else if self.is_git() {
-                if controls::primary_button(ui, self.creation.is_none(), "Create worktree")
-                    .clicked()
-                {
+                if controls::primary_button(ui, true, "Create worktree").clicked() {
                     self.open_worktree_form();
                 }
             } else {
@@ -4596,7 +4594,7 @@ impl Desktop {
         let mut chosen: Option<Landing> = None;
         ui.add_space((ui.available_height() * 0.2).max(16.0));
         ui.vertical_centered(|ui| {
-            ui.set_max_width(360.0);
+            ui.set_max_width((ui.available_width() - 24.0).min(360.0));
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.landing_query)
                     .hint_text("Search")

@@ -355,6 +355,15 @@ impl Graph {
             });
         self.offset = scroll.state.offset;
         let height = scroll.inner_rect.height();
+        // The selected commit stays in view when the details move below the list.
+        let before = std::mem::replace(&mut self.height, height);
+        if let Some(at) = chosen {
+            let past = shown[at].1 + 24.0 - self.offset.y;
+            if past >= 24.0 && past <= before && past > height {
+                self.offset.y += past - height;
+                ui.ctx().request_repaint();
+            }
+        }
         let near = self.offset.y + 2.0 * height >= listed.height;
         self.nears(ui, near);
         request

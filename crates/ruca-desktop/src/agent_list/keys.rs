@@ -20,6 +20,8 @@ pub(crate) struct Keys {
     scroll: bool,
 }
 
+const FIELD: &str = "Search sessions";
+
 fn field_id() -> Id {
     Id::new("agent-search")
 }
@@ -40,11 +42,11 @@ impl Keys {
         let field = ui.add(
             TextEdit::singleline(search)
                 .id(field_id())
-                .hint_text("Search inside sessions")
+                .hint_text(FIELD)
                 .desired_width(f32::INFINITY),
         );
         controls::keep_ime_focus(&field, self.composing);
-        controls::name(&field, "Search inside sessions");
+        controls::name(&field, FIELD);
         // An Enter that is held down since it ended a syllable opens nothing either.
         self.enter = false;
         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -82,6 +84,11 @@ impl Keys {
     /// Whether Enter would open this row.
     pub(crate) fn marks(&self, row: Uuid) -> bool {
         self.active && marked(self.at, &self.rows) == Some(row)
+    }
+
+    /// The row an arrow went to. It stays marked when others come in before it.
+    pub(crate) fn chosen(&self) -> Option<Uuid> {
+        self.at
     }
 
     /// Tells a screen reader the row an arrow went to or a search found first, as the keyboard

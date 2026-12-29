@@ -1,7 +1,7 @@
 //! The ordinary deletion of a worktree, off the UI thread: by itself, with its children, or
 //! after its children were detached.
 use super::along::{Along, Back, Branch, Watch};
-use super::force_delete::{check_runs, close, own_log, stop_first};
+use super::force_delete::{check_runs, close, modules, own_log, stop_first};
 use super::*;
 use ruca_sessions::{Uuid, chat::archive_script::Failed};
 use std::{collections::BTreeSet, sync::Arc};
@@ -44,6 +44,16 @@ pub(super) fn logs(plan: &Removal, below: &[Removal]) -> Vec<String> {
     let mut lines = Vec::from_iter(own_log(plan.only_logged));
     lines.extend(below.iter().filter_map(|child| {
         let line = own_log(child.only_logged)?;
+        Some(format!("{}: {line}", child.workspace.path.display()))
+    }));
+    lines
+}
+
+/// The submodules that go with a worktree or, with Delete all, with one below it.
+pub(super) fn submodules(plan: &Removal, below: &[Removal]) -> Vec<String> {
+    let mut lines = Vec::from_iter(modules(&plan.submodules));
+    lines.extend(below.iter().filter_map(|child| {
+        let line = modules(&child.submodules)?;
         Some(format!("{}: {line}", child.workspace.path.display()))
     }));
     lines
@@ -109,7 +119,9 @@ fn changed(path: &Path, what: &str) -> io::Error {
 
 /// Whether nothing goes with a worktree as it is `now` that was not `shown`.
 fn same(now: &Removal, shown: &Removal) -> bool {
-    now.workspace == shown.workspace && now.only_logged <= shown.only_logged
+    now.workspace == shown.workspace
+        && now.only_logged <= shown.only_logged
+        && now.submodules == shown.submodules
 }
 
 impl Worker {
@@ -169,7 +181,7 @@ impl Worker {
         }
         if !now.removable_without_children || self.unsaved.contains(path) {
             return Err(io::Error::other(
-                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
+                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, has work in a submodule, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
             ));
         }
         self.unused(path)
@@ -184,7 +196,7 @@ impl Worker {
             let now = self.store.preview_removal(&self.project, child)?;
             if !now.removable_without_children || self.unsaved.contains(child) {
                 return Err(io::Error::other(format!(
-                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
+                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, has work in a submodule, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
                     child.display()
                 )));
             }
