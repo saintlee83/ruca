@@ -67,6 +67,24 @@ fn a_file_without_markers_is_settled_at_once() -> io::Result<()> {
 }
 
 #[test]
+fn a_folder_in_the_place_of_a_conflict_is_offered_nothing_that_is_refused() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, repo) = merging(root.path())?;
+    std::fs::remove_file(repo.join("both"))?;
+    std::fs::create_dir(repo.join("both"))?;
+    crate::watch::ask_again(&h.ctx);
+    hover(&mut h, "both");
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Mark both").is_none());
+    assert!(h.query_by_label_contains("Keep both").is_none());
+    std::fs::rename(repo.join("both"), repo.join("folder"))?;
+    crate::watch::ask_again(&h.ctx);
+    h.run_steps(3);
+    h.get_by_label("Keep both deleted");
+    Ok(())
+}
+
+#[test]
 fn a_file_that_came_into_conflict_since_it_was_listed_is_left_alone() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, repo) = panel(root.path(), &["both", "other"])?;

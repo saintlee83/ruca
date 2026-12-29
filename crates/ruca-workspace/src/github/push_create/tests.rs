@@ -232,6 +232,53 @@ fn an_open_one_in_another_repository_than_the_confirmed_one_is_not_passed_off_as
 }
 
 #[test]
+fn an_open_one_of_another_branch_than_the_confirmed_one_is_not_passed_off_as_its() {
+    let project = Project::new();
+    let (seen, _) = serve(vec![trunk("trunk"), empty(), missing()], |server| {
+        prepare(&project.path, &origin(server)).unwrap()
+    });
+    let Start::Ready(seen) = seen else {
+        panic!("nothing is open")
+    };
+    git(&project.path, &["switch", "-q", "-c", "other"]);
+    let open = json!([{"number":4,"title":"x",
+        "head":{"ref":"other","repo":{"full_name":"me/app-fork"}},
+        "base":{"ref":"trunk","repo":{"full_name":"me/app-fork"}}}]);
+    let told = "The checked-out branch changed from feature to other, which already has an open pull request, #4. Nothing was sent.";
+    let steps = move || vec![trunk("trunk"), (200, open.to_string())];
+    let (sent, _) = serve(steps(), |server| {
+        submit(&project.path, &origin(server), &seen, FIELDS)
+    });
+    let Err(failed) = sent else {
+        panic!("the form would open #4 as that of feature")
+    };
+    assert_eq!(failed.error, told);
+    // Also if the user is back on its branch by the time of the answer.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let back = project.path.clone();
+    let answers = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for (at, (status, body)) in steps().into_iter().enumerate() {
+            let (mut stream, _) = server.accept().unwrap();
+            let asked = BufReader::new(&stream).lines().map_while(Result::ok);
+            asked.take_while(|line| !line.is_empty()).for_each(drop);
+            if at == 1 {
+                git(&back, &["switch", "-q", "feature"]);
+            }
+            let length = body.len();
+            let head = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all((head + &body).as_bytes()).unwrap();
+        }
+    });
+    let sent = submit(&project.path, &origin(&address), &seen, FIELDS);
+    answers.join().unwrap();
+    assert_eq!(sent.err().map(|failed| failed.error).as_deref(), Some(told));
+}
+
+#[test]
 fn no_setting_of_git_turns_the_push_to_the_original() {
     let of = |settings: &[(&str, &str)]| {
         let project = Project::new();

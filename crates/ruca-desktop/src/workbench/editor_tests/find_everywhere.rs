@@ -313,6 +313,33 @@ fn the_changes_of_a_file_are_searched_with_the_lines_that_were_removed() -> io::
 }
 
 #[test]
+fn a_syllable_is_not_found_in_another_one_of_a_removed_line_either() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let root = h.state().workspace.clone().unwrap();
+    let apart = "\u{1112}\u{1161}\u{11ab}";
+    fs::write(root.join("right.txt"), format!("{apart} old\n"))?;
+    git(&root, &["add", "right.txt"]);
+    git(&root, &["commit", "-qm", "apart"]);
+    h.state_mut().review.invalidate();
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    type_text(&mut h, "new\n");
+    super::brackets::select(&mut h, "right.txt", 0, 0);
+    toggle(&mut h);
+    wait(&mut h, &format!("{apart} old"));
+    command(&mut h, Key::F);
+    type_text(&mut h, "한");
+    h.run_steps(2);
+    h.get_by_label("1 found");
+    command(&mut h, Key::A);
+    type_text(&mut h, "하");
+    h.run_steps(2);
+    h.get_by_label("No results");
+    Ok(())
+}
+
+#[test]
 fn a_removed_line_costs_a_frame_no_more_than_its_matches_in_view() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut h = fixture(temp.path())?;

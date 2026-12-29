@@ -202,7 +202,7 @@ impl Search {
             };
             if !self.query.is_empty()
                 && self.query.len() <= MAX_QUERY_BYTES
-                && let Ok(pattern) = RegexBuilder::new(&regex::escape(&self.query))
+                && let Ok(pattern) = RegexBuilder::new(&crate::search::literal(&self.query))
                     .case_insensitive(true)
                     .build()
             {

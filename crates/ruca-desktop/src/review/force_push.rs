@@ -284,6 +284,9 @@ fn describe(ui: &mut Ui, plan: &Plan, commits: bool) {
     if let Some(name) = &plan.repository {
         ui.label(format!("{} is {name} on GitHub.", plan.remote));
     }
+    if let Some(pull) = &plan.pull {
+        ui.label(format!("Pull request {pull} comes from there."));
+    }
     if plan.default {
         ui.label(format!(
             "{} is the default branch of {}.",

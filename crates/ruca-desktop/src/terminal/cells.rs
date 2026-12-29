@@ -209,6 +209,9 @@ mod tests {
             assert_eq!(found[0], expected);
         }
         assert!(line.occurrences("> ").is_empty());
+        // Hangul written in parts takes the cells of its syllables.
+        let line = sample("한 \u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.md 한글");
+        assert_eq!(line.occurrences("한글"), [3..7, 11..15]);
         assert!(line.occurrences("").is_empty());
     }
 

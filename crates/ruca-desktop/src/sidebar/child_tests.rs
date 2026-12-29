@@ -527,6 +527,45 @@ fn the_list_s_keyboard_stays_on_its_workspace_when_the_list_changes() -> io::Res
     Ok(())
 }
 
+#[test]
+fn the_list_of_possible_parents_scrolls_in_a_low_window() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut app, root) = tree(temp.path())?;
+    for project in app.project.iter_mut().chain(&mut app.projects) {
+        project.kind = ProjectKind::Git;
+    }
+    for n in 0..60 {
+        app.workspaces.push(Workspace {
+            path: root.join(format!("more{n}")),
+            branch: Some(format!("More {n}")),
+            head: None,
+            is_main: false,
+        });
+    }
+    let mut h = paint(app);
+    h.set_size(vec2(900., 600.));
+    h.run_steps(3);
+    let point = |h: &mut Window, label: &str| {
+        let pos = h.get_by_label_contains(label).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(4);
+    };
+    h.get_by_label("Sibling").click_secondary();
+    h.run_steps(4);
+    point(&mut h, "Parent & Children");
+    point(&mut h, "Set Parent Worktree...");
+    let menu = h.get_by_label("Search worktrees").rect();
+    let window = h.ctx.screen_rect();
+    assert!(window.contains_rect(menu), "{menu:?}");
+    let layers = h.ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    for layer in layers {
+        if let Some(area) = h.ctx.memory(|m| m.area_rect(layer.id)) {
+            assert!(window.contains_rect(area), "{area:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Two projects, the open one above, and where the second one's header is.
 fn two_projects(root: &Path) -> io::Result<(Window, PathBuf)> {
     let (mut app, first) = tree(root)?;

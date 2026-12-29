@@ -3563,35 +3563,39 @@ impl Desktop {
                                         .desired_width(220.0),
                                 );
                                 crate::settings::named(field, "Search worktrees");
-                                let needle = search.to_lowercase();
-                                let mut any = false;
-                                for other in workspaces.iter().filter(|o| {
-                                    o.path != w.path && !descends_from(&o.path, &w.path, &parents)
-                                }) {
-                                    let title = card_title(other, metadata.get(&other.path));
-                                    if !title.to_lowercase().contains(&needle) {
-                                        continue;
+                                let needle = crate::search::fold(&search);
+                                // Beside the list there are the field and the edges of the menu.
+                                controls::menu_entries(ui, 72.0, |ui| {
+                                    let mut any = false;
+                                    for other in workspaces.iter().filter(|o| {
+                                        o.path != w.path
+                                            && !descends_from(&o.path, &w.path, &parents)
+                                    }) {
+                                        let title = card_title(other, metadata.get(&other.path));
+                                        if !crate::search::fold(title).contains(&needle) {
+                                            continue;
+                                        }
+                                        any = true;
+                                        let on = parent.as_ref() == Some(&other.path);
+                                        let label = if on {
+                                            format!("{title}  ·  Current")
+                                        } else {
+                                            title.to_owned()
+                                        };
+                                        if ui.selectable_label(on, label).clicked() {
+                                            parent_change =
+                                                Some((w.path.clone(), Some(other.path.clone())));
+                                            ui.close();
+                                        }
                                     }
-                                    any = true;
-                                    let on = parent.as_ref() == Some(&other.path);
-                                    let label = if on {
-                                        format!("{title}  ·  Current")
-                                    } else {
-                                        title.to_owned()
-                                    };
-                                    if ui.selectable_label(on, label).clicked() {
-                                        parent_change =
-                                            Some((w.path.clone(), Some(other.path.clone())));
-                                        ui.close();
+                                    if !any {
+                                        ui.label(
+                                            RichText::new("No matching eligible worktrees.")
+                                                .size(12.0)
+                                                .weak(),
+                                        );
                                     }
-                                }
-                                if !any {
-                                    ui.label(
-                                        RichText::new("No matching eligible worktrees.")
-                                            .size(12.0)
-                                            .weak(),
-                                    );
-                                }
+                                });
                                 ui.data_mut(|d| d.insert_temp(id, search));
                             });
                             if let Some(parent) = &parent {

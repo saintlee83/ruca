@@ -111,7 +111,7 @@ impl Results {
         query: &str,
         canceled: impl Fn() -> bool,
     ) -> io::Result<Self> {
-        let pattern = RegexBuilder::new(&regex::escape(query))
+        let pattern = RegexBuilder::new(&crate::search::literal(query))
             .case_insensitive(true)
             .build()
             .map_err(io::Error::other)?;
@@ -723,6 +723,28 @@ mod tests {
         find.query = "한".repeat(700);
         find.changed();
         assert!(find.error.is_some() && find.due.is_none());
+    }
+
+    #[test]
+    fn a_word_is_found_however_its_syllables_are_written() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let chats = Store::at(&temp.path().join("state"))?.chats()?;
+        let turn = Turn {
+            prompt: "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}".into(),
+            answer: "**한글** 한국".into(),
+            number: 1,
+            session: Uuid::new_v4(),
+            state: "completed".into(),
+            image_attachments: vec![],
+            error: None,
+            created_ms: 0,
+            steps: vec![],
+            finished_ms: None,
+            context_cleared: false,
+        };
+        let source = Source::Turns(Arc::new(vec![turn]));
+        assert_eq!(Results::scan(&chats, source, "한글", || false)?.total, 2);
+        Ok(())
     }
 
     #[test]
