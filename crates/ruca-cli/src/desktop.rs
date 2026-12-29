@@ -157,7 +157,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn ask(store: &Store, command: &Command) -> io::Result<Done> {
+pub(super) fn ask(store: &Store, command: &Command) -> io::Result<Done> {
     desktop::ask(store.profile_dir(), command, ANSWER_LIMIT)
 }
 
@@ -259,7 +259,7 @@ impl fmt::Display for TimeUp {
 impl std::error::Error for TimeUp {}
 
 /// A title is what a program made of it, and must not reach the caller's terminal as a command.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     plain_transcript(text.as_bytes()).replace(['\n', '\t'], " ")
 }
 

@@ -374,7 +374,28 @@ fn the_command_line_changes_one_option_and_keeps_the_others() -> io::Result<()> 
     expected.precheck = None;
     expected.extra_args = None;
     assert_eq!(options(), expected);
-    assert!(f.chats.schedule_by_id(job.id)?.enabled);
+    // It is the user's, who switches it on again in the window.
+    assert!(!f.chats.schedule_by_id(job.id)?.enabled);
+    for args in [
+        &["bot", "enable", &id][..],
+        &[
+            "bot",
+            "schedule",
+            &job.bot.to_string(),
+            "--saved",
+            "x",
+            "--every-seconds",
+            "60",
+        ],
+    ] {
+        let out = f.ruca().args(args).output()?;
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && why.contains("belongs to a workspace"),
+            "{why}"
+        );
+    }
+    assert!(!f.chats.schedule_by_id(job.id)?.enabled);
     Ok(())
 }
 

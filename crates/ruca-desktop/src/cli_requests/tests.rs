@@ -819,3 +819,30 @@ fn a_workspace_is_not_said_to_be_of_no_project_while_its_disk_does_not_answer() 
     assert_eq!(quickly(|| project_of(&store, &alpha))?.path, alpha);
     away.end()
 }
+
+#[test]
+fn an_automation_that_is_off_starts_no_run_and_the_caller_hears_why() -> io::Result<()> {
+    use ruca_sessions::chat::{
+        Provider,
+        schedule::local::{Save, Target, Timing},
+    };
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace) = owned(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let target = Target::Workspace {
+        cwd: &workspace,
+        provider: Provider::Codex,
+    };
+    let new = Save::Propose(None);
+    let job = chats.save_local_schedule(new, target, "A", "B", Timing::Interval(3600))?;
+    let why = request(&mut h, Command::RunAutomation { id: job.id }).unwrap_err();
+    assert!(why.contains("disabled"), "{why}");
+    assert!(chats.schedule_history(job.id, 10)?.is_empty());
+    let gone = Uuid::nil();
+    assert!(request(&mut h, Command::RunAutomation { id: gone }).is_err());
+    // It was not the user who asked.
+    h.state_mut().page = Page::Automations;
+    crate::automations::settled(&mut h);
+    assert_eq!(h.state().automations_error(), None);
+    Ok(())
+}

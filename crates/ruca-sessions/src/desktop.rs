@@ -77,6 +77,10 @@ pub enum Command {
     List {
         worktree: PathBuf,
     },
+    /// Start a run of an automation that is on, as Run now does.
+    RunAutomation {
+        id: Uuid,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

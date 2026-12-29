@@ -1,5 +1,6 @@
 mod account;
 mod artifact;
+mod automation;
 mod body;
 mod cleanup;
 mod composio;
@@ -80,6 +81,10 @@ enum Command {
     /// has not opened since it started. Reading and waiting need no running app.
     #[command(subcommand)]
     Terminal(desktop::TerminalAction),
+    /// List, create, edit and run automations: prompts for an agent on a schedule. What is created
+    /// or edited here stays off until the user switches it on in Ruca's window.
+    #[command(subcommand, visible_alias = "automations")]
+    Automation(automation::Action),
     /// Import local files and directories into a registered checkout.
     #[command(subcommand)]
     Files(FilesAction),
@@ -939,6 +944,7 @@ fn run(cli: Cli) -> io::Result<i32> {
     match cli.command {
         Command::Open => desktop::open(&store, cli.json)?,
         Command::File(action) => desktop::file(&store, action, cli.json)?,
+        Command::Automation(action) => automation::run(&store, action, cli.json)?,
         Command::Terminal(action) => desktop::terminal(&store, action, cli.json)?,
         Command::Files(FilesAction::Import {
             worktree,

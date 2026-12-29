@@ -5,18 +5,21 @@
 
 mod editor;
 mod news;
+#[cfg(test)]
+mod proposed_tests;
 mod runs;
 mod setup;
 use editor::{Editor, editor_for};
 
 use crate::Desktop;
+use crate::chat::hidden::reveal;
 use crate::controls;
 use crate::settings::worktree_base::short;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
 use ruca_sessions::Uuid;
 use ruca_sessions::chat::schedule::{
-    Pause, PauseReason, Run, Schedule, Trouble, WaitingRun, local::BotTarget,
+    Pause, PauseReason, Proposed, Run, Schedule, Trouble, WaitingRun, local::BotTarget,
 };
 use ruca_sessions::chat::{Chats, Provider};
 use ruca_workspace::simplified_path;
@@ -120,6 +123,10 @@ struct Row {
     workspace: PathBuf,
     provider: Provider,
     bot: Option<BotTarget>,
+    /// The bot, or the helper of the workspace, as it was when this was read.
+    target: BotTarget,
+    /// Its runs ask before they do what needs a permission, whatever the agent's settings say.
+    asks: bool,
     /// Its slots wait until the bot is resumed.
     bot_paused: bool,
     /// Its agent is not signed in, so nothing starts for now.
@@ -281,6 +288,10 @@ fn read(chats: &Chats) -> io::Result<Listing> {
         .iter()
         .map(BotTarget::capture)
         .collect::<io::Result<Vec<_>>>()?;
+    let ask: Vec<_> = (all.iter())
+        .filter(|b| b.settings.permission.as_deref() == Some("ask"))
+        .map(|b| b.id)
+        .collect();
     let signed_out = chats.signed_out_agents()?;
     let mut rows = Vec::new();
     for schedule in chats.schedules(None)? {
@@ -293,6 +304,8 @@ fn read(chats: &Chats) -> io::Result<Listing> {
             workspace: bot.cwd.clone(),
             provider: bot.provider,
             bot: (!bot.is_workspace_helper()).then(|| bot.clone()),
+            target: bot.clone(),
+            asks: ask.contains(&bot.id),
             bot_paused: paused.contains(&bot.id),
             signed_out: signed_out.contains(&bot.provider),
             runs,
@@ -314,6 +327,14 @@ fn paused_notice(reason: PauseReason) -> &'static str {
     }
 }
 
+/// Why an automation is off that the command line made or changed.
+fn proposal(proposed: Proposed) -> &'static str {
+    match proposed {
+        Proposed::Created => "Created from the command line, not switched on yet.",
+        Proposed::Changed => "Changed from the command line, not switched on since.",
+    }
+}
+
 fn place(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -324,6 +345,8 @@ fn place(path: &Path) -> String {
 /// What a row of the page asked for.
 enum Ask {
     Toggle(Schedule),
+    /// The user read what the command line wrote, for this bot.
+    SwitchOn(Schedule, BotTarget),
     Delete(Schedule),
     RunNow(Schedule),
     Inspect(runs::Key),
@@ -343,13 +366,14 @@ fn name_and_menu(
     edit: &mut Option<Uuid>,
     asked: &mut Option<Ask>,
 ) {
+    let shown = reveal(&row.schedule.name);
     let name = ui.add(
-        egui::Label::new(RichText::new(&row.schedule.name).size(13.5))
+        egui::Label::new(RichText::new(&shown).size(13.5))
             .sense(egui::Sense::click())
             .truncate(),
     );
-    let name = name.on_hover_text(&row.schedule.name);
-    controls::name_button(&name, &row.schedule.name, "Show details");
+    let name = name.on_hover_text(&shown);
+    controls::name_button(&name, &shown, "Show details");
     if name.clicked() {
         *selected = Some(row.schedule.id);
     }
@@ -357,7 +381,10 @@ fn name_and_menu(
     name.context_menu(|ui| {
         if ui
             .add_enabled(row.schedule.enabled, egui::Button::new("Run now"))
-            .on_disabled_hover_text("Resume the automation before running it.")
+            .on_disabled_hover_text(match row.schedule.proposed {
+                Some(_) => "Read what it runs and switch it on before running it.",
+                None => "Resume the automation before running it.",
+            })
             .clicked()
         {
             *asked = Some(Ask::RunNow(row.schedule.clone()));
@@ -371,13 +398,17 @@ fn name_and_menu(
             *edit = Some(row.schedule.id);
             ui.close();
         }
-        let toggle = if row.schedule.enabled {
-            "Pause"
-        } else {
-            "Resume"
+        let toggle = match (row.schedule.proposed, row.schedule.enabled) {
+            (Some(_), _) => "Read and switch on…",
+            (None, true) => "Pause",
+            (None, false) => "Resume",
         };
         if ui.button(toggle).clicked() {
-            *asked = Some(Ask::Toggle(row.schedule.clone()));
+            if row.schedule.proposed.is_some() {
+                *selected = Some(row.schedule.id);
+            } else {
+                *asked = Some(Ask::Toggle(row.schedule.clone()));
+            }
             ui.close();
         }
         if ui.button("Copy prompt").clicked() {
@@ -431,13 +462,17 @@ fn next_run_time(row: &Row, now: u64) -> String {
         )
     } else if row.schedule.enabled {
         at
+    } else if row.schedule.proposed.is_some() {
+        "Switch the automation on to plan its next run.".into()
     } else {
         "Resume the automation to plan its next run.".into()
     }
 }
 
 pub(crate) fn next_run_of(schedule: &Schedule, now: u64) -> String {
-    if !schedule.enabled {
+    if schedule.proposed.is_some() {
+        "Not switched on".into()
+    } else if !schedule.enabled {
         "Paused".into()
     } else if schedule.next_ms <= now {
         "Due".into()
@@ -590,15 +625,16 @@ impl Desktop {
                 .selected
                 .and_then(|id| rows.iter().find(|r| r.schedule.id == id))
             {
+                let proposed = row.schedule.proposed;
+                let name = reveal(&row.schedule.name);
                 let draw = |ui: &mut Ui| {
                     ui.horizontal(|ui| {
                         let room = (ui.available_width() - 91.).max(32.);
                         ui.add_sized(
                             [room, 24.],
-                            egui::Label::new(RichText::new(&row.schedule.name).size(15.).strong())
-                                .truncate(),
+                            egui::Label::new(RichText::new(&name).size(15.).strong()).truncate(),
                         )
-                        .on_hover_text(&row.schedule.name);
+                        .on_hover_text(&name);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if controls::small_icon_button(
                                 ui,
@@ -620,10 +656,25 @@ impl Desktop {
                             ui.set_width(ui.available_width());
                             let detail = |ui: &mut Ui, title: &str, value: String| {
                                 ui.label(RichText::new(title).size(11.5).color(p.muted_foreground));
-                                let shown = ui.label(RichText::new(value).size(13.0));
+                                let shown = ui.label(RichText::new(reveal(&value)).size(13.0));
                                 ui.add_space(4.0);
                                 shown
                             };
+                            // All that would run is in view before the switch, not on hover only.
+                            let command = |ui: &mut Ui, text: &str| {
+                                if proposed.is_some() {
+                                    let text = RichText::new(reveal(text)).font(theme::mono(12.));
+                                    ui.add(egui::Label::new(text).wrap());
+                                    ui.add_space(4.0);
+                                }
+                            };
+                            if let Some(proposed) = proposed {
+                                ui.colored_label(p.status_warning, proposal(proposed));
+                                ui.weak(
+                                    "Nothing runs before you switch it on. Read all of it first: the switch is at the end.",
+                                );
+                                ui.add_space(8.0);
+                            }
                             detail(ui, "Schedule", cadence(&row.schedule));
                             if row.schedule.schedule.is_some() {
                                 let zone = row.schedule.timezone.as_deref();
@@ -632,19 +683,30 @@ impl Desktop {
                             if let Some(bot) = &row.bot {
                                 detail(ui, "Bot", bot.name.clone());
                             }
-                            detail(ui, "Workspace", place(&row.workspace));
+                            let folder = match proposed {
+                                Some(_) => row.workspace.display().to_string(),
+                                None => place(&row.workspace),
+                            };
+                            detail(ui, "Workspace", folder);
                             if let Some(new_run) = &row.schedule.new_run {
                                 let base = new_run.base.as_deref().map_or("Project default", short);
                                 detail(ui, "New run", format!("New worktree from {base}"));
                                 match &row.schedule.options.setup {
                                     Some(setup) => {
                                         detail(ui, "Setup", "Runs before the agent".into())
-                                            .on_hover_text(&setup.script)
+                                            .on_hover_text(reveal(&setup.script));
+                                        command(ui, &setup.script);
                                     }
-                                    None => detail(ui, "Setup", "None".into()),
-                                };
+                                    None => drop(detail(ui, "Setup", "None".into())),
+                                }
                             }
                             detail(ui, "Agent", format!("{:?}", row.provider));
+                            let permissions = if row.asks {
+                                "Ask for approval"
+                            } else {
+                                "The agent's own settings"
+                            };
+                            detail(ui, "Permissions", permissions.into());
                             detail(ui, "Next run", next_run(row, now));
                             ui.weak(RichText::new(next_run_time(row, now)).size(11.5));
                             let options = &row.schedule.options;
@@ -658,14 +720,14 @@ impl Desktop {
                             detail(ui, "Open in", place.into());
                             detail(ui, "Missed-run grace", grace_words(options.grace_minutes));
                             match &options.precheck {
-                                Some(precheck) => detail(
-                                    ui,
-                                    "Precheck",
-                                    format!("Enabled, {}s", precheck.timeout_seconds),
-                                )
-                                .on_hover_text(&precheck.command),
-                                None => detail(ui, "Precheck", "None".into()),
-                            };
+                                Some(precheck) => {
+                                    let limit = format!("Enabled, {}s", precheck.timeout_seconds);
+                                    detail(ui, "Precheck", limit)
+                                        .on_hover_text(reveal(&precheck.command));
+                                    command(ui, &precheck.command);
+                                }
+                                None => drop(detail(ui, "Precheck", "None".into())),
+                            }
                             if let Some(args) = &options.extra_args {
                                 detail(ui, "Extra agent arguments", args.clone());
                             }
@@ -674,7 +736,14 @@ impl Desktop {
                             }
                             ui.add_space(8.0);
                             ui.label(RichText::new("Prompt").size(11.5).color(p.muted_foreground));
-                            ui.label(RichText::new(&row.schedule.prompt).size(12.5));
+                            ui.label(RichText::new(reveal(&row.schedule.prompt)).size(12.5));
+                            if proposed.is_some() {
+                                ui.add_space(12.0);
+                                if controls::primary_button(ui, true, "Switch on").clicked() {
+                                    let read = (row.schedule.clone(), row.target.clone());
+                                    asked = Some(Ask::SwitchOn(read.0, read.1));
+                                }
+                            }
                         });
                 };
                 if ui.available_width() >= 760. {
@@ -980,6 +1049,7 @@ impl Desktop {
         // Orca asks before an automation goes, unless told not to.
         let mut delete = None;
         let mut toggle = None;
+        let mut switch_on = None;
         let mut run_now = None;
         let mut open_run = None;
         let mut stop_setup = None;
@@ -997,6 +1067,7 @@ impl Desktop {
                 }
             }
             Some(Ask::Toggle(schedule)) => toggle = Some(schedule),
+            Some(Ask::SwitchOn(schedule, target)) => switch_on = Some((schedule, target)),
             Some(Ask::RunNow(schedule)) => run_now = Some(schedule),
             Some(Ask::Inspect(key)) => {
                 page.dashboard.inspect(key);
@@ -1019,7 +1090,7 @@ impl Desktop {
         if let Some(schedule) = page.deleting.as_ref() {
             let body = format!(
                 "“{}” stops running. The chats it started stay.",
-                schedule.name
+                reveal(&schedule.name)
             );
             match controls::confirm(ui.ctx(), DELETE_KEY, "Delete automation?", &body, "Delete") {
                 Some(controls::Answer::Confirm { remember }) => {
@@ -1034,27 +1105,15 @@ impl Desktop {
                 None => {}
             }
         }
-        // Run the selected snapshot, never the bot's same-named prompt.
-        if let Some(schedule) = run_now {
-            let sessions = self.sessions.clone();
-            #[cfg(unix)]
-            let trust = (self.settings.agent_workspace_trust)
-                .then(|| (self.store.clone(), ui.ctx().clone()));
+        if run_now.is_some() {
             page.error = None;
-            page.starting
-                .push(crate::job::Job::start(ui.ctx(), move || {
-                    let worker = ruca_workspace::program::path()?;
-                    #[cfg_attr(not(unix), expect(unused_mut))]
-                    let mut chats = sessions.chats()?;
-                    #[cfg(unix)]
-                    trust_run_folders(&mut chats, trust);
-                    chats
-                        .run_schedule_once(&schedule, Uuid::new_v4(), &worker)
-                        .map(drop)
-                }));
         }
-        let changed =
-            saved || resume || toggle.is_some() || delete.is_some() || stop_setup.is_some();
+        let changed = saved
+            || resume
+            || toggle.is_some()
+            || switch_on.is_some()
+            || delete.is_some()
+            || stop_setup.is_some();
         if changed {
             let result = (|| -> io::Result<()> {
                 let chats = self.sessions.chats()?;
@@ -1069,6 +1128,9 @@ impl Desktop {
                 if let Some(schedule) = toggle {
                     chats.set_reviewed_schedule_enabled(&schedule, !schedule.enabled)?;
                 }
+                if let Some((schedule, target)) = switch_on {
+                    chats.switch_on_proposed(&schedule, &target)?;
+                }
                 if let Some(schedule) = delete {
                     chats.delete_reviewed_schedule(&schedule)?;
                     if page.selected == Some(schedule.id) {
@@ -1081,9 +1143,41 @@ impl Desktop {
             page.error = result.err().map(|error| error.to_string());
             ui.ctx().request_repaint();
         }
+        // Run the selected snapshot, never the bot's same-named prompt.
+        if let Some(schedule) = run_now {
+            self.start_run(ui.ctx(), |_| Ok(schedule), |started| started);
+        }
         if let Some((folder, chat, bot, terminal)) = open_run {
             self.open_automation_run(folder, chat, bot, terminal);
         }
+    }
+
+    /// Starts a run by hand, beside the window's thread. What `ended` leaves of an error shows on
+    /// the page.
+    pub(crate) fn start_run(
+        &mut self,
+        ctx: &egui::Context,
+        find: impl FnOnce(&Chats) -> io::Result<Schedule> + Send + 'static,
+        ended: impl FnOnce(io::Result<()>) -> io::Result<()> + Send + 'static,
+    ) {
+        let sessions = self.sessions.clone();
+        #[cfg(unix)]
+        let trust =
+            (self.settings.agent_workspace_trust).then(|| (self.store.clone(), ctx.clone()));
+        let run = move || {
+            #[cfg_attr(not(unix), expect(unused_mut))]
+            let mut chats = sessions.chats()?;
+            let schedule = find(&chats)?;
+            let worker = ruca_workspace::program::path()?;
+            #[cfg(unix)]
+            trust_run_folders(&mut chats, trust);
+            chats
+                .run_schedule_once(&schedule, Uuid::new_v4(), &worker)
+                .map(drop)
+        };
+        self.automations
+            .starting
+            .push(crate::job::Job::start(ctx, move || ended(run())));
     }
 
     /// A run may have made a worktree since the lists were read.
@@ -1197,7 +1291,7 @@ impl Desktop {
     }
 
     /// What the page last failed with.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn automations_error(&self) -> Option<&str> {
         self.automations.error.as_deref()
     }
@@ -1368,10 +1462,29 @@ mod tests {
             timezone: None,
             next_ms: 0,
             enabled: true,
+            proposed: None,
             last_chat: None,
             new_run: None,
             options: Default::default(),
         }
+    }
+
+    fn target() -> BotTarget {
+        BotTarget::capture(&ruca_sessions::chat::bots::Bot {
+            id: Uuid::new_v4(),
+            role: ruca_sessions::chat::bots::Role {
+                name: "Automations".into(),
+                purpose: "Test".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            },
+            provider: Provider::Codex,
+            cwd: PathBuf::from("/w"),
+            paused: false,
+            settings: Default::default(),
+        })
+        .unwrap()
     }
 
     #[test]
@@ -1506,6 +1619,8 @@ mod tests {
             workspace: PathBuf::from("/w"),
             provider: Provider::Codex,
             bot: None,
+            target: target(),
+            asks: false,
             bot_paused: false,
             signed_out: false,
             runs: vec![run("running")],
@@ -1581,6 +1696,8 @@ mod tests {
             workspace: PathBuf::from("/w"),
             provider: Provider::Codex,
             bot: None,
+            target: target(),
+            asks: false,
             bot_paused: false,
             signed_out: false,
             runs: vec![],
