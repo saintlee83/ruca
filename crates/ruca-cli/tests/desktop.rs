@@ -1,7 +1,7 @@
 //! The running window is played by these tests: they hold the lock and answer.
 use ruca_sessions::{
     Uuid,
-    desktop::{self, Command, Done, Pane, Reply},
+    desktop::{self, Command, Done, Listed, Pane, Reply},
 };
 use std::{
     fs, io,
@@ -9,6 +9,8 @@ use std::{
     process::{self, Output, Stdio},
     time::Duration,
 };
+
+const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
 
 fn ruca(profile: &Path, cwd: &Path, args: &[&str]) -> process::Command {
     let mut command = process::Command::new(env!("CARGO_BIN_EXE_ruca"));
@@ -41,7 +43,7 @@ fn asked(mut command: process::Command, requests: &Path, reply: Reply) -> (Comma
 fn done(message: &str) -> Reply {
     Ok(Done {
         message: message.into(),
-        terminal: None,
+        ..Default::default()
     })
 }
 
@@ -136,12 +138,17 @@ fn wrong_use_and_a_closed_app_fail_with_a_reason() -> io::Result<()> {
     fs::create_dir(&folder)?;
     fs::write(folder.join("a"), "")?;
     ruca_workspace::Store::new(profile.clone()).add(&folder)?;
-    let cases: [(&[&str], &str); 9] = [
+    let cases: [(&[&str], &str); 14] = [
         (&["file", "open", "a"], "not running"),
         (&["terminal", "send", "--text", "x"], "not running"),
         (&["terminal", "send", "--text", ""], "--text"),
         (&["terminal", "send"], "--text"),
         (&["terminal", "close", "--all"], "--worktree"),
+        (&["terminal", "create", "--", "x"], "not running"),
+        (&["terminal", "create", "x"], "unexpected argument"),
+        (&["terminal", "list"], "not running"),
+        (&["terminal", "wait", "--terminal", NOBODY], "--exit"),
+        (&["terminal", "read", "--terminal", NOBODY], "no terminal"),
         (&["file", "open", "a", "--column", "2"], "--line"),
         (&["file", "open", "a", "--line", "0"], "--line"),
         (&["file", "open", "../other"], "not in the workspace"),
@@ -153,5 +160,159 @@ fn wrong_use_and_a_closed_app_fail_with_a_reason() -> io::Result<()> {
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(said.contains(reason), "{args:?}: {said}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_command_goes_to_the_window_word_by_word_and_its_id_comes_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let folder = root.path().join("work");
+    fs::create_dir(&folder)?;
+    let work = ruca_workspace::Store::new(profile.clone())
+        .add(&folder)?
+        .path;
+    let (requests, lock) = desktop::prepare(&profile)?;
+    lock.lock()?;
+    let id = Uuid::new_v4();
+    let words = ["npm", "run", "a b; $HOME", "--title", ""];
+    let mut args = vec!["terminal", "create", "--title", "Dev server", "--"];
+    args.extend(words);
+    let reply = Ok(Done {
+        message: "Started.".into(),
+        terminal: Some(id),
+        ..Default::default()
+    });
+    let (heard, output) = asked(ruca(&profile, &folder, &args), &requests, reply);
+    let expected = Command::Create {
+        worktree: work,
+        title: Some("Dev server".into()),
+        argv: words.map(Into::into).into(),
+    };
+    assert_eq!(heard, expected);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{id}\n"));
+    // A folder of no project is refused before the window hears of it.
+    let other = root.path().join("other");
+    fs::create_dir(&other)?;
+    let refused = ruca(&profile, &other, &["terminal", "create"]).output()?;
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!desktop::waiting(&requests));
+    Ok(())
+}
+
+/// A record of a terminal that nothing runs in, for the test to play its worker.
+fn recorded(profile: &Path, cwd: &Path) -> io::Result<(Uuid, rusqlite::Connection)> {
+    let sessions = ruca_sessions::Store::at(profile)?;
+    assert!(sessions.start(cwd, &["npm".into()], cwd).is_err());
+    let id = sessions.list()?[0].id;
+    let file = profile.join(format!("sessions/{id}/session.sqlite3"));
+    let db = rusqlite::Connection::open(file).map_err(io::Error::other)?;
+    Ok((id, db))
+}
+
+#[test]
+fn what_a_terminal_printed_comes_without_control_sequences() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let folder = root.path().join("work");
+    fs::create_dir(&folder)?;
+    ruca_workspace::Store::new(profile.clone()).add(&folder)?;
+    let (id, db) = recorded(&profile, &folder)?;
+    let named = id.to_string();
+    // The saved screen is still empty, as if the worker was a moment behind.
+    let mut output = b"gone\r\n".to_vec();
+    output.extend(b"x\r\n".repeat(30));
+    output.extend(
+        b"one\r\n\x1b[31mtwo\x1b[0m\x1b]0;evil\x07\r\n\x1b]52;c;eA==\x07thr\xc2\x9b2Jee\x07\r\n",
+    );
+    db.execute(
+        "INSERT INTO output VALUES(?,?)",
+        (output.len() as i64, &output[..]),
+    )
+    .map_err(io::Error::other)?;
+    let set = |sql: &str| db.execute(sql, []).map_err(io::Error::other);
+    set("UPDATE session SET state='exited',code=3,error=NULL")?;
+    let call = |args: &[&str]| ruca(&profile, &folder, args).output();
+    let read = call(&["terminal", "read", "--terminal", &named, "--lines", "2"])?;
+    let read = String::from_utf8(read.stdout).unwrap();
+    assert!(read.starts_with("two\nthr"), "{read:?}");
+    assert!(
+        !read.chars().any(|c| c.is_control() && c != '\n'),
+        "{read:?}"
+    );
+
+    let ended = call(&["terminal", "wait", "--terminal", &named, "--exit"])?;
+    assert_eq!(String::from_utf8_lossy(&ended.stdout), "3\n");
+    let shown = call(&["terminal", "wait", "--terminal", &named, "--text", "tw"])?;
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "two\n");
+    // Neither what never came nor what had scrolled away before.
+    for text in ["four", "gone"] {
+        let never = call(&["terminal", "wait", "--terminal", &named, "--text", text])?;
+        assert_eq!(never.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&never.stderr);
+        assert!(said.contains("exited 3"), "{said}");
+    }
+
+    // It runs while its worker holds the lock.
+    set("UPDATE session SET state='running',code=NULL")?;
+    let lock = fs::File::options()
+        .write(true)
+        .open(profile.join(format!("sessions/{id}/owner.lock")))?;
+    lock.lock()?;
+    let wait = ["terminal", "wait", "--terminal", &named, "--timeout", "1"];
+    for (last, why) in [
+        (&["--exit"][..], "still runs"),
+        (&["--text", "four"], "did not appear"),
+    ] {
+        let up = call(&[&wait[..], last].concat())?;
+        assert_eq!(up.status.code(), Some(124), "{up:?}");
+        let said = String::from_utf8_lossy(&up.stderr);
+        assert!(said.contains(why), "{said}");
+    }
+
+    // One whose record is damaged does not hide the others.
+    let (damaged, open) = recorded(&profile, &folder)?;
+    assert_ne!(damaged, id);
+    drop(open);
+    let file = profile.join(format!("sessions/{damaged}/session.sqlite3"));
+    fs::write(file, "no database")?;
+    // A program names its tab as it likes.
+    let (requests, owner) = desktop::prepare(&profile)?;
+    owner.lock()?;
+    let reply = Ok(Done {
+        terminals: vec![
+            Listed {
+                id,
+                title: Some("a\u{1b}[2J\u{202e}\u{9b}2Jb\tc".into()),
+            },
+            Listed {
+                id: Uuid::nil(),
+                title: None,
+            },
+            Listed {
+                id: damaged,
+                title: Some("Server".into()),
+            },
+        ],
+        ..Default::default()
+    });
+    let list = ruca(&profile, &folder, &["terminal", "list"]);
+    let (_, listed) = asked(list, &requests, reply);
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert_eq!(
+        listed.lines().count(),
+        2,
+        "one whose record is gone is left out"
+    );
+    assert!(
+        listed.starts_with(&format!("{id}\trunning\tnpm\ta")),
+        "{listed:?}"
+    );
+    assert!(listed.lines().all(|line| line.split('\t').count() == 5));
+    assert!(listed.contains(&format!("{damaged}\tunreadable\t\tServer\t")));
+    assert!(
+        !listed.contains(['\u{1b}', '\u{9b}', '\u{202e}']),
+        "{listed:?}"
+    );
     Ok(())
 }

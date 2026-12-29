@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -21,6 +22,8 @@ const LOCK: &str = "lock";
 const LIMIT: u64 = 2 * 1024 * 1024;
 // A window from before these commands reads only `.json`. It leaves them to time out.
 const COMMAND: &str = "command";
+/// What a window from before a command answers to it.
+const OLDER: &str = "Ruca cannot read the request: unknown variant";
 const REPLY: &str = "reply";
 /// What a later launch leaves, read by the window itself.
 pub const LAUNCH: &str = "json";
@@ -64,6 +67,16 @@ pub enum Command {
         pane: Pane,
         title: String,
     },
+    /// Start a program, or the user's shell without one, in a tab behind the one in use.
+    Create {
+        worktree: PathBuf,
+        title: Option<String>,
+        argv: Vec<OsString>,
+    },
+    /// Tell the terminals in the tabs of a workspace.
+    List {
+        worktree: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,10 +88,20 @@ pub enum Pane {
 }
 
 /// What was done, in words, and the terminal it was done to.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Done {
     pub message: String,
     pub terminal: Option<Uuid>,
+    /// For [`Command::List`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<Listed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub id: Uuid,
+    /// What its tab is called, if the window knows that before the workspace is opened.
+    pub title: Option<String>,
 }
 
 pub type Reply = Result<Done, String>;
@@ -132,7 +155,15 @@ pub fn ask(profile: &Path, command: &Command, limit: Duration) -> io::Result<Don
         match read(&reply) {
             Ok(bytes) => {
                 let _ = fs::remove_file(&reply);
-                return serde_json::from_slice::<Reply>(&bytes)?.map_err(io::Error::other);
+                return serde_json::from_slice::<Reply>(&bytes)?.map_err(|why| {
+                    io::Error::other(if why.starts_with(OLDER) {
+                        "The window of Ruca that is open is older than this command, so nothing \
+                         was done. Restart Ruca and try again."
+                            .to_owned()
+                    } else {
+                        why
+                    })
+                });
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -142,7 +173,7 @@ pub fn ask(profile: &Path, command: &Command, limit: Duration) -> io::Result<Don
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "Ruca accepted the request but did not say how it ended. \
-                     Look at the window before you try again.",
+                     Look at the window or `ruca terminal list` before you try again.",
                 ));
             }
             match fs::remove_file(&request) {
@@ -277,6 +308,7 @@ mod tests {
             Ok(Done {
                 message: "Done.".into(),
                 terminal: Some(Uuid::nil()),
+                ..Default::default()
             }),
             Err("It is busy.".to_owned()),
         ] {
@@ -300,6 +332,39 @@ mod tests {
             assert_eq!(heard, reply);
             assert_eq!(files(&requests), 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_from_before_a_command_is_named_as_that() -> io::Result<()> {
+        /// What windows knew before `create`.
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Before {
+            Show,
+        }
+        let root = tempfile::tempdir()?;
+        let (profile, requests, _lock) = owned(root.path())?;
+        let create = Command::Create {
+            worktree: "/a".into(),
+            title: None,
+            argv: vec!["npm".into()],
+        };
+        let old = serde_json::from_slice::<Before>(&serde_json::to_vec(&create)?).unwrap_err();
+        assert!(
+            serde_json::from_str::<Before>("\"show\"").is_ok_and(|b| matches!(b, Before::Show))
+        );
+        let caller = thread::spawn(move || ask(&profile, &create, ANSWER_LIMIT));
+        let (id, _) = loop {
+            if let Some(taken) = accept(&requests) {
+                break taken;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let reply = Err(format!("Ruca cannot read the request: {old}"));
+        answer(&requests, id, &reply)?;
+        let heard = caller.join().unwrap().unwrap_err().to_string();
+        assert!(heard.contains("older than this command"), "{heard}");
         Ok(())
     }
 
