@@ -76,7 +76,7 @@ impl Registry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct WorkspaceDetails {
     pub creation: Option<Creation>,
     pub links: Vec<Reference>,

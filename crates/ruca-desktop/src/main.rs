@@ -2594,6 +2594,8 @@ impl Desktop {
         let mut live = false;
         // The panes that went quiet since the last look, and the workspace each is in.
         let mut quiet = Vec::new();
+        // The folders in which a command or a turn ended, which may have changed something in Git.
+        let mut ended = Vec::new();
         let now_ms = sidebar::now_ms();
         let now = std::time::Instant::now();
         for (path, tabs) in &mut self.benches {
@@ -2610,7 +2612,11 @@ impl Desktop {
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     terminal.follow_agent(self.settings.agent_status_hooks);
                     terminal.still_seen(ctx);
+                    let before = (terminal.working, terminal.ended);
                     let finished = terminal.poll();
+                    if finished || before.0 && !terminal.working || !before.1 && terminal.ended {
+                        ended.push(path.clone());
+                    }
                     terminal.follow_title(ctx);
                     terminal.follow_view(ctx);
                     if let Some(output) = terminal.last_output()
@@ -2668,6 +2674,7 @@ impl Desktop {
                     };
                     // On Windows a chat has its folder in another form than a workspace.
                     let cwd = ruca_workspace::simplified_path(&info.cwd);
+                    ended.push(cwd.to_owned());
                     let muted = cwd
                         .to_str()
                         .is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
@@ -2695,6 +2702,9 @@ impl Desktop {
             self.chat_watch = (Some(std::time::Instant::now()), latest);
         }
         self.sessions_live = live;
+        for folder in ended {
+            self.ended_in(&folder);
+        }
         self.rest_terminals(ctx);
         self.announce(ctx, &quiet);
     }
@@ -3774,6 +3784,7 @@ impl Desktop {
             self.review.invalidate_worktree(path);
         }
         if workspace_changed {
+            self.notice_open_project();
             self.read_again(ctx);
         }
     }
@@ -3938,6 +3949,7 @@ impl Desktop {
         self.offer_chat_agents(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
+            self.notice_projects();
         }
         if let Some(project) = github_refresh::take_signed_in(ctx) {
             self.forget_pulls(project.as_deref());

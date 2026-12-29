@@ -170,6 +170,14 @@ A dot before the mark means that something in the workspace is unread. The icon 
 
 A screen reader reads each card as its name, then what applies of these: an agent waits for you, unread, what else goes on, pinned, the pull request and what failed. It reads the card that you mark with the keys, too, but does not interrupt you when a card changes later. For a header it adds whether it is expanded, and while it is collapsed whether something under it waits for you, is unread or works.
 
+The cards follow what you and your agents do in Git. A new branch or commit, and a worktree that was added or removed, shows by itself:
+
+- a few seconds after an agent's turn or a command ends in one of the project's workspaces, or something changes on the disk of the open workspace,
+- when you come back to Ruca's window,
+- and every five minutes while you use the window, for all that happens elsewhere.
+
+If changes come one after the other, as with an agent that commits all the time, Ruca reads the list less often, up to a minute apart. The list does not change while you hold a card, have a menu or dialog open or type a name. Hidden projects are looked at once you show them again. If the folder of the open workspace is gone, its card, tabs and terminals stay until you open another workspace or choose **Refresh projects**. Ruca asks GitHub about a new branch, or one that was pushed, a minute after it asked last for that project at the earliest. For a commit that was not pushed it waits five minutes.
+
 If Ruca cannot read the worktrees of a project, a warning sign follows the project’s name. Click it to try again, or point at it to see why. With the keyboard, press Tab until it has the focus, then Enter: a menu shows Git’s words, **Retry scan** and **Copy details**. A right-click opens the same menu.
 
 - **Pinned** stays at the top. To also see a pinned workspace in its normal group, enable **Keep pinned workspaces in their groups** under **Card display**. Keyboard navigation visits the workspace once.
