@@ -1205,12 +1205,15 @@ impl Desktop {
     /// says it itself.
     fn waiting_news(&mut self, runs: Vec<WaitingRun>) -> Vec<crate::Quiet> {
         let now = runs.iter().map(|run| run.session).collect();
-        let before = self.automations.waiting.replace(now);
-        if before.is_none() && self.unopened.on {
-            // One notification tells of all that waited at the start.
-            return vec![];
-        }
-        let before = before.unwrap_or_default();
+        let before = match (&self.automations.waiting, &self.unopened.at_start) {
+            (Some(before), _) => before.clone(),
+            // The next pass knows what waited at the start.
+            (None, None) if self.unopened.on => return vec![],
+            // One notification told of those. Others wait without a word of their agent, or since
+            // then.
+            (None, told) => told.clone().unwrap_or_default(),
+        };
+        self.automations.waiting = Some(now);
         runs.into_iter()
             .map(|run| WaitingRun {
                 workspace: simplified_path(&run.workspace).to_owned(),

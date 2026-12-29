@@ -1372,7 +1372,7 @@ impl Desktop {
         let keybindings =
             shortcuts::Keybindings::open(store.profile_dir(), &mut settings.shortcuts);
         let unsaved_files = unsaved_files::Keeper::new(store.profile_dir());
-        let unopened = activity::Unopened::new(store.profile_dir());
+        let unopened = activity::Unopened::new(saved.waited_told.clone());
         let mut app = Self {
             sessions,
             store,
@@ -2502,6 +2502,7 @@ impl Desktop {
             legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
             chats_read,
+            waited_told: self.unopened.told.clone(),
             review_comparisons: self
                 .review
                 .comparisons
@@ -2644,6 +2645,9 @@ impl Desktop {
                         terminal.changed_ms = Some(now_ms);
                     }
                     let asked = terminal.asked();
+                    if asked {
+                        self.unopened.told.insert(terminal.id(), now_ms);
+                    }
                     terminal.attention |= rang || finished || asked;
                     // The one that says most first: the others about this pane are then left out.
                     let s = &self.settings;

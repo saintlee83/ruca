@@ -16,9 +16,9 @@ use ruca_sessions::{
 };
 use ruca_workspace::simplified_path;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(test)]
@@ -29,8 +29,9 @@ const EVERY: Duration = Duration::from_secs(3);
 /// How long a worker waits for a change before the window hands it the state of its tabs again.
 /// As often what is at work is read without one: a process can be killed and write nothing.
 const AGAIN: Duration = Duration::from_secs(30);
-/// The run before may not have told of what came as late as this before its last save.
-const LATE: Duration = Duration::from_secs(15);
+/// A terminal's question can seem this much newer to the next run, in milliseconds: its time is
+/// that of the last output, and a program draws again when its tab comes.
+const LATE: u64 = 15_000;
 
 const ASKS: &str = "Needs attention";
 
@@ -65,7 +66,8 @@ struct Heard {
 }
 
 impl Heard {
-    /// Reads the session, unless nothing was written since. False when it is gone.
+    /// Reads the session, unless nothing was written since. False when it is gone, or a turn of a
+    /// chat, which can be told only once it runs.
     fn read(&mut self, sessions: &Store, hooks: bool) -> bool {
         // Before the look, so that what comes during it is seen at the next one.
         let stamp = sessions.session_stamp(self.info.id);
@@ -73,11 +75,17 @@ impl Heard {
             let read = sessions.open(self.info.id).and_then(|session| {
                 self.info = session.info()?;
                 if self.info.state == State::Running {
+                    if !session.is_terminal()? {
+                        return Ok(false);
+                    }
                     self.listener.listen(&session, &self.info.title, hooks)?;
                 }
-                Ok(())
+                Ok(true)
             });
             self.looked = Some(Instant::now());
+            if matches!(read, Ok(false)) {
+                return false;
+            }
             if read.is_err() {
                 // Of one that cannot be read nobody knows that it runs. Later it may be known.
                 self.info.state = State::Lost;
@@ -275,6 +283,7 @@ struct Waited {
     workspace: PathBuf,
     key: ThreadKey,
     title: String,
+    at: u64,
 }
 
 pub(crate) struct Unopened {
@@ -283,38 +292,39 @@ pub(crate) struct Unopened {
     job: Option<Job<Look>>,
     began: Option<Instant>,
     look: Look,
-    /// When the run before saved its state last: it told of what waited then.
-    before: Option<SystemTime>,
-    first: bool,
+    /// What waited at the first look, once there was one.
+    pub(crate) at_start: Option<HashSet<Uuid>>,
     waited: Vec<Waited>,
-    /// The terminals with something the user has not seen.
-    unseen: HashSet<Uuid>,
+    /// Since when each thread waits that was told of, for the next start.
+    pub(crate) told: BTreeMap<Uuid, u64>,
+    /// The terminals with something the user has not seen, and whether that is a question, which
+    /// is over once it has its answer.
+    unseen: HashMap<Uuid, bool>,
 }
 
 impl Unopened {
-    /// Made before this run saves its own state in the profile.
-    pub(crate) fn new(profile: &Path) -> Self {
-        let state = profile.join(crate::state::FILE).symlink_metadata();
+    /// `told` is what the run before told of.
+    pub(crate) fn new(told: BTreeMap<Uuid, u64>) -> Self {
         Self {
             on: !cfg!(test),
             job: None,
             began: None,
             look: Look::default(),
-            before: state.and_then(|meta| meta.modified()).ok(),
-            first: true,
+            at_start: None,
             waited: vec![],
-            unseen: HashSet::new(),
+            told,
+            unseen: HashMap::new(),
         }
     }
 
     /// Whether a tab that comes for this terminal has something unread, which it knows from then.
     pub(crate) fn hand_over(&mut self, terminal: Uuid) -> bool {
-        self.unseen.remove(&terminal)
+        self.unseen.remove(&terminal).is_some()
     }
 
     pub(super) fn read(&mut self, keys: &HashSet<ThreadKey>) {
         self.unseen
-            .retain(|id| !keys.contains(&ThreadKey::Terminal(*id)));
+            .retain(|id, _| !keys.contains(&ThreadKey::Terminal(*id)));
     }
 }
 
@@ -355,7 +365,7 @@ impl Desktop {
         let marked = self.inbox.marked_unread.contains(&row.key);
         match row.key {
             ThreadKey::Terminal(id) => {
-                let unseen = self.unopened.unseen.contains(&id);
+                let unseen = self.unopened.unseen.contains_key(&id);
                 let named = self.saved.pane_names.get(&id);
                 let status = match row.status {
                     "Idle" if unseen => "Done",
@@ -377,12 +387,26 @@ impl Desktop {
         }
         if let Some(result) = self.unopened.job.as_ref().and_then(Job::poll) {
             self.unopened.job = None;
-            // Without one the worker died, and the next begins anew.
-            self.unopened.look = result.unwrap_or_default();
-            self.take_unopened(ctx);
+            match result {
+                Ok(look) => {
+                    self.unopened.look = look;
+                    self.take_unopened(ctx);
+                }
+                // The worker died, and the next begins anew.
+                Err(_) => self.unopened.look = Look::default(),
+            }
         }
-        self.tell_waiting(ctx);
+        // Which workspaces are archived, or of a hidden project, is not known before. News that
+        // came until then would be lost.
+        let known = self.projects_read();
+        if known {
+            self.tell_waiting(ctx);
+        }
         if self.unopened.job.is_some() {
+            return;
+        }
+        if !known && self.unopened.at_start.is_some() {
+            ctx.request_repaint_after(EVERY);
             return;
         }
         let since = self.unopened.began.map(|at| at.elapsed());
@@ -398,7 +422,7 @@ impl Desktop {
         self.unopened.look.rows = look.rows.clone();
         let opened = self.benches.keys();
         let opened: HashSet<_> = opened
-            .filter(|path| !self.unopened.first && !self.fillings.contains_key(*path))
+            .filter(|path| self.unopened.at_start.is_some() && !self.fillings.contains_key(*path))
             .map(|path| simplified_path(path).to_owned())
             .collect();
         let (sessions, owners) = (self.sessions.clone(), self.terminal_owners());
@@ -419,14 +443,13 @@ impl Desktop {
     fn take_unopened(&mut self, ctx: &Context) {
         let mut asks = vec![];
         let mut news = vec![];
-        let mut there = HashSet::new();
+        let mut there = HashMap::new();
         for (workspace, rows) in &self.unopened.look.rows {
             for row in rows {
-                if let ThreadKey::Terminal(id) = row.key {
-                    there.insert(id);
-                }
+                let (ThreadKey::Terminal(id) | ThreadKey::Chat(id)) = row.key;
+                there.insert(id, row.status);
                 if row.status == ASKS {
-                    asks.push((workspace.clone(), row.clone()));
+                    asks.push((id, workspace.clone(), row.clone()));
                 }
             }
         }
@@ -435,32 +458,37 @@ impl Desktop {
                 news.push((workspace.to_owned(), id, self.unopened_words(row).0, urgent));
             }
         }
-        self.unopened.unseen.retain(|id| there.contains(id));
-        if std::mem::take(&mut self.unopened.first) {
-            let new = |at: u64| {
-                self.unopened.before.is_none_or(|before| {
-                    before
-                        .checked_sub(LATE)
-                        .is_none_or(|told| UNIX_EPOCH + Duration::from_millis(at) >= told)
-                })
-            };
-            let waited = asks.iter().filter(|(_, row)| new(row.at));
+        self.unopened.unseen.retain(|id, question| {
+            { there.get(id) }.is_some_and(|status| !*question || *status == ASKS)
+        });
+        if self.unopened.at_start.is_none() {
+            let told = std::mem::take(&mut self.unopened.told);
+            let new = |id, at| told.get(id).is_none_or(|told| at > told + LATE);
+            let waited = asks.iter().filter(|(id, _, row)| new(id, row.at));
             self.unopened.waited = waited
-                .map(|(workspace, row)| Waited {
+                .map(|(_, workspace, row)| Waited {
                     workspace: workspace.clone(),
                     key: row.key,
                     title: self.unopened_words(row).0,
+                    at: row.at,
                 })
                 .collect();
-            for (_, row) in &asks {
-                if let ThreadKey::Terminal(id) = row.key {
-                    self.unopened.unseen.insert(id);
+            for (id, _, row) in &asks {
+                if let ThreadKey::Terminal(_) = row.key {
+                    self.unopened.unseen.insert(*id, true);
                 }
             }
+            self.unopened.at_start = Some(asks.iter().map(|(id, ..)| *id).collect());
         }
+        let asked = asks.iter().map(|(id, _, row)| (*id, row.at));
+        self.unopened.told.extend(asked);
         let mut quiet = vec![];
         for (workspace, id, title, urgent) in news {
-            self.unopened.unseen.insert(id);
+            let before = self.unopened.unseen.insert(id, urgent);
+            if !urgent && before == Some(false) {
+                // Told once, as of one in a tab, until someone looks at it.
+                continue;
+            }
             let s = &self.settings;
             let (wanted, said) = if urgent {
                 (s.notify_needs_input, "needs your input.")
@@ -476,6 +504,15 @@ impl Desktop {
         self.announce(ctx, &quiet);
     }
 
+    /// Whether the workspaces of each project are known, as far as its disk answers.
+    fn projects_read(&self) -> bool {
+        self.projects.iter().all(|project| {
+            self.project.as_ref() == Some(project)
+                || self.listings.contains_key(&project.path)
+                || self.readings.silent(&project.path).is_some()
+        })
+    }
+
     fn muted(&self, workspace: &Path) -> bool {
         let muted = |key| self.settings.muted_workspaces.iter().any(|m| m == key);
         workspace.to_str().is_some_and(muted)
@@ -484,15 +521,6 @@ impl Desktop {
     /// Notifies once of all that waited for the user when Ruca started.
     fn tell_waiting(&mut self, ctx: &Context) {
         if self.unopened.waited.is_empty() {
-            return;
-        }
-        // Which workspaces are archived, or of a hidden project, is not known before.
-        let read = |project: &ruca_workspace::Project| {
-            self.project.as_ref() == Some(project)
-                || self.listings.contains_key(&project.path)
-                || self.readings.silent(&project.path).is_some()
-        };
-        if !self.projects.iter().all(read) {
             return;
         }
         let waited = std::mem::take(&mut self.unopened.waited);
@@ -514,22 +542,23 @@ impl Desktop {
                     ThreadKey::Terminal(_) => true,
                 }
         };
-        let waiting: Vec<_> = waited.into_iter().filter(still).collect();
-        let (title, said, target) = match &waiting[..] {
-            [] => return,
-            [one] => {
-                let place = one.workspace.file_name().unwrap_or_default();
-                (
-                    format!("Ruca · {}", place.to_string_lossy()),
-                    format!("{} is waiting for you.", one.title),
-                    Some((one.workspace.clone(), one.key)),
-                )
-            }
-            all => {
-                let said = format!("{} agents wait for you.", all.len());
-                ("Ruca".to_owned(), said, None)
-            }
+        let mut waiting: Vec<_> = waited.into_iter().filter(still).collect();
+        waiting.sort_by_key(|one| one.at);
+        let Some(longest) = waiting.first() else {
+            return;
         };
+        let (title, said) = if waiting.len() == 1 {
+            let place = longest.workspace.file_name().unwrap_or_default();
+            (
+                format!("Ruca · {}", place.to_string_lossy()),
+                format!("{} is waiting for you.", longest.title),
+            )
+        } else {
+            let said = format!("{} agents wait for you.", waiting.len());
+            ("Ruca".to_owned(), said)
+        };
+        // A click opens the one that waits longest.
+        let target = Some((longest.workspace.clone(), longest.key));
         crate::notify::send(ctx, &title, &said, &s.notify_sound, s.notify_volume, target);
     }
 }

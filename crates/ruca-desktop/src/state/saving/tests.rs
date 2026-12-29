@@ -361,6 +361,9 @@ fn only_what_was_read_since_waits_to_be_written() {
     };
     let before = saved(&[(chat, Some(3))]);
     assert!(writes.can_wait(&before, &saved(&[(chat, Some(4))])));
+    let mut told = before.clone();
+    told.waited_told.insert(new, 1);
+    assert!(writes.can_wait(&before, &told));
     // After a crash each of these would count as read.
     for now in [
         &[(chat, None)][..],

@@ -72,6 +72,18 @@ fn print(running: &Running, text: &str) {
     running.db.execute(publish, []).unwrap();
 }
 
+/// What a session's worker notes of it: whether it is a terminal, and its last output.
+fn printed_at(running: &Running, terminal: bool, at: u64) {
+    running
+        .db
+        .execute_batch(&format!(
+            "CREATE TABLE workspace_activity(root BLOB PRIMARY KEY NOT NULL,
+                interactive INTEGER NOT NULL,last_output_at INTEGER,launch_agent TEXT);
+             INSERT INTO workspace_activity VALUES(x'00',{terminal},{at},NULL);"
+        ))
+        .unwrap();
+}
+
 fn chats_db(app: &Desktop) -> Connection {
     Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap()
 }
@@ -190,7 +202,7 @@ fn a_start_shows_who_works_and_who_waits_where_no_tab_is_open() -> io::Result<()
 #[test]
 fn what_ended_sleeps_or_is_not_listed_is_not_marked() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
-    let (mut app, [_, beta, gamma]) = app(temp.path())?;
+    let (mut app, [alpha, beta, gamma]) = app(temp.path())?;
     let terminal = codex(&app, &beta, "working")?;
     let chat = busy(&app, &beta, "Write the tests")?;
     // Its worker is long gone.
@@ -209,7 +221,21 @@ fn what_ended_sleeps_or_is_not_listed_is_not_marked() -> io::Result<()> {
         tabs.or_default().asleep = asleep;
     };
     asleep(&mut app, true);
+    app.settings.keep_awake = "auto".into();
+    // A question of a chat without a tab keeps no computer awake.
+    let tabs = app.benches.get_mut(&alpha).unwrap();
+    tabs.list.retain(|tab| !matches!(tab, Tab::Chat));
+    let asks = busy(&app, &alpha, "Asks")?;
+    ask(&app, asks, 1);
+    app.unopened.told.insert(asks, 1);
     let mut h = draw(app, false);
+    assert_eq!(listed(h.state()), [row("alpha", "Asks", ASKS)]);
+    assert!(!h.state().wants_awake());
+    let end = "UPDATE turns SET state='completed',finished=2 WHERE chat=?";
+    chats_db(h.state())
+        .execute(end, [asks.to_string()])
+        .unwrap();
+    look(&mut h);
     assert!(listed(h.state()).is_empty());
     assert_eq!(h.state().session_marks(&beta), (false, false));
     assert!(h.state().has_sessions(&gamma));
@@ -221,13 +247,13 @@ fn what_ended_sleeps_or_is_not_listed_is_not_marked() -> io::Result<()> {
     ];
     assert_eq!(listed(h.state()), both);
     assert_eq!(title(h.state()).as_deref(), Some("◌ Ruca"));
+    assert!(h.state().wants_awake());
     // Archived, it is in no list.
     let workspaces = &mut h.state_mut().listings.get_mut(&beta).unwrap().workspaces;
     let kept = std::mem::take(workspaces);
     assert!(listed(h.state()).is_empty());
     h.state_mut().listings.get_mut(&beta).unwrap().workspaces = kept;
     // Both end.
-    let end = "UPDATE turns SET state='completed',finished=2 WHERE chat=?";
     chats_db(h.state())
         .execute(end, [chat.to_string()])
         .unwrap();
@@ -236,6 +262,7 @@ fn what_ended_sleeps_or_is_not_listed_is_not_marked() -> io::Result<()> {
     shell.db.execute(exit, []).unwrap();
     look(&mut h);
     assert!(listed(h.state()).is_empty());
+    assert!(!h.state().wants_awake());
     assert!(!h.state().has_sessions(&beta) && !h.state().has_sessions(&gamma));
     assert!(sent().is_empty());
     Ok(())
@@ -264,12 +291,75 @@ fn what_waited_at_the_start_is_told_once_and_as_the_settings_say() -> io::Result
     // In front the window shows it, unless its list is hidden.
     assert!(start(now(), true, &|_, _| {})?.is_empty());
     assert_eq!(start(now(), true, &|app, _| app.sidebar_open = false)?, one);
-    // Asked before the state was saved last: that run told of it.
-    assert!(start(now() - 60_000, false, &|_, _| {})?.is_empty());
-    let new = |app: &mut Desktop, _: &Path| {
-        app.unopened.before = None;
+    Ok(())
+}
+
+#[test]
+fn a_question_is_told_once_in_all_starts_and_a_new_one_again() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (first, [_, beta, gamma]) = app(temp.path())?;
+    let chat = busy(&first, &beta, "Write the tests")?;
+    // However old it is, and whenever the state was saved.
+    ask(&first, chat, now() - 3_600_000);
+    let terminal = codex(&first, &gamma, "blocked")?;
+    printed_at(&terminal, true, now());
+    let store = ruca_workspace::Store::new(first.store.profile_dir().to_owned());
+    let quit = |mut h: Window| {
+        let ctx = h.ctx.clone();
+        h.state_mut().save_now(&ctx).unwrap();
+        drop(h);
     };
-    assert_eq!(start(now() - 60_000, false, &new)?, one);
+    quit(draw(first, false));
+    assert_eq!(sent(), ["2 agents wait for you."]);
+    for _ in 0..2 {
+        let h = draw(Desktop::new(store.clone())?, false);
+        assert_eq!(h.state().unread_threads(), 2);
+        quit(h);
+        assert!(sent().is_empty());
+    }
+    let app = Desktop::new(store.clone())?;
+    let answer = "UPDATE chat_asks SET state='answered'";
+    chats_db(&app).execute(answer, []).unwrap();
+    ask(&app, chat, now());
+    draw(app, false);
+    assert_eq!(sent(), ["Write the tests is waiting for you."]);
+    Ok(())
+}
+
+#[test]
+fn a_turn_of_a_chat_that_was_listed_before_it_ran_is_no_terminal() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (app, [_, beta, _]) = app(temp.path())?;
+    let turn = codex(&app, &beta, "working")?;
+    let state = |state| {
+        let sql = "UPDATE session SET state=?";
+        turn.db.execute(sql, [state]).unwrap();
+    };
+    state("starting");
+    let mut h = draw(app, false);
+    assert!(!h.state().has_sessions(&beta));
+    // Its worker says so only now.
+    printed_at(&turn, false, now());
+    state("running");
+    look(&mut h);
+    assert!(listed(h.state()).is_empty());
+    assert!(!h.state().has_sessions(&beta));
+    Ok(())
+}
+
+#[test]
+fn news_waits_until_the_workspaces_are_known() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (app, [_, beta, _]) = app(temp.path())?;
+    let running = codex(&app, &beta, "working")?;
+    let mut h = draw(app, false);
+    let listing = h.state_mut().listings.remove(&beta).unwrap();
+    print(&running, &said("blocked"));
+    look(&mut h);
+    assert!(sent().is_empty());
+    h.state_mut().listings.insert(beta, listing);
+    look(&mut h);
+    assert_eq!(sent(), ["Fix the build needs your input."]);
     Ok(())
 }
 
@@ -302,12 +392,25 @@ fn news_goes_to_its_tab(placed: bool) -> io::Result<()> {
     assert_eq!(listed(h.state()), [row("beta", "Builder", "Done")]);
     look(&mut h);
     assert!(sent().is_empty());
+    // It ends again before anyone looked.
+    print(&running, &format!("{}{}", said("working"), said("done")));
+    look(&mut h);
+    assert!(sent().is_empty());
     h.state_mut().mark_items(&[key], true);
     assert_eq!(listed(h.state()), [row("beta", "Builder", "Idle")]);
     print(&running, &format!("{}{}", said("working"), said("blocked")));
     look(&mut h);
     assert_eq!(sent(), ["Builder needs your input."]);
     assert_eq!(listed(h.state()), [row("beta", "Builder", ASKS)]);
+    assert_eq!(h.state().unread_threads(), 1);
+    // Answered elsewhere, by the command line for one.
+    print(&running, &said("working"));
+    look(&mut h);
+    assert_eq!(listed(h.state()), [row("beta", "Builder", "Working")]);
+    assert_eq!(h.state().unread_threads(), 0);
+    print(&running, &said("blocked"));
+    look(&mut h);
+    assert_eq!(sent(), ["Builder needs your input."]);
     let state = h.state_mut();
     // Its tab knows of it from then on.
     state.visit_activity(beta.clone(), None);
