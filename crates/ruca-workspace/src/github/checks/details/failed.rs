@@ -1,19 +1,51 @@
-//! What the failed steps of some jobs printed last, as a prompt can carry it: without credentials,
-//! escape sequences and the time before each line.
-use super::{Api, check_head, id, invalid, text};
+//! What the failed steps of some jobs printed around their errors and last, as a prompt can carry
+//! it: without credentials, escape sequences and the time before each line.
+use super::{Api, check_head, excerpt, id, invalid, text};
 use crate::github::{checks::instance::Target, needed, remote_with};
 use crate::redact;
 use jiff::Timestamp;
+use regex_automata::meta::Regex;
 use serde_json::Value;
-use std::{io, path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    io,
+    ops::Range,
+    path::Path,
+    sync::{LazyLock, atomic::AtomicBool},
+    time::Duration,
+};
 
 /// How many jobs [`read`] is for, as in Orca.
 pub const JOBS: usize = 5;
 const LINES: usize = 150;
-/// Lines and bytes that are looked at for a secret that began before the first shown line.
-const BEFORE: usize = 400;
-const SCAN: usize = 256 * 1024;
+/// Lines of the end that are always shown. A test run can go on for thousands after its failure.
+const END: usize = 30;
+/// Lines shown before and after one that tells of an error.
+const AROUND: (usize, usize) = (5, 15);
+/// Lines that are looked at for a secret that begins before the first shown line or goes on after
+/// the last, and the bytes of each.
+const BEYOND: usize = 100;
+const LONG: usize = 4096;
 const WIDTH: usize = 500;
+
+/// How test programs begin what they say of a failure. A summary of tests that passed has
+/// "0 failed", so small letters are no sign.
+static FAILS: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"\#\#\[error\] | \bFAIL(?:ED|URES?)?\b | ^\s*[Ff]ailures?: | \bpanic(?:ked\ at|:)
+        | ^Traceback\ \(",
+    )
+});
+/// What compilers and other programs say of an error. Tests that pass print it as well.
+static ERRORS: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?:error|Error|ERROR) (?: \[\w+\] | \ [A-Z]+\d+ )? : | npm\ ERR! | \b[Ff]atal:
+        | \.\.\.\ FAIL",
+    )
+});
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(&format!("(?x){pattern}")).expect("a fixed pattern")
+}
 
 pub struct Log {
     pub step: Option<String>,
@@ -89,7 +121,7 @@ fn name(step: &Value) -> Option<String> {
 fn cut(line: &str) -> String {
     match line.len() <= WIDTH {
         true => line.to_owned(),
-        false => format!("{}…", &line[..line.floor_char_boundary(WIDTH)]),
+        false => format!("{}…", start(line, WIDTH)),
     }
 }
 
@@ -132,23 +164,82 @@ fn ending(raw: &str, ran: Option<(Timestamp, Timestamp)>) -> String {
         let last = rows.iter().rposition(|(_, line)| error(line));
         step = &rows[..last.map_or(rows.len(), |at| at + 1)];
     }
-    let step = &step[step.len().saturating_sub(LINES + BEFORE)..];
-    let whole = step.iter().map(|(_, line)| *line).collect::<Vec<_>>();
-    let whole = whole.join("\n");
-    let mut from = whole.ceil_char_boundary(whole.len().saturating_sub(SCAN));
-    if from > 0 {
-        // The rest of a line can be the rest of a secret.
-        from = whole[from..].find('\n').map_or(whole.len(), |at| from + at);
+    let step: Vec<_> = step.iter().map(|(_, line)| *line).collect();
+    let mut lines = vec![];
+    let mut end = None;
+    for part in parts(&step) {
+        if let Some(end) = end.filter(|end| *end < part.start) {
+            lines.push(format!("… {} lines …", part.start - end));
+        }
+        end = Some(part.end);
+        lines.extend(redacted(&step, part).trim_matches('\n').lines().map(cut));
     }
-    let seen = redact::tidy(&whole[from..]);
-    let first = seen.rmatch_indices('\n').nth(LINES - 1);
-    let shown = redact::redact_from(&seen, first.map_or(0, |(at, _)| at + 1));
+    lines.join("\n")
+}
+
+fn start(line: &str, bytes: usize) -> &str {
+    &line[..line.floor_char_boundary(bytes)]
+}
+
+/// What is shown of a step: its end, and what stands around its last failures. Errors count where
+/// no failure is told of before the end.
+fn parts(step: &[&str]) -> Vec<Range<usize>> {
+    let mut shown = vec![false; step.len()];
+    shown[step.len().saturating_sub(END)..].fill(true);
+    let mut left = LINES - END;
+    for (signs, names) in [(&FAILS, false), (&ERRORS, true)] {
+        let tells = |at: &usize| {
+            let line = start(step[*at], WIDTH);
+            let clean = line.contains('\u{1b}').then(|| excerpt::clean(line));
+            let line = clean.as_deref().unwrap_or(line).trim_end();
+            // Such a line has only the name of a test. What went wrong comes later.
+            signs.is_match(line) && (names || !line.ends_with("... FAILED"))
+        };
+        for at in (0..step.len()).rev().filter(tells) {
+            let to = (at + 1 + AROUND.1).min(step.len());
+            let around = &mut shown[at.saturating_sub(AROUND.0)..to];
+            let more = around.iter().filter(|shown| !**shown).count();
+            if more > left {
+                break;
+            }
+            left -= more;
+            around.fill(true);
+        }
+        if left < LINES - END {
+            break;
+        }
+    }
+    let first = shown.iter().position(|shown| *shown).unwrap_or_default();
+    if shown[first..].iter().all(|shown| *shown) {
+        shown[step.len().saturating_sub(LINES)..].fill(true);
+    }
+    let mut parts: Vec<Range<usize>> = vec![];
+    for at in (0..step.len()).filter(|at| shown[*at]) {
+        match parts.last_mut().filter(|part| part.end == at) {
+            Some(part) => part.end = at + 1,
+            None => parts.push(at..at + 1),
+        }
+    }
+    parts
+}
+
+/// The lines of `part`, also without the rest of a secret that began before or goes on after.
+fn redacted(step: &[&str], part: Range<usize>) -> String {
+    let tidy = |lines: &[&str]| -> String {
+        let tidy = |line: &&str| redact::tidy(start(line, LONG)) + "\n";
+        lines.iter().map(tidy).collect()
+    };
+    let mut text = tidy(&step[part.start.saturating_sub(BEYOND)..part.start]);
+    let from = text.len();
+    text += &tidy(&step[part.clone()]);
+    let to = text.len();
+    text += &tidy(&step[part.end..(part.end + BEYOND).min(step.len())]);
+    let mut shown = redact::redact_from(&text, from);
+    let after = redact::redact_from(&text, to);
+    if shown.ends_with(&after) {
+        shown.truncate(shown.len() - after.len());
+    }
     shown
-        .trim_matches('\n')
-        .lines()
-        .map(cut)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]

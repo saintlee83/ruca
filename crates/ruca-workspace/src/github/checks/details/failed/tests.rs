@@ -146,8 +146,112 @@ fn the_last_lines_are_kept_and_long_ones_are_cut() {
     assert_eq!(ending(&log, None), "one\n##[error]two");
     assert_eq!(ending("no times\nat all\n", times()), "no times\nat all");
 
-    // A line that is cut where the look at the log begins goes as a whole.
-    let long = format!("password={}", "x y".repeat(SCAN));
-    assert_eq!(ending(&format!("{long}\nend"), None), "end");
-    assert_eq!(ending(&long, None), "");
+    // Of a very long line only the beginning is looked at.
+    let long = format!("password={}", "x y".repeat(256 * 1024));
+    assert_eq!(
+        ending(&format!("{long}\nthe end"), None),
+        "password=[removed]\nthe end"
+    );
+}
+
+#[test]
+fn a_failure_long_before_the_end_of_a_test_run_is_shown_with_what_it_said() {
+    // As GitHub gives it: a byte order mark, CR LF, colours, and an error later than the step's end.
+    let colour = |line: &str| format!("\u{1b}[1m\u{1b}[31m{line}\u{1b}[0m");
+    let mut log = "\u{feff}".to_owned() + &at(1, "##[error]of the step before");
+    log += &at(2, "##[group]Run cargo test --no-fail-fast");
+    for n in 0..900 {
+        log += &at(3, &format!("test early::t{n} ... ok"));
+    }
+    log += &at(3, "test parser::tests::adds ... FAILED");
+    log += &at(3, "failures:");
+    log += &at(3, "");
+    log += &at(3, "---- parser::tests::adds stdout ----");
+    log += &at(
+        3,
+        &(colour("thread 'adds' panicked at") + " src/parser.rs:28:5:"),
+    );
+    log += &at(3, "  left: 28");
+    log += &at(3, " right: 29");
+    for n in 0..4000 {
+        log += &at(4, &format!("test late::t{n} ... ok"));
+    }
+    log += &at(4, "Error: a test that passes prints this");
+    for _ in 0..40 {
+        log += &at(4, "test late ... ok");
+    }
+    log += &at(4, "test result: ok. 4000 passed; 0 failed; 0 ignored");
+    log += &at(5, &(colour("error") + &colour(": 1 target failed:")));
+    log += &at(5, "##[error]Process completed with exit code 101.");
+    log += &at(5, "Post job cleanup.");
+    let shown = ending(&log, times());
+    for told in [
+        "parser::tests::adds",
+        "src/parser.rs:28:5",
+        "  left: 28",
+        " right: 29",
+    ] {
+        assert!(shown.contains(told), "{told} in {shown}");
+    }
+    assert!(
+        shown
+            .ends_with("\nerror: 1 target failed:\n##[error]Process completed with exit code 101.")
+    );
+    assert!(
+        shown.contains("\n… 4001 lines …\n") && !shown.contains("step before"),
+        "{shown}"
+    );
+    assert!(shown.lines().count() < LINES);
+}
+
+#[test]
+fn what_usual_tools_say_of_a_failure_is_found_and_not_what_they_say_of_success() {
+    for said in [
+        "\u{1b}[1m\u{1b}[91merror[E0308]\u{1b}[0m\u{1b}[1m: mismatched types",
+        "error: could not compile `app` (lib)",
+        "src/a.ts(3,1): error TS2322: Type 'string' is not assignable",
+        "main.c:3:1: error: expected ';'",
+        "npm ERR! code ELIFECYCLE",
+        "npm error: missing script",
+        " FAIL  src/sum.test.ts > adds",
+        "\u{1b}[31mFAILED\u{1b}[0m tests/test_sum.py::test_adds - AssertionError",
+        "=================================== FAILURES ===================================",
+        "E       AssertionError: assert 28 == 29",
+        "Traceback (most recent call last):",
+        "--- FAIL: TestAdds (0.00s)",
+        "panic: runtime error: index out of range",
+        "fatal: couldn't find remote ref",
+        "  Failures:",
+        // All there is of a run that was ended before its summary.
+        "test adds ... FAILED",
+    ] {
+        let step: Vec<_> = [said].into_iter().chain([""; 400]).collect();
+        assert_eq!(parts(&step), [0..16, 371..401], "{said}");
+    }
+    for said in [
+        "test result: ok. 12 passed; 0 failed; 0 ignored",
+        "test a_fatal_error_is_told ... ok",
+        "FAIL_FAST=1",
+        "Compiling thiserror v2.0.12",
+        "0 errors, 0 failures",
+    ] {
+        let step: Vec<_> = [said].into_iter().chain([""; 400]).collect();
+        let parts = parts(&step);
+        assert!(parts.len() == 1 && parts[0] == (251..401), "{said}");
+    }
+    // Only so many errors have room, and they are the last ones.
+    let step = ["error: again"; 1000];
+    let parts = parts(&step);
+    assert!(parts.len() == 1 && parts[0] == (850..1000), "{parts:?}");
+}
+
+#[test]
+fn a_secret_that_goes_on_after_the_last_shown_line_is_not_shown_in_part() {
+    let mut step = vec![""; 400];
+    step[0] = "error: no answer from https://ada:hunt";
+    // The part ends with this line, and only the next one shows that it was a password.
+    step[15] = "GET https://ada:hunt";
+    step[16] = "er2@git.example/x";
+    let shown = redacted(&step, 0..16);
+    assert!(shown.ends_with("GET https://"), "{shown}");
 }
