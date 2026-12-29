@@ -10,6 +10,10 @@ use eframe::egui::{
 };
 use std::ops::Range;
 use std::sync::{Arc, Weak};
+use unicode_normalization::{
+    UnicodeNormalization,
+    char::{compose, is_combining_mark},
+};
 
 mod ask;
 pub(crate) mod drawn;
@@ -191,13 +195,31 @@ pub(crate) fn in_view<T>(
         .collect()
 }
 
+/// Whether the last letter of a match goes on behind it, written in parts: 가 is not in 각, nor e
+/// in é. To replace it would change the other letter.
+fn goes_on(text: &str, found: &regex::Match<'_>) -> bool {
+    let after = &text[found.end()..];
+    if after.bytes().next().is_none_or(|b| b.is_ascii()) {
+        return false;
+    }
+    let Some(letter) = found.as_str().nfc().last() else {
+        return false;
+    };
+    let hangul = |c| matches!(c, '\u{1160}'..='\u{11ff}');
+    let mut parts = after
+        .chars()
+        .take_while(|c| hangul(*c) || is_combining_mark(*c));
+    // No letter has as many, but a text can.
+    (parts.by_ref().take(8)).any(|part| hangul(part) || compose(letter, part).is_some())
+}
+
 impl Find {
     /// The pattern the query stands for with the options on, or why it stands for none.
     pub(crate) fn pattern(&self) -> Result<regex::Regex, regex::Error> {
         let body = if self.regex {
             self.query.clone()
         } else {
-            regex::escape(&self.query)
+            crate::search::literal(&self.query)
         };
         let body = if self.word {
             // As the search through files does it: `call()` ends where no word goes on, too.
@@ -251,11 +273,18 @@ impl Find {
         };
         #[cfg(test)]
         SEARCHES.set(SEARCHES.get() + 1);
+        self.matches(&pattern, text).map(|m| m.range()).collect()
+    }
+
+    /// What `pattern`, made from the query, finds in `text`.
+    pub(crate) fn matches<'t>(
+        &self,
+        pattern: &regex::Regex,
+        text: &'t str,
+    ) -> impl Iterator<Item = regex::Match<'t>> {
         pattern
             .find_iter(text)
-            .filter(|m| !m.is_empty())
-            .map(|m| m.range())
-            .collect()
+            .filter(|m| !m.is_empty() && (self.regex || !goes_on(text, m)))
     }
 
     /// What decides which matches there are, apart from the text.
@@ -545,6 +574,89 @@ mod tests {
         assert_eq!(places(&find, "$call $calls 1$call"), [(0, 5)]);
         find.query = "한글".into();
         assert_eq!(places(&find, "한글, 한글을"), [(0, 6)]);
+    }
+
+    #[test]
+    fn a_word_is_found_however_its_syllables_and_accents_are_written() {
+        let apart = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} cafe\u{301}";
+        let mut find = Find {
+            query: "한글".into(),
+            ..Default::default()
+        };
+        assert_eq!(places(&find, apart), [(0, 18)]);
+        find.query = "CAFÉ".into();
+        assert_eq!(places(&find, apart), [(19, 25)]);
+        find.query = "\u{1112}\u{1161}\u{11ab}".into();
+        assert_eq!(places(&find, "한글"), [(0, 3)]);
+        // A syllable is not found in another one that it begins, or replacing it would change that.
+        find.query = "하".into();
+        assert!(find.found(apart).is_empty() && find.found("한").is_empty());
+        // Nor is a letter in one with more accents, in whatever order they are written.
+        for (query, longer) in [
+            ("cafe", "cafe\u{301}"),
+            ("ê", "e\u{302}\u{301}"),
+            ("a", "a\u{327}\u{301}"),
+        ] {
+            find.query = query.into();
+            assert!(find.found(longer).is_empty(), "{longer}");
+        }
+        // A mark that makes no other letter stays outside of the match.
+        for (query, text, end) in [("❤", "❤\u{fe0f}", 3), ("क", "की", 3), ("x", "x\u{301}", 1)]
+        {
+            find.query = query.into();
+            assert_eq!(places(&find, text), [(0, end)]);
+        }
+        // The longest one that is taken still makes a pattern.
+        for longest in ["한", "ệ", "\u{1112}\u{1161}\u{11ab}"] {
+            let longest = longest.repeat(LONGEST / longest.len());
+            find.take(&longest);
+            assert_eq!(find.found(&longest).len(), 1);
+        }
+    }
+
+    #[test]
+    fn replacing_a_word_written_in_parts_leaves_all_beside_it_as_it_was() {
+        let han = "\u{1112}\u{1161}\u{11ab}";
+        let mut find = Find {
+            query: "한é".into(),
+            replacement: "x".into(),
+            ..Default::default()
+        };
+        let beside = [
+            "👩\u{200d}💻",
+            "\u{301}",
+            "\u{1112}\u{1161}",
+            "\u{11ab}",
+            "e\u{301}",
+            "한",
+            "\r\n",
+        ];
+        for word in [false, true] {
+            find.word = word;
+            for before in beside {
+                for after in ["", "\r\n", "👩\u{200d}💻", " 가e\u{301}"] {
+                    // A word goes on from letters and marks.
+                    let whole = before.ends_with(['💻', '\n']);
+                    let count = if whole || !word { 2 } else { 0 };
+                    let all = |a: &str, b: &str| format!("{before}{a}{after} {before}{b}{after}");
+                    let was = all("한é", &format!("{han}e\u{301}"));
+                    let mut text = Text::from(&*was);
+                    assert_eq!(replace_all(&find, &mut text), count, "{was:?}");
+                    let expected = was.replace("한é", "x");
+                    let expected = expected.replace(&format!("{han}e\u{301}"), "x");
+                    assert_eq!(text, if count == 0 { was } else { expected });
+                }
+            }
+        }
+        // Many matches with a long run of marks behind each of them take no time.
+        find = Find {
+            query: "\u{301}".into(),
+            ..Default::default()
+        };
+        let marks = "\u{301}".repeat(crate::document::MAX_BYTES / 2);
+        let start = std::time::Instant::now();
+        assert_eq!(find.found(&marks).len(), marks.len() / 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]

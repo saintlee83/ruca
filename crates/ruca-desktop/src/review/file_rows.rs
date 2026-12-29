@@ -37,12 +37,12 @@ impl Listed {
         filter: &str,
         (folds, tree): (&tree::Folds, bool),
     ) -> usize {
-        let wanted = filter.trim().to_lowercase();
+        let wanted = fold(filter.trim());
         let of = Some((source.clone(), wanted, tree, folds.version));
         if self.of != of || self.text != text {
             text.clone_into(&mut self.text);
             let wanted = &of.as_ref().unwrap().1;
-            let holds = |name: &str| wanted.is_empty() || name.to_lowercase().contains(wanted);
+            let holds = |name: &str| wanted.is_empty() || fold(name).contains(wanted);
             self.files = (numstat::files(text).into_iter())
                 .filter(|file| holds(file.path) || file.old.is_some_and(holds))
                 .map(|file| File {

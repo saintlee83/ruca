@@ -85,7 +85,8 @@ impl Desktop {
                 .map(|p| self.listed(p).0.len())
                 .sum::<usize>()
                 >= 2
-            && self.benches.keys().any(|w| !self.card_agents(w).is_empty())
+            && (self.unopened_agents().next().is_some()
+                || self.benches.keys().any(|w| !self.card_agents(w).is_empty()))
         {
             self.settings.cards_introduced = true;
             self.cards_intro = true;

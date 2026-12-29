@@ -721,6 +721,14 @@ fn a_run_that_waits_in_its_terminal_says_so_and_is_notified_of_once() -> io::Res
     let run = terminal_run(&app, &rule, session, "waiting")?;
     let waiting = app.sessions.chats()?.waiting_runs()?;
     let key = crate::activity::ThreadKey::Terminal(session);
+    // At the start one notification tells of all whose agents asked something.
+    app.unopened.on = true;
+    assert!(app.waiting_news(waiting.clone()).is_empty());
+    app.unopened.at_start = Some([session].into());
+    assert!(app.waiting_news(waiting.clone()).is_empty());
+    // It does not tell of another one, which waits without a word or since then.
+    app.automations.waiting = None;
+    app.unopened.at_start = Some([].into());
     let news = app.waiting_news(waiting.clone());
     assert_eq!(news.len(), 1);
     assert_eq!(news[0].0, "Audit needs your input.");

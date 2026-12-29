@@ -97,6 +97,7 @@ pub fn check_place(
         return Err(io::Error::other(why));
     }
     let owner = store.get(&project.path)?;
+    ruca_workspace::reach::answers(&owner.path)?;
     // New runs make their own worktrees, so a bare repository needs none.
     if owner.kind != project.kind
         || owner.path != project.path

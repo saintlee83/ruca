@@ -241,9 +241,12 @@ impl Desktop {
             return;
         };
         let mut missing = vec![];
+        let mut came = false;
         for split in tabs.terminals_mut() {
             for terminal in split.leaves_mut() {
                 if terminal.arrive(false) {
+                    terminal.unseen |= self.unopened.hand_over(terminal.id());
+                    came = true;
                     continue;
                 }
                 if let Some(why) = terminal.missing() {
@@ -265,6 +268,18 @@ impl Desktop {
                 self.error = Some(unread(id, &e));
             }
         }
+        if came {
+            self.look_at_terminals();
+        }
+    }
+
+    /// Those that came say at once what their agents do, as the card just did, and not only at the
+    /// next look of every second.
+    fn look_at_terminals(&mut self) {
+        let due = self
+            .polled_at
+            .checked_sub(std::time::Duration::from_secs(1));
+        self.polled_at = due.unwrap_or(self.polled_at);
     }
 
     /// On an error the places stay, and the next visit tries again.
@@ -281,6 +296,9 @@ impl Desktop {
         if let Some((id, e)) = rest.unread {
             self.error = Some(unread(id, &e));
         }
+        if !rest.more.is_empty() {
+            self.look_at_terminals();
+        }
         let launching = !self.session_starts.is_empty();
         for mut terminal in rest.more {
             let id = terminal.id();
@@ -292,6 +310,7 @@ impl Desktop {
                 continue;
             }
             terminal.name = self.saved.pane_names.get(&id).cloned();
+            terminal.unseen |= self.unopened.hand_over(id);
             terminal.defer_focus();
             let tabs = self.benches.entry(workspace.to_owned()).or_default();
             tabs.list.push(Tab::Terminal(Split::Leaf(terminal)));

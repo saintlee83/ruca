@@ -11,6 +11,7 @@ pub(crate) mod tree;
 pub(crate) mod tree_drag;
 
 use crate::Desktop;
+use crate::agent_list::thousands;
 use crate::agent_list::transcripts::log::Log;
 use crate::agent_list::transcripts::resume::{self, Way};
 use crate::agent_list::transcripts::subagents::{self, Family};
@@ -1638,9 +1639,13 @@ impl Desktop {
                         } else {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new(format!("{shown} of {total} sessions"))
-                                        .size(11.5)
-                                        .color(p.muted_foreground),
+                                    egui::RichText::new(format!(
+                                        "{} of {} sessions",
+                                        thousands(shown),
+                                        thousands(total)
+                                    ))
+                                    .size(11.5)
+                                    .color(p.muted_foreground),
                                 );
                                 if shown < total && ui.small_button("Show more sessions").clicked()
                                 {

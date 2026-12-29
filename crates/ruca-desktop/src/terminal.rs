@@ -6,6 +6,7 @@ pub(crate) mod claude_panel;
 mod context;
 mod contrast;
 mod cursor;
+mod exited;
 pub(crate) mod feel;
 mod following;
 mod fonts;
@@ -28,7 +29,7 @@ use crate::job::Job;
 use crate::shortcuts;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
-pub(crate) use agent_state::AgentSession;
+pub(crate) use agent_state::{AgentSession, LAPSE};
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use feel::Feel;
@@ -51,7 +52,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// A session that printed this recently counts as at work.
-const WORKING: Duration = Duration::from_millis(2500);
+pub(crate) const WORKING: Duration = Duration::from_millis(2500);
 
 type CellPos = (u16, u16);
 
@@ -1501,7 +1502,8 @@ impl Terminal {
             }
         });
         if let Some(exit) = exited {
-            self.exited_card(ui, rect, &exit);
+            let card = egui::Id::new(("terminal-exited", self.id()));
+            self.retry = exited::card(ui, card, rect, &exit).or(self.retry);
         }
         if prefs.feel.image_previews {
             self.image_chips(ui, rect);
@@ -1629,44 +1631,6 @@ impl Terminal {
         if let Some(path) = forget {
             self.images.retain(|entry| entry.path != path);
         }
-    }
-
-    /// Orca's Terminal exited card over the bottom of the pane, with Close and Restart; the
-    /// output above it stays.
-    fn exited_card(&mut self, ui: &mut Ui, pane: egui::Rect, exit: &str) {
-        let detail = match exit.strip_prefix("exit ") {
-            Some(code) => {
-                format!("The shell process ended with exit code {code}. Its output is preserved.")
-            }
-            None => exit.to_owned(),
-        };
-        // Nested splits can leave less room than the card's outer and inner margins.
-        let width = (pane.width() - 32.0).clamp(24.0, 448.0);
-        let card = egui::Rect::from_min_size(
-            egui::pos2(pane.center().x - width / 2.0, pane.bottom() - 104.0),
-            egui::vec2(width, 88.0),
-        );
-        let p = theme::palette(ui.ctx());
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
-            egui::Frame::new()
-                .fill(p.card)
-                .stroke((1.0, p.border))
-                .corner_radius(8)
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_width(width - 24.0);
-                    ui.label(egui::RichText::new("Terminal exited").size(13.5).strong());
-                    ui.label(egui::RichText::new(detail).size(12.0).weak());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::controls::primary_button(ui, true, "Restart").clicked() {
-                            self.retry = Some(true);
-                        }
-                        if crate::controls::ghost_button(ui, true, "Close").clicked() {
-                            self.retry = Some(false);
-                        }
-                    });
-                });
-        });
     }
 }
 

@@ -4,12 +4,10 @@ use super::{AgentLine, Desktop, Path, Tab, ThreadKey, egui};
 
 impl Desktop {
     pub(super) fn card_agents(&self, workspace: &Path) -> Vec<AgentLine> {
-        let Some(tabs) = self.benches.get(workspace) else {
-            return Vec::new();
-        };
+        let list = self.benches.get(workspace).map(|tabs| &tabs.list);
         let ttl = std::time::Duration::from_millis(self.settings.cache_ttl_ms);
         let mut rows = Vec::new();
-        for (tab, entry) in tabs.list.iter().enumerate() {
+        for (tab, entry) in list.into_iter().flatten().enumerate() {
             let Tab::Terminal(split) = entry else {
                 continue;
             };
@@ -58,6 +56,20 @@ impl Desktop {
                     )
                 }),
         );
+        rows.extend(self.unopened_in(workspace).filter_map(|row| {
+            let (label, status, unread) = self.unopened_words(row);
+            let line = AgentLine {
+                agent: row.agent?,
+                label,
+                status,
+                unread,
+                key: row.key,
+                markable: true,
+                terminal: None,
+                cache_left: None,
+            };
+            Some((usize::MAX, line))
+        }));
         // Stable sorting keeps the pane order of each split terminal tab.
         rows.sort_by_key(|(tab, _)| *tab);
         rows.into_iter().map(|(_, row)| row).collect()
@@ -78,16 +90,19 @@ impl Desktop {
         workspace: &Path,
         key: ThreadKey,
     ) {
-        let Some(tabs) = self.benches.get(workspace) else {
-            return;
-        };
+        let list = self.benches.get(workspace).map(|tabs| &tabs.list);
+        let closed;
         let (tab, conversation) = match key {
-            ThreadKey::Terminal(pane) => (tabs.list.iter().find(|tab| tab.has_session(pane)), None),
-            ThreadKey::Chat(id) => (
-                self.chat_index(workspace, id)
-                    .and_then(|at| tabs.list.get(at)),
-                Some(id),
+            ThreadKey::Terminal(pane) => (
+                list.into_iter().flatten().find(|tab| tab.has_session(pane)),
+                None,
             ),
+            ThreadKey::Chat(id) => {
+                closed = Tab::Conversation(id, String::new());
+                let open = self.chat_index(workspace, id);
+                let open = open.and_then(|at| list?.get(at));
+                (open.or(Some(&closed)), Some(id))
+            }
         };
         if let Some(tab) = tab {
             crate::toast::copy(

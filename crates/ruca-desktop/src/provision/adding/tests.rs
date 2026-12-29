@@ -195,8 +195,8 @@ fn a_bare_repository_is_opened_to_make_worktrees_of_it() -> io::Result<()> {
     let mcp = "MCP configs";
     for bare in [true, false] {
         let mut page = h.state().project_page(project.clone());
-        assert!(page.bare);
-        page.bare = bare;
+        assert_eq!(page.bare, Some(true));
+        page.bare = Some(bare);
         h.state_mut().page = crate::Page::Settings;
         h.state_mut().settings_project = Some(page);
         h.run_steps(3);

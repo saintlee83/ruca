@@ -165,7 +165,17 @@ pub(super) fn graph_response(
     variables: Value,
     token: Option<&str>,
 ) -> io::Result<Value> {
-    read_json(graph_request(base, query, operation, variables, token)?)
+    let reply = graph_request(base, query, operation, variables, token)?;
+    let headers = reply.headers().clone();
+    let reply: Value = read_json(reply)?;
+    // GitHub refuses this one with the status 200.
+    if matches!(
+        reply["errors"][0]["type"].as_str(),
+        Some("RATE_LIMITED" | "RATE_LIMIT")
+    ) {
+        super::limit::note(base, token, &headers);
+    }
+    Ok(reply)
 }
 
 pub(super) fn graph_request(
@@ -243,7 +253,7 @@ pub(super) fn graph_data(reply: Value) -> io::Result<Value> {
                 (K::PermissionDenied, GraphFailure::Forbidden)
             }
             Some("NOT_FOUND") => (K::NotFound, GraphFailure::NotFound),
-            Some("RATE_LIMITED") => (K::Other, GraphFailure::RateLimited),
+            Some("RATE_LIMITED" | "RATE_LIMIT") => (K::Other, GraphFailure::RateLimited),
             Some("undefinedField" | "GRAPHQL_VALIDATION_FAILED") => {
                 (K::InvalidInput, GraphFailure::Schema)
             }

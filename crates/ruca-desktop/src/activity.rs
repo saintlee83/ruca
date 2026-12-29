@@ -4,6 +4,7 @@
 mod inbox;
 mod native;
 mod notes;
+mod unopened;
 mod view;
 use crate::Desktop;
 use crate::controls;
@@ -17,6 +18,7 @@ pub(crate) use inbox::Inbox;
 pub(crate) use notes::Notes;
 use ruca_sessions::Uuid;
 use std::path::PathBuf;
+pub(crate) use unopened::{Row, Unopened};
 
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) enum ThreadKey {
@@ -114,6 +116,21 @@ impl Desktop {
             self.native_threads(None)
                 .filter_map(|(row, has_turn)| has_turn.then_some(row)),
         );
+        found.extend(self.unopened_agents().map(|(workspace, agent, row)| {
+            let (title, status, unread) = self.unopened_words(row);
+            Thread {
+                workspace: workspace.to_owned(),
+                // After those with a tab.
+                tab: usize::MAX,
+                key: row.key,
+                agent,
+                title,
+                status,
+                unread,
+                quiet_since: row.changed,
+                at: Some(row.at),
+            }
+        }));
         found.sort_by(|a, b| a.workspace.cmp(&b.workspace).then(a.tab.cmp(&b.tab)));
         found
     }
@@ -130,7 +147,9 @@ impl Desktop {
             })
             .flatten()
             .filter(|t| t.running_agent().is_some() && self.inbox.unread(t));
-        terminals.count() + self.unread_chats()
+        let unopened = self.unopened_agents();
+        let unopened = unopened.filter(|(.., row)| self.unopened_words(row).2);
+        terminals.count() + self.unread_chats() + unopened.count()
     }
 
     /// Whether the keys of Find are for the search of the list, which can be hidden.
@@ -417,6 +436,7 @@ impl Desktop {
                             ui.close();
                         }
                         if let ThreadKey::Terminal(id) = thread.key
+                            && self.shows_terminal(&thread.workspace, id)
                             && ui.button("Preview terminal").clicked()
                         {
                             crate::terminal::preview::open(ui.ctx(), &thread.workspace, id);
@@ -679,6 +699,7 @@ impl Desktop {
                     seen(&mut self.inbox.native, *chat);
                 }
             }
+            self.unopened.read(&panes);
             self.inbox
                 .marked_unread
                 .retain(|pane| !panes.contains(pane));

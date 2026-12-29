@@ -153,13 +153,16 @@ impl Choosing {
             let (store, scope) = (store.clone(), scope.map(Path::to_owned));
             self.error = None;
             self.busy = true;
+            let ctx = ui.ctx().clone();
             self.job = Some(Job::start(ui.ctx(), move || {
                 let scope = scope.as_deref();
                 match choice {
                     Choice::Automatic => store.select_account_for(Service::Github, None, scope),
                     Choice::Account(name) => store.choose_github_account(&name, scope),
                     Choice::Login(user) => store.choose_gh_login(&user, scope),
-                }
+                }?;
+                crate::github_refresh::signed_in(&ctx, scope);
+                Ok(())
             }));
         }
         if let Some(error) = &self.error {

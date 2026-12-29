@@ -45,11 +45,26 @@ enum Ask {
     Open(AttachedWorktree),
 }
 
+/// Which folder is at `path`, or that its disk does not answer.
+fn owner(path: &Path) -> io::Result<Option<Handle>> {
+    let at = path.to_owned();
+    ruca_workspace::reach::within(path, move || Handle::from_path(at).ok())
+}
+
 impl Panel {
     /// A catalog refresh reopens the explorer even when the user stayed in
     /// the same folder. Retain the choice only for that directory and grant.
     pub(crate) fn revisit(&mut self, store: &Store, path: &Path) -> bool {
-        let owner = Handle::from_path(path).ok();
+        let Ok(owner) = owner(path) else {
+            // A disk that does not answer says nothing about another folder there.
+            let retained = self.path.as_deref() == Some(path);
+            if !retained {
+                *self = Self::default();
+            }
+            self.path = Some(path.to_owned());
+            self.refresh = true;
+            return retained;
+        };
         let same = self.path.as_deref() == Some(path) && owner.is_some() && self.owner == owner;
         let known = self
             .snapshot
@@ -129,7 +144,7 @@ impl Panel {
         let path = path.to_owned();
         if self.path.as_ref() != Some(&path) {
             *self = Self::default();
-            self.owner = Handle::from_path(&path).ok();
+            self.owner = owner(&path).ok().flatten();
         }
         self.path = Some(path.clone());
         self.refresh = false;
