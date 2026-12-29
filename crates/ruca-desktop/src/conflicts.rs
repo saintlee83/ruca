@@ -332,13 +332,17 @@ impl Shown {
         Ok((shown, opened))
     }
 
+    /// A folder is in its place, which has to go before anything is decided.
+    fn replaced(&self) -> bool {
+        self.stamp.is_some() && !self.present
+    }
+
     /// Whether this can settle the conflict, as far as it does not depend on the file's text.
     fn allows(&self, choice: Resolution) -> bool {
         self.conflict.as_ref().is_some_and(|conflict| {
             !conflict.submodule
                 && ruca_workspace::comparison::file::valid_path(&self.path)
-                // A folder is in its place.
-                && (self.present || self.stamp.is_none())
+                && !self.replaced()
                 && choice.allowed_for(conflict.code, self.present)
         })
     }
@@ -366,7 +370,7 @@ impl Shown {
         let conflict = self
             .conflict
             .as_ref()
-            .filter(|conflict| !conflict.submodule);
+            .filter(|conflict| !conflict.submodule && !self.replaced());
         match conflict.map(|conflict| conflict.code) {
             Some("DU") => {
                 return format!(

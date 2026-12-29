@@ -863,6 +863,15 @@ fn every_open_file_of_a_name_is_in_the_plus_menu_and_going_up_shows_the_field() 
         settle(&mut h);
         assert_eq!(field(&h) == whole, seen, "{key:?}");
     }
+    // The marked one of the six is the one that opens.
+    for _ in 0..2 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(1);
+    }
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    let front = h.state().benches[&workspace].front().map(Tab::key);
+    assert_eq!(front, Some(Tab::File((&names[2]).into()).key()));
     Ok(())
 }
 

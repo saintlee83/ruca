@@ -215,6 +215,7 @@ fn a_folder_where_the_file_was_has_to_go_before_anything_is_decided() {
     let mut h = page(root.path(), &repo);
     wait(&mut h, "move the folder away or give it another name");
     assert!(h.query_by_label("Keep deleted").is_none());
+    assert!(h.query_by_label_contains("Decide whether").is_none());
     fs::rename(repo.join("file"), repo.join("folder")).unwrap();
     h.get_by_label("Refresh").click();
     wait(&mut h, "Keep deleted");

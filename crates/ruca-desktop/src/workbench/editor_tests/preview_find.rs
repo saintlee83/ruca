@@ -65,6 +65,32 @@ fn preview_find_counts_visible_occurrences_and_preserves_literal_backticks() -> 
     Ok(())
 }
 
+#[test]
+fn preview_find_marks_a_word_written_in_parts_in_its_place() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let apart = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+    let body = format!("한글\n\nx {apart}\n\ncafe\u{301}\n");
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("guide.md", &body)],
+        false,
+    )?;
+    click_source(&mut h, "guide.md");
+    toggle(&mut h);
+    text_query(&mut h, "한글");
+    h.get_by_label("1/2");
+    enter(&mut h, false);
+    h.get_by_label("2/2");
+    let line = h.get_by_label(&format!("x {apart}")).rect();
+    let marks = selected(&h);
+    assert_eq!(marks.len(), 1);
+    assert!(line.y_range().contains(marks[0].center().y));
+    assert!(marks[0].left() > line.left() + 4. && marks[0].right() <= line.right() + 2.);
+    text_query(&mut h, "CAFÉ");
+    h.get_by_label("1/1");
+    Ok(())
+}
+
 fn file_id(h: &Window, name: &str) -> egui::Id {
     editor_view::id(h.state().workspace.as_ref().unwrap(), Path::new(name))
 }

@@ -2626,6 +2626,14 @@ impl Review {
                                             worktree.join(&target),
                                             |path| path.symlink_metadata().is_ok(),
                                         );
+                                        // The review says what to do about one in its place.
+                                        let folder = present && crate::watch::known(
+                                            ui.ctx(),
+                                            worktree,
+                                            "folder",
+                                            worktree.join(&target),
+                                            |path| path.symlink_metadata().is_ok_and(|m| m.is_dir()),
+                                        );
                                         let choices = [
                                             (
                                                 Resolution::MarkResolved,
@@ -2643,7 +2651,7 @@ impl Review {
                                         ];
                                         for (resolution, icon, verb, how) in choices {
                                             let label = format!("{verb} {name} {how}");
-                                            if resolution.allowed_for(letters, present)
+                                            if !folder && resolution.allowed_for(letters, present)
                                                 && controls::small_icon_button(
                                                     &mut actions,
                                                     icon,

@@ -254,7 +254,7 @@ impl Display {
             for band in plan.bands.iter().filter(|band| band.removed) {
                 let text = plan.lines.original(&self.original, band.old);
                 let (mut byte, mut column) = (0, 0);
-                for m in pattern.find_iter(text).filter(|m| !m.is_empty()) {
+                for m in find.matches(&pattern, text) {
                     column += text[byte..m.start()].chars().count();
                     let start = column;
                     column += m.as_str().chars().count();

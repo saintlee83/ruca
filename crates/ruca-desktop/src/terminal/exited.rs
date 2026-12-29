@@ -13,7 +13,10 @@ pub(super) fn card(ui: &mut Ui, id: Id, pane: Rect, exit: &str) -> Option<bool> 
         None => exit.to_owned(),
     };
     // Nested splits can leave less room than the card's margins and its text need.
-    let small = pane.width() < 240.0 || pane.height() < 140.0;
+    let widest = (pane.width() - 56.0).clamp(0.0, 424.0);
+    let text = theme::sans(12.0);
+    let text = (ui.painter()).layout(detail.clone(), text, egui::Color32::PLACEHOLDER, widest);
+    let small = pane.width() < 240.0 || pane.height() < 125.0 + text.size().y;
     let (outside, inside) = if small { (4.0, 8) } else { (16.0, 12) };
     let width = (pane.width() - 2.0 * outside).clamp(24.0, 448.0);
     let room = (width - 2.0 * f32::from(inside)).max(0.0);
@@ -34,7 +37,9 @@ pub(super) fn card(ui: &mut Ui, id: Id, pane: Rect, exit: &str) -> Option<bool> 
                 ui.set_width(room);
                 let title = ui.label(RichText::new("Terminal exited").size(13.5).strong());
                 if small {
-                    controls::say_label(&title, ui, &format!("Terminal exited. {detail}"));
+                    let all = format!("Terminal exited. {detail}");
+                    ui.ctx()
+                        .accesskit_node_builder(title.id, |node| node.set_value(all));
                     title.on_hover_text(detail);
                 } else {
                     ui.label(RichText::new(detail).size(12.0).weak());
@@ -70,20 +75,25 @@ mod tests {
 
     #[test]
     fn both_buttons_of_the_card_are_inside_a_pane_of_any_size() {
-        for (wide, tall) in [
-            (100., 300.),
-            (130., 300.),
-            (250., 300.),
-            (700., 300.),
-            (400., 90.),
+        let long = "The program could not be started, as its folder is gone. ".repeat(4);
+        for (wide, tall, exit, small) in [
+            (100., 300., "exit 1", true),
+            (100., 120., "exit 1", true),
+            (130., 300., "exit 1", true),
+            (250., 300., "exit 1", false),
+            (250., 150., &long, true),
+            (250., 300., &long, false),
+            (700., 300., "exit 1", false),
+            (400., 90., "exit 1", true),
         ] {
+            let exit = exit.to_owned();
             let mut h = Harness::builder().with_size(vec2(wide, tall)).build_state(
-                |ctx, again: &mut Option<bool>| {
+                move |ctx, again: &mut Option<bool>| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
                             let pane = ui.max_rect();
-                            *again = card(ui, Id::new("card"), pane, "exit 1").or(*again);
+                            *again = card(ui, Id::new("card"), pane, &exit).or(*again);
                         });
                 },
                 None,
@@ -97,6 +107,11 @@ mod tests {
                 assert!(pane.contains_rect(button), "{wide}x{tall}: {button}");
             }
             assert!(!restart.intersects(close), "{wide}x{tall}");
+            let title = h.get_by_label_contains("Terminal exited").rect();
+            assert!(pane.contains_rect(title), "{wide}x{tall}: {title}");
+            // Where there is no room for the reason, a screen reader still has it.
+            let whole = h.query_by_label_contains("Terminal exited. The ");
+            assert_eq!(whole.is_some(), small, "{wide}x{tall}");
             h.get_by_label("Close").click();
             h.run_steps(2);
             assert_eq!(*h.state(), Some(false));
