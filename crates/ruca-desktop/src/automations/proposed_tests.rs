@@ -98,5 +98,40 @@ fn all_that_would_run_is_read_before_the_switch() -> io::Result<()> {
     read_again(&mut h);
     h.get_by_label("Changed from the command line, not switched on since.");
     h.get_by_label("Delete all");
+    let mine = h.state().sessions.chats()?;
+    mine.switch_on_proposed(&now(&h), &h.state().automations.began.clone().unwrap().1)?;
+    read_again(&mut h);
+    assert!(h.query_by_label("Permissions").is_none());
+
+    // In the smallest window too, all of it is within reach.
+    let far = format!("Look{}Delete some", "\n".repeat(50));
+    save(&h, Save::Propose(Some(&now(&h))), &far)?;
+    h.set_size(egui::vec2(380., 240.));
+    read_again(&mut h);
+    for text in [
+        "check --all",
+        "Look\n⟨49 empty lines⟩\nDelete some",
+        "Switch on",
+    ] {
+        h.get_by_label(text).scroll_to_me();
+        h.run_steps(4);
+        let at = h.get_by_label(text).rect();
+        assert!(at.left() >= 0. && at.right() <= 380., "{text} {at:?}");
+        assert!(at.top() >= 0. && at.bottom() <= 240., "{text} {at:?}");
+    }
     Ok(())
+}
+
+#[test]
+fn a_gap_does_not_move_the_rest_out_of_view() {
+    let plain = "One\n\n\n  two   three";
+    assert_eq!(whole(plain), plain);
+    let far = format!("One{}  Delete it", "\n".repeat(10_000));
+    assert_eq!(whole(&far), "One\n⟨9999 empty lines⟩\n  Delete it");
+    // Neither blanks that wrap nor ones that Unicode does not call blank.
+    for blank in [' ', '\u{3000}', '\u{2800}'] {
+        let far = format!("One{}Delete it", blank.to_string().repeat(500));
+        assert_eq!(whole(&far), "One\n⟨500 blank characters⟩\nDelete it");
+    }
+    assert!(whole(&"\u{200B}\n".repeat(9)).starts_with("⟨U+200B⟩"));
 }

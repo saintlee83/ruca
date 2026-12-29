@@ -43,7 +43,8 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     Ok(())
 }
 
-/// What `schedule_proposals.made` says.
+/// What `schedule_proposals.made` says: 0 for a change, 1 for a new one, 2 for a new one that its
+/// user edited since.
 pub(super) fn stored(made: Option<bool>) -> Option<Proposed> {
     made.map(|made| match made {
         true => Proposed::Created,
@@ -63,6 +64,17 @@ impl Chats {
             .execute(
                 "INSERT OR IGNORE INTO schedule_proposals(schedule,made) VALUES(?,?)",
                 params![schedule.to_string(), made],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Its user edited it in the window, so no command may remove it any more. It still waits.
+    pub(super) fn keep_edited(&self, schedule: Uuid) -> io::Result<()> {
+        self.db
+            .execute(
+                "UPDATE schedule_proposals SET made=2 WHERE schedule=? AND made=1",
+                [schedule.to_string()],
             )
             .map_err(db_err)?;
         Ok(())
@@ -102,13 +114,21 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
-    /// Removes an automation that the command line made and nobody switched on.
+    /// Removes an automation that the command line made and its user neither edited nor switched on.
     pub fn remove_proposed(&self, read: &Schedule) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        if self.checked_schedule(read)?.proposed != Some(Proposed::Created) {
+        self.checked_schedule(read)?;
+        let removable: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schedule_proposals WHERE schedule=? AND made=1)",
+                [read.id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !removable {
             return Err(denied(
-                "Only an automation that the command line made and that was never switched on can be removed here. Its user deletes this one in Ruca: Automations, a right-click on its name, Delete.",
+                "Only an automation that the command line made and that its user neither edited nor switched on can be removed here. Its user deletes this one in Ruca: Automations, a right-click on its name, Delete.",
             ));
         }
         self.delete_schedule(read.id)?;

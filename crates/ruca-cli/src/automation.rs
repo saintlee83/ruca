@@ -55,8 +55,8 @@ pub enum Action {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
         limit: u16,
     },
-    /// Remove an automation that was created here and never switched on. Its user deletes others in
-    /// Ruca's window.
+    /// Remove an automation that was created here and that its user neither edited nor switched on.
+    /// Its user deletes others in Ruca's window.
     #[command(visible_alias = "delete")]
     Remove { id: Uuid },
 }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const WORKSPACE_BOT: &str = "Automations";
 const WORKSPACE_PURPOSE: &str = "Runs this workspace's automations.";
 
-fn workspace_helper(role: &bots::Role) -> bool {
+pub(in crate::chat) fn workspace_helper(role: &bots::Role) -> bool {
     role.name == WORKSPACE_BOT
         && role.purpose == WORKSPACE_PURPOSE
         && role.watches.is_none()
@@ -314,6 +314,8 @@ impl Chats {
         self.store_local_zone(&id.to_string(), local_zone)?;
         if proposed {
             self.propose(id, original.is_none())?;
+        } else {
+            self.keep_edited(id)?;
         }
         let saved = self.schedule_by_id(id)?;
         tx.commit().map_err(db_err)?;

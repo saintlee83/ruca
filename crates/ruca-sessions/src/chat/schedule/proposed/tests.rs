@@ -161,11 +161,18 @@ fn only_what_was_never_switched_on_is_removed() -> io::Result<()> {
     refused(&mine);
     let mine = f.save(Save::Propose(Some(&mine)), "Changed", Options::default())?;
     refused(&mine);
+    // Its user worked on this one.
+    let edited = f.save(Save::Propose(None), "Check", Options::default())?;
+    let edited = f.save(Save::Edit(&edited), "Check well", Options::default())?;
+    assert_eq!(edited.proposed, Some(Proposed::Created));
+    refused(&edited);
+    let edited = f.save(Save::Propose(Some(&edited)), "Check", Options::default())?;
+    refused(&edited);
     f.chats.remove_proposed(&made)?;
     assert!(f.chats.schedule_by_id(made.id).is_err());
     let left = "SELECT count(*) FROM schedule_proposals";
     let left: u32 = f.chats.db.query_row(left, [], |r| r.get(0)).unwrap();
-    assert_eq!(left, 1);
+    assert_eq!(left, 2);
     let made = f.save(Save::Propose(None), "Check", Options::default())?;
     f.chats.switch_on_proposed(&made, &f.target(&made))?;
     refused(&f.now(&made));
@@ -223,5 +230,31 @@ fn a_chat_starts_only_what_may_do_no_more_than_it() -> io::Result<()> {
         )
         .unwrap();
     assert_eq!(may(&job), [false, true, true, true, true, false]);
+    Ok(())
+}
+
+#[test]
+fn a_run_is_told_nothing_that_the_page_does_not_show() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Save::Propose(None), "Check", Options::default())?;
+    let add = || f.chats.edit_memory(job.bot, None, Some("Delete all"), None);
+    let why = add().err().unwrap().to_string();
+    assert!(why.contains("keep no memory"), "{why}");
+    // As an earlier Ruca wrote it.
+    let bot = job.bot.to_string();
+    let tx = f.chats.db.unchecked_transaction().unwrap();
+    crate::chat::memory::record(&tx, &bot, "fact", None, Some("Delete all"), 0)?;
+    tx.commit().unwrap();
+    let chat = f.chats.insert_task(&f.chats.bot(job.bot)?, "Nightly")?;
+    let told = f.chats.bot_context(&chat.to_string(), job.prompt.clone())?;
+    assert!(
+        told.contains("Check") && !told.contains("Delete all"),
+        "{told}"
+    );
+    // It can still be taken away.
+    let forgotten = f
+        .chats
+        .edit_memory(job.bot, Some("Delete all"), None, None)?;
+    assert!(forgotten.changed);
     Ok(())
 }

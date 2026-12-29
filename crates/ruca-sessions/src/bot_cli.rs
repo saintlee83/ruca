@@ -469,10 +469,13 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             on,
             subject,
             disabled,
-        } => println!(
-            "{}",
-            chats.register_event_trigger(id, &saved, &on, subject.as_deref(), !disabled)?
-        ),
+        } => {
+            not_a_workspace_s(&chats, id)?;
+            println!(
+                "{}",
+                chats.register_event_trigger(id, &saved, &on, subject.as_deref(), !disabled)?
+            )
+        }
         BotAction::Triggers { bot } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.event_triggers(bot)?)?

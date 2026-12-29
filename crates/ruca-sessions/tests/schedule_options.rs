@@ -387,6 +387,15 @@ fn the_command_line_changes_one_option_and_keeps_the_others() -> io::Result<()> 
             "--every-seconds",
             "60",
         ],
+        &[
+            "bot",
+            "trigger",
+            &job.bot.to_string(),
+            "--saved",
+            "x",
+            "--on",
+            "webhook.call",
+        ],
     ] {
         let out = f.ruca().args(args).output()?;
         let why = String::from_utf8_lossy(&out.stderr);

@@ -573,8 +573,13 @@ impl Chats {
             [chat],|r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
         match bot {
             Some((id, role)) => {
-                Ok(serde_json::from_str::<Role>(&role)?
-                    .context(&prompt, &self.memory_context(&id)?))
+                let role: Role = serde_json::from_str(&role)?;
+                // The Automations page shows its user what such a run is told, and has no facts.
+                let facts = match schedule::local::workspace_helper(&role) {
+                    true => Vec::new(),
+                    false => self.memory_context(&id)?,
+                };
+                Ok(role.context(&prompt, &facts))
             }
             None => Ok(prompt),
         }

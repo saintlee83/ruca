@@ -17,6 +17,7 @@ use crate::controls;
 use crate::settings::worktree_base::short;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
+use regex::{Captures, Regex};
 use ruca_sessions::Uuid;
 use ruca_sessions::chat::schedule::{
     Pause, PauseReason, Proposed, Run, Schedule, Trouble, WaitingRun, local::BotTarget,
@@ -25,6 +26,7 @@ use ruca_sessions::chat::{Chats, Provider};
 use ruca_workspace::simplified_path;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// How often due automations are looked for.
@@ -336,6 +338,25 @@ fn proposal(proposed: Proposed) -> &'static str {
         Proposed::Created => "Created from the command line, not switched on yet.",
         Proposed::Changed => "Changed from the command line, not switched on since.",
     }
+}
+
+/// `raw` as it has to be read before the switch: hidden characters as codes, and no gap that
+/// moves the rest out of view.
+fn whole(raw: &str) -> String {
+    static GAP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\s\x{2800}]{4,}").expect("a valid pattern"));
+    GAP.replace_all(&reveal(raw), |gap: &Captures| {
+        let gap = &gap[0];
+        let (lines, blanks) = (gap.matches('\n').count(), gap.chars().count());
+        match gap.rsplit_once('\n') {
+            Some((_, indent)) if lines > 3 && indent.chars().count() < 60 => {
+                format!("\n⟨{} empty lines⟩\n{indent}", lines - 1)
+            }
+            _ if lines > 3 || blanks >= 60 => format!("\n⟨{blanks} blank characters⟩\n"),
+            _ => gap.to_owned(),
+        }
+    })
+    .into_owned()
 }
 
 fn place(path: &Path) -> String {
@@ -668,16 +689,20 @@ impl Desktop {
                         .id_salt(("automation-details", row.schedule.id))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            let words = |text: &str| match proposed {
+                                Some(_) => whole(text),
+                                None => reveal(text),
+                            };
                             let detail = |ui: &mut Ui, title: &str, value: String| {
                                 ui.label(RichText::new(title).size(11.5).color(p.muted_foreground));
-                                let shown = ui.label(RichText::new(reveal(&value)).size(13.0));
+                                let shown = ui.label(RichText::new(words(&value)).size(13.0));
                                 ui.add_space(4.0);
                                 shown
                             };
                             // All that would run is in view before the switch, not on hover only.
                             let command = |ui: &mut Ui, text: &str| {
                                 if proposed.is_some() {
-                                    let text = RichText::new(reveal(text)).font(theme::mono(12.));
+                                    let text = RichText::new(words(text)).font(theme::mono(12.));
                                     ui.add(egui::Label::new(text).wrap());
                                     ui.add_space(4.0);
                                 }
@@ -706,7 +731,12 @@ impl Desktop {
                             };
                             detail(ui, "Workspace", folder);
                             if let Some(new_run) = &row.schedule.new_run {
-                                let base = new_run.base.as_deref().map_or("Project default", short);
+                                // A local branch can be named as a remote one.
+                                let named = |base| match proposed {
+                                    Some(_) => base,
+                                    None => short(base),
+                                };
+                                let base = new_run.base.as_deref().map_or("Project default", named);
                                 detail(ui, "New run", format!("New worktree from {base}"));
                                 match &row.schedule.options.setup {
                                     Some(setup) => {
@@ -718,12 +748,14 @@ impl Desktop {
                                 }
                             }
                             detail(ui, "Agent", format!("{:?}", row.provider));
-                            let permissions = if row.asks {
-                                "Ask for approval"
-                            } else {
-                                "The agent's own settings"
-                            };
-                            detail(ui, "Permissions", permissions.into());
+                            if proposed.is_some() {
+                                let permissions = if row.asks {
+                                    "Ask for approval"
+                                } else {
+                                    "The agent's own settings"
+                                };
+                                detail(ui, "Permissions", permissions.into());
+                            }
                             detail(ui, "Next run", next_run(row, now));
                             ui.weak(RichText::new(next_run_time(row, now)).size(11.5));
                             let options = &row.schedule.options;
@@ -753,7 +785,7 @@ impl Desktop {
                             }
                             ui.add_space(8.0);
                             ui.label(RichText::new("Prompt").size(11.5).color(p.muted_foreground));
-                            ui.label(RichText::new(reveal(&row.schedule.prompt)).size(12.5));
+                            ui.label(RichText::new(words(&row.schedule.prompt)).size(12.5));
                             if changed {
                                 ui.add_space(12.0);
                                 ui.colored_label(p.status_warning, CHANGED);
