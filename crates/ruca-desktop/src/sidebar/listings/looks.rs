@@ -276,7 +276,11 @@ impl Desktop {
             return false;
         }
         if open {
-            self.keep_open_workspace(project, row);
+            if let Some(path) = self.keep_open_workspace(project, &mut row.workspaces, &row.archived) {
+                row.archived.retain(|w| w.path != path);
+                row.left_out.missing.retain(|r| r.workspace.path != path);
+                row.details.insert(path, Default::default());
+            }
             self.workspaces.clone_from(&row.workspaces);
             self.archived.clone_from(&row.archived);
             self.metadata.clone_from(&row.metadata);
@@ -284,28 +288,32 @@ impl Desktop {
         true
     }
 
-    /// The workspace in front does not go while somebody may type in it. It leaves the list once
-    /// another one is opened, or with Refresh projects.
-    fn keep_open_workspace(&mut self, project: &Path, row: &mut Listing) {
-        let is_open = |w: &Workspace| self.workspace.as_ref() == Some(&w.path);
-        if let Some(at) = self.workspaces.iter().position(is_open)
-            && !row.workspaces.iter().any(is_open)
-        {
-            let open = self.workspaces[at].clone();
-            let told = matches!(&self.readings.looks.kept, Some((_, path)) if *path == open.path);
-            if !told && !row.archived.iter().any(is_open) {
-                self.error = Some(format!(
-                    "The workspace {} was removed. Its tabs and terminals stay until you open \
-                     another one.",
-                    open.path.display()
-                ));
-            }
-            row.archived.retain(|w| !is_open(w));
-            (row.left_out.missing).retain(|row| !is_open(&row.workspace));
-            self.readings.looks.kept = Some((project.to_owned(), open.path.clone()));
-            row.details.insert(open.path.clone(), Default::default());
-            row.workspaces.insert(at.min(row.workspaces.len()), open);
+    /// A background read must not move the next keystroke to a different terminal.
+    /// An explicit deletion already removed the old row in let_go.
+    pub(super) fn keep_open_workspace(
+        &mut self,
+        project: &Path,
+        workspaces: &mut Vec<Workspace>,
+        archived: &[Workspace],
+    ) -> Option<PathBuf> {
+        let open = self.workspace.as_ref()?;
+        let is_open = |w: &Workspace| w.path == *open;
+        let kept = &mut self.readings.looks.kept;
+        if workspaces.iter().any(is_open) {
+            kept.take_if(|(_, path)| path == open);
+            return None;
         }
+        let at = self.workspaces.iter().position(is_open)?;
+        if !matches!(kept, Some((_, path)) if path == open) && !archived.iter().any(is_open) {
+            self.error = Some(format!(
+                "The workspace {} was removed. Its tabs and terminals stay until you open \
+                 another one.",
+                open.display()
+            ));
+        }
+        *kept = Some((project.to_owned(), open.clone()));
+        workspaces.insert(at.min(workspaces.len()), self.workspaces[at].clone());
+        Some(open.clone())
     }
 }
 

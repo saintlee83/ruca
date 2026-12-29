@@ -291,6 +291,38 @@ fn a_look_shows_nothing_that_ruca_is_still_making() -> io::Result<()> {
 }
 
 #[test]
+fn reading_the_rows_again_never_redirects_terminal_input_to_main() -> io::Result<()> {
+    let mut f = Fixture::new()?;
+    let project = f.root.join("open");
+    let topic = f.root.join("open-topic");
+    f.app.select_workspace(topic.clone());
+    f.app.saves.clear();
+    // No shell runs. The session still identifies the tab that would receive the next key.
+    assert!(f.app.sessions.start(&topic, &[], &topic).is_err());
+    let id = f.app.sessions.list()?.remove(0).id;
+    let terminal = Terminal::attach(f.app.sessions.open(id)?)?;
+    let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(terminal))], 0);
+    f.app.benches.insert(topic.clone(), tabs);
+    git(&project, &["worktree", "remove", "--force", "../open-topic"])?;
+    for first in [true, false] {
+        // As when an automation creates a worktree of its own.
+        f.app.rows_stale = true;
+        f.app.listings_stale = true;
+        f.until(|app| !app.rows_stale && app.rows_job.is_none() && app.readings.idle());
+        assert_eq!(f.app.workspace.as_ref(), Some(&topic));
+        assert!(matches!(f.app.front_tab(), Some(Tab::Terminal(Split::Leaf(pane))) if pane.id() == id));
+        assert!(f.app.next.is_none());
+        assert_eq!(f.cards("open"), pairs(&[("open", "main"), ("open-topic", "open-topic")]));
+        assert_eq!(f.app.error.take().is_some_and(|s| s.contains("open-topic was removed")), first);
+    }
+    f.app.select_workspace(project.clone());
+    f.app.saves.clear();
+    f.rest();
+    assert_eq!(f.cards("open"), pairs(&[("open", "main")]));
+    Ok(())
+}
+
+#[test]
 fn the_open_workspace_stays_with_its_text_until_another_one_is_opened() -> io::Result<()> {
     let mut f = Fixture::new()?;
     let topic = f.root.join("open-topic");
