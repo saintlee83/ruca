@@ -1,7 +1,7 @@
 //! The pull requests of some branches: those of a fork in the original project, or a repository's
 //! own that its lists end before. One question asks for all of them, as the lists can be thousands
 //! long.
-use super::{Branch, Finished, Linked, Reviews, Standing, name};
+use super::{Branch, Finished, Linked, Reviews, Silence, Standing, name};
 use crate::github::{
     PullRequest, badges, invalid,
     manage::{graph_data, graph_response},
@@ -62,6 +62,13 @@ pub(super) fn read(
     let mut reply = graph_response(base, &query, None, variables, token)?;
     // A linked one that is gone, or checks this sign-in may not see, take only themselves away.
     if let Some(errors) = reply.get_mut("errors").and_then(Value::as_array_mut) {
+        // But GitHub can also have no time or a fault for one of them.
+        let fault = |error: &Value| {
+            let whole = error["path"].as_array().is_some_and(|path| path.len() == 2);
+            let kind = error["type"].as_str().unwrap_or_default();
+            whole && !matches!(kind, "NOT_FOUND" | "FORBIDDEN" | "INSUFFICIENT_SCOPES")
+        };
+        found.silence = errors.iter().any(fault).then(|| Silence::new(None));
         errors.retain(|error| match error["path"].as_array().map(Vec::as_slice) {
             Some([whole]) => whole == "upstream",
             Some([_, _, ..]) => false,
@@ -88,6 +95,7 @@ pub(super) fn read(
     };
     // The default branch goes on after each pull request.
     let default = &data["fork"]["defaultBranchRef"]["name"];
+    found.default_branch = default.as_str().map(str::to_owned);
     let mut answered = vec![];
     for (at, (branch, _)) in branches.iter().take(MOST).enumerate() {
         // GitHub can leave one out with an error of its own.

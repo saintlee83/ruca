@@ -1,10 +1,12 @@
 //! Refresh visible GitHub reads once when the window comes back. Sample the
 //! window even on other pages so panes don't need timers or background polls.
 use eframe::egui::{Context, Id};
+use ruca_workspace::github::pull_details::{Revision, lifecycle::Standing};
 use std::path::{Path, PathBuf};
 
 const ID: &str = "github-window-presence";
 const MERGED: &str = "github-merged-project";
+const SIGN_IN: &str = "github-sign-in-chosen";
 const MIN_AGE: f64 = 15.;
 
 #[derive(Clone, Copy, Default)]
@@ -25,14 +27,26 @@ pub(crate) fn observe(ctx: &Context) -> bool {
     })
 }
 
+/// How a pull request stands since a change that GitHub confirmed.
+pub(crate) type Confirmed = Option<(Revision, Standing)>;
+
 /// The project a merge was just sent from, for the sidebar and the
 /// Checks panel, which read GitHub on their own. Safe to call from a worker.
-pub(crate) fn merged(ctx: &Context, project: &Path) {
-    ctx.data_mut(|d| d.insert_temp(Id::new(MERGED), project.to_owned()));
+pub(crate) fn merged(ctx: &Context, project: &Path, confirmed: Confirmed) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(MERGED), (project.to_owned(), confirmed)));
 }
 
-pub(crate) fn take_merged(ctx: &Context) -> Option<PathBuf> {
+pub(crate) fn take_merged(ctx: &Context) -> Option<(PathBuf, Confirmed)> {
     ctx.data_mut(|d| d.remove_temp(Id::new(MERGED)))
+}
+
+/// Another sign-in was chosen, for one project or for all. Safe to call from a worker.
+pub(crate) fn signed_in(ctx: &Context, project: Option<&Path>) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(SIGN_IN), project.map(Path::to_owned)));
+}
+
+pub(crate) fn take_signed_in(ctx: &Context) -> Option<Option<PathBuf>> {
+    ctx.data_mut(|d| d.remove_temp(Id::new(SIGN_IN)))
 }
 
 #[derive(Default)]
