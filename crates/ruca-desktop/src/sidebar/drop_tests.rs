@@ -547,6 +547,41 @@ fn pointer_scroll_exposes_a_distant_custom_status_and_keeps_the_grabbed_card() -
 }
 
 #[test]
+fn both_copies_of_a_pinned_card_follow_the_muted_paths() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    app.settings.cards.repeat_pinned = true;
+    let pinned = app
+        .workspaces
+        .iter()
+        .find(|w| w.branch.as_deref() == Some("pinned"))
+        .unwrap()
+        .path
+        .clone();
+    let muted = |app: &Desktop| {
+        let (rows, excluded) = app.list_rows();
+        let mut paths = Vec::new();
+        for section in app.card_sections(rows, &excluded) {
+            if let Section::Cards(_, cards) = section {
+                for ((_, w), card) in cards {
+                    if card.muted {
+                        paths.push(w.path.clone());
+                    }
+                }
+            }
+        }
+        paths
+    };
+    app.settings
+        .muted_workspaces
+        .push(pinned.join(".").display().to_string());
+    assert_eq!(muted(&app), [pinned.clone(), pinned]);
+    app.settings.muted_workspaces.clear();
+    assert!(muted(&app).is_empty());
+    Ok(())
+}
+
+#[test]
 fn ungrouped_cards_follow_pins_and_recent_activity_across_projects() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = fixture(root.path())?;

@@ -2,7 +2,7 @@
 //! Disclosure keys are independent across project, status and review views.
 use super::*;
 use ruca_workspace::github::sidebar::Reviews;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ReviewGroup {
@@ -214,6 +214,13 @@ impl Desktop {
         excluded: &[String],
     ) -> Vec<Section<'a>> {
         let mut buckets: BTreeMap<Lane, Cards<'_>> = BTreeMap::new();
+        // Look up each card once, even when most of the workspaces are muted.
+        let muted: HashSet<&Path> = self
+            .settings
+            .muted_workspaces
+            .iter()
+            .map(Path::new)
+            .collect();
         let group = self.settings.view.group;
         let mut parents = BTreeMap::new();
         for (index, project) in self.projects.iter().enumerate() {
@@ -230,11 +237,7 @@ impl Desktop {
             }
             for (w, mut card) in shown {
                 let meta = metadata.get(&w.path);
-                card.muted = self
-                    .settings
-                    .muted_workspaces
-                    .iter()
-                    .any(|m| Path::new(m) == w.path);
+                card.muted = muted.contains(w.path.as_path());
                 let key = self.sort_key(project, w, meta);
                 (card.working, card.unread) = (key.working, key.unread);
                 card.last_activity = key.latest;
