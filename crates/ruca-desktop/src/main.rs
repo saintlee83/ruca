@@ -4719,6 +4719,8 @@ mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(1);
+        // Saved off the UI thread.
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         let project = harness.state().project.clone().unwrap();
         let settings = harness.state().store.repo_settings(&project.path)?;
         assert_eq!(settings.base_ref.as_deref(), Some("feature"));
