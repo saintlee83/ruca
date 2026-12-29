@@ -20,6 +20,8 @@ mod pull;
 mod references;
 mod repo_settings;
 mod review;
+#[cfg(test)]
+mod skill_text;
 mod skills;
 mod worker;
 mod worktree_caller;

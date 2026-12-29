@@ -4,6 +4,8 @@ mod codex_plugins;
 mod installs;
 mod named;
 pub(crate) mod offers;
+mod own;
+pub(crate) use own::WORDS;
 pub(crate) mod places;
 mod plugin_sources;
 
@@ -102,6 +104,8 @@ pub(crate) struct Listing {
     levels: Vec<PathBuf>,
     /// Where a skill can be copied to, and who reads it there.
     targets: Vec<(Place, Vec<Provider>)>,
+    /// What each of those has of Ruca's own skill.
+    own: Vec<own::Seen>,
 }
 
 impl Listing {
@@ -342,6 +346,8 @@ fn listing(own: &Own, workspace: Option<&Path>) -> Listing {
         }
     }
     sort(&mut found);
+    let targets = found.targets.iter();
+    found.own = targets.map(|(place, _)| own::look(place)).collect();
     found
 }
 
@@ -360,6 +366,7 @@ pub(crate) struct Skills {
     /// The skills selected, by their SKILL.md, while in selection mode.
     picked: Option<BTreeSet<PathBuf>>,
     installs: Option<installs::Installs>,
+    ruca: own::OwnSkill,
     markdown: egui_commonmark::CommonMarkCache,
 }
 
@@ -420,6 +427,7 @@ impl Default for Skills {
             body: None,
             picked: None,
             installs: None,
+            ruca: Default::default(),
             markdown: Default::default(),
         }
     }
@@ -478,7 +486,7 @@ fn actions(ui: &mut Ui, skill: &Skill) -> Option<Action> {
 impl Skills {
     /// Whether Escape closes something on the page before it leaves the page.
     pub(crate) fn owns_escape(&self) -> bool {
-        self.open.is_some() || self.picked.is_some() || self.installs.is_some()
+        self.open.is_some() || self.picked.is_some() || self.installs.is_some() || self.ruca.open
     }
 
     /// Takes a finished scan, and starts one when the list is stale.
@@ -555,6 +563,8 @@ impl Desktop {
             picked.retain(|file| skills.iter().any(|s| s.file == *file));
         }
         let mut chosen: Option<(Action, Vec<&Skill>)> = None;
+        let seen = listed.map_or(&[][..], |l| &l.own[..]);
+        let own_shown = own::matches(&wanted, page.agent, targets);
         controls::toolbar_rows(ui, p.card, |ui| {
             let Some(picked) = &mut page.picked else {
                 ui.label(RichText::new("Skills").size(14.0).color(p.foreground));
@@ -606,6 +616,7 @@ impl Desktop {
             });
             let idle = page.open.is_none()
                 && page.installs.is_none()
+                && !page.ruca.open
                 && !egui::Popup::is_any_open(ui.ctx())
                 && !crate::focus::in_field(ui.ctx())
                 && ui.memory(|m| m.focused().is_none());
@@ -647,6 +658,13 @@ impl Desktop {
                         }
                         for why in unread {
                             ui.colored_label(p.destructive, format!("Could not read {why}"));
+                        }
+                        if own_shown {
+                            page.ruca.entry(ui, targets, seen);
+                        }
+                        let searched = !skills.is_empty() || !wanted.is_empty();
+                        if shown.is_empty() && own_shown && searched {
+                            return;
                         }
                         if shown.is_empty() && !skills.is_empty() {
                             controls::empty_state(
@@ -848,6 +866,17 @@ impl Desktop {
             Some(installs::Outcome::Added) => refresh = true,
             Some(installs::Outcome::Close) => page.installs = None,
             Some(installs::Outcome::Open) | None => {}
+        }
+        let done = page.ruca.show(ui.ctx(), targets, seen, &mut page.markdown);
+        if let Some((place, now)) = done {
+            // At once, also if the folders take long to be read again.
+            if let Some((.., listing)) = &mut page.listed {
+                let mut targets = listing.targets.iter();
+                if let Some(at) = targets.position(|(this, _)| *this == place) {
+                    listing.own[at] = now;
+                }
+            }
+            refresh = true;
         }
         if refresh {
             page.refresh(ui.ctx(), workspace.as_deref(), true);

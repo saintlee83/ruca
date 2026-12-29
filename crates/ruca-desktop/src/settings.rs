@@ -433,6 +433,7 @@ impl Pane {
                 "Line height" => "chat line height chat line spacing leading",
                 "Contrast" => "chat contrast",
                 "Width" => "chat width comfortable wide full",
+                "Show Skills button" => crate::skills::WORDS,
                 _ => "",
             };
             if !aliases.is_empty() && aliases.contains(wanted) {
@@ -2279,6 +2280,10 @@ impl Desktop {
             controls::switch_row(ui, &mut s.rail_tasks, "Show Tasks button");
             controls::switch_row(ui, &mut s.rail_automations, "Show Automations button");
             controls::switch_row(ui, &mut s.rail_skills, "Show Skills button");
+            quiet(
+                ui,
+                "The skills of your agents, and one that tells them about the ruca command.",
+            );
             controls::switch_row(ui, &mut s.rail_artifacts, "Show Artifacts button");
             // Orca's View > Status Bar.
             controls::switch_row(ui, &mut s.status_bar, "Status bar");

@@ -26,6 +26,14 @@ pub struct Contents {
 }
 
 impl Contents {
+    /// A skill that is only a SKILL.md.
+    pub(crate) fn of_doc(doc: Vec<u8>) -> Self {
+        Self {
+            entries: BTreeMap::from([("SKILL.md".into(), Some(doc))]),
+            executable: BTreeSet::new(),
+        }
+    }
+
     pub fn files(&self) -> usize {
         self.entries.values().flatten().count()
     }
