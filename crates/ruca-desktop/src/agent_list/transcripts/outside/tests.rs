@@ -34,8 +34,10 @@ impl Fixture {
     }
 
     fn sweep_most(&self, roots: &[Root], most: u64) -> (bool, bool) {
+        let copy = self.store.chats().unwrap().outside().unwrap();
+        let before = copy.map(|copy| copy.state().unwrap());
         let swept = sweep_most(&self.store, roots, &AtomicU64::new(0), most).unwrap();
-        (swept.whole, swept.changed)
+        (swept.whole, swept.state != before)
     }
 
     fn found(&self, query: &str) -> Vec<Row> {
@@ -417,6 +419,54 @@ fn the_oldest_sessions_go_when_the_copy_is_full() -> io::Result<()> {
     let found = f.found("ending");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].session, B);
+    Ok(())
+}
+
+#[test]
+fn what_another_window_does_with_the_copy_shows_in_this_one() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = window(temp.path())?;
+    let cwd = h.state().workspace.clone().unwrap();
+    let roots = vec![("claude", temp.path().join("claude"))];
+    claude(&roots[0].1, A, &cwd, "zebra one");
+    let sessions = h.state().sessions.clone();
+    sessions.chats()?.configure_vault_search(true)?;
+    let app = h.state_mut();
+    app.agent_list.scan.roots.clone_from(&roots);
+    app.activity = Activity::Agents;
+    app.agent_search = "zebra".into();
+    settle(&mut h);
+    let found = |h: &Panel| h.state().agent_list.results.rows.len();
+    assert_eq!(
+        (found(&h), h.state().agent_list.index.outside()),
+        (0, false)
+    );
+
+    let look = |h: &mut Panel| {
+        h.state_mut().agent_list.read = None;
+        h.state_mut().agent_list.index.again();
+        settle(h);
+    };
+    sessions.chats()?.search_outside(true)?;
+    look(&mut h);
+    assert_eq!((found(&h), h.state().agent_list.index.outside()), (1, true));
+
+    let percent = AtomicU64::new(0);
+    let second = claude(&roots[0].1, B, &cwd, "zebra two");
+    sweep(&sessions, &roots, &percent)?;
+    look(&mut h);
+    assert_eq!(found(&h), 2);
+    fs::remove_file(second)?;
+    sweep(&sessions, &roots, &percent)?;
+    look(&mut h);
+    assert_eq!(found(&h), 1);
+
+    sessions.chats()?.search_outside(false)?;
+    look(&mut h);
+    assert_eq!(
+        (found(&h), h.state().agent_list.index.outside()),
+        (0, false)
+    );
     Ok(())
 }
 

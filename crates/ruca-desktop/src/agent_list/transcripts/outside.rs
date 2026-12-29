@@ -25,8 +25,8 @@ const STEP_TIME: Duration = Duration::from_millis(500);
 pub(in crate::agent_list) struct Swept {
     /// The copy holds what the files say. Not so when another window works on it, or it is gone.
     pub whole: bool,
-    /// The copy is another one than before.
-    pub changed: bool,
+    /// Which copy that is: another one after each change, also by another window.
+    pub state: Option<(String, u64)>,
     /// How many messages it holds; none if there is no copy any more.
     pub messages: Option<u64>,
 }
@@ -53,17 +53,15 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
         return Ok(swept);
     };
     swept.messages = chats.outside_messages()?;
+    swept.state = Some(copy.state()?);
     if !copy.begin(store)? {
         return Ok(swept);
     }
     let known = copy.files()?;
     let found = gather(roots, usize::MAX);
     let gone = gone(&known, &found);
-    if !gone.is_empty() {
-        swept.changed = true;
-        if !remove(&mut copy, &gone)? || !copy.forget()? {
-            return Ok(Swept::default());
-        }
+    if !gone.is_empty() && (!remove(&mut copy, &gone)? || !copy.forget()?) {
+        return Ok(Swept::default());
     }
 
     let stored = chats.provider_sessions()?;
@@ -141,7 +139,6 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
             .sum::<usize>();
         step.sessions.push(session);
         if step.size >= STEP || step.begun.elapsed() >= STEP_TIME {
-            swept.changed = true;
             let Some(size) = step.write(&mut copy, &mut folders)? else {
                 return Ok(Swept::default());
             };
@@ -154,7 +151,6 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
     }
     let older = files.filter_map(|(_, file)| known.get(file.path.to_str()?));
     let older: Vec<_> = older.collect();
-    swept.changed |= !step.sessions.is_empty() || !older.is_empty();
     if step.write(&mut copy, &mut folders)?.is_none()
         || !older.is_empty() && !remove(&mut copy, &older)?
     {
@@ -165,6 +161,7 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
     }
     swept.whole = true;
     swept.messages = chats.outside_messages()?;
+    swept.state = Some(copy.state()?);
     Ok(swept)
 }
 

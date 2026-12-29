@@ -204,6 +204,14 @@ fn of_two_files_of_a_session_the_one_written_last_counts() -> io::Result<()> {
     let found = copy.find("discount", false)?;
     assert_eq!(found.len(), 1);
     assert_eq!(copy.show(&found[0], "discount")?.unwrap().about, "new");
+
+    // The session does not have the words any more, whatever became of the other file.
+    let mut third = session("a", 3, &[(true, "zebra")]);
+    third.path += ".newer";
+    third.modified_ms = 1;
+    copy.add(vec![third])?;
+    assert!(copy.find("discount", false)?.is_empty());
+    assert_eq!(sessions(&copy, "zebra", true), ["a"]);
     Ok(())
 }
 

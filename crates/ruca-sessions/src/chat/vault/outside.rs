@@ -88,7 +88,8 @@ fn connect(store: &Store) -> io::Result<Option<Connection>> {
     db.execute_batch(
         "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;
          PRAGMA secure_delete=ON;
-         CREATE TABLE IF NOT EXISTS consent(id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT);",
+         CREATE TABLE IF NOT EXISTS consent(id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT,
+           changes INTEGER NOT NULL DEFAULT 0);",
     )
     .map_err(db_err)?;
     Ok(Some(db))
@@ -109,7 +110,7 @@ pub(super) fn erase(store: &Store) -> io::Result<()> {
         db.execute_batch(
             "PRAGMA secure_delete=OFF;
              BEGIN IMMEDIATE;
-             INSERT OR REPLACE INTO consent VALUES(1,NULL);
+             INSERT OR REPLACE INTO consent(id) VALUES(1);
              DROP TABLE IF EXISTS said;
              DROP TABLE IF EXISTS files;
              DROP TABLE IF EXISTS folders;
@@ -148,7 +149,8 @@ impl Chats {
     /// with that.
     pub fn search_outside(&self, on: bool) -> io::Result<()> {
         if !on {
-            return erase(&self.store);
+            erase(&self.store)?;
+            return self.announce();
         }
         if search_control::control(&self.db)?.0 != Some(true) {
             return Err(io::Error::new(
@@ -176,10 +178,11 @@ impl Chats {
                session TEXT NOT NULL, cwd TEXT NOT NULL, held INTEGER NOT NULL,
                updated_ms INTEGER NOT NULL, modified_ms INTEGER NOT NULL, about TEXT NOT NULL,
                bytes INTEGER NOT NULL, messages INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS sessions ON files(agent,session);
              CREATE TABLE IF NOT EXISTS folders(cwd TEXT PRIMARY KEY, place TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS said USING fts5(text,tokenize='unicode61');
              INSERT INTO said(said,rank) VALUES('secure-delete',1);
-             INSERT OR IGNORE INTO consent VALUES(1,NULL);",
+             INSERT OR IGNORE INTO consent(id) VALUES(1);",
         )
         .map_err(db_err)?;
         tx.execute(
@@ -187,6 +190,15 @@ impl Chats {
             [Uuid::new_v4().to_string()],
         )
         .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        self.announce()
+    }
+
+    /// Other windows look at the store of the chats for what is searched.
+    fn announce(&self) -> io::Result<()> {
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        search_control::changed(&tx, search_control::control(&tx)?.2)?;
         tx.commit().map_err(db_err)
     }
 
@@ -230,6 +242,13 @@ impl Outside {
         Ok(self.only.is_some())
     }
 
+    /// Another one after each change, whichever window made that.
+    pub fn state(&self) -> io::Result<(String, u64)> {
+        let sql = "SELECT changes FROM consent WHERE id=1";
+        let changes = self.db.query_row(sql, [], |r| r.get(0)).map_err(db_err)?;
+        Ok((self.epoch.clone(), changes))
+    }
+
     /// The files it knows, by their paths.
     pub fn files(&self) -> io::Result<HashMap<String, Known>> {
         let sql = "SELECT path,id,size,modified,agent,session,cwd,held,bytes FROM files";
@@ -264,7 +283,10 @@ impl Outside {
         if epoch(&tx)?.as_ref() != Some(&self.epoch) {
             return Ok(false);
         }
-        change(&tx).and_then(|()| tx.commit()).map_err(db_err)?;
+        change(&tx)
+            .and_then(|()| tx.execute("UPDATE consent SET changes=changes+1", []))
+            .and_then(|_| tx.commit())
+            .map_err(db_err)?;
         Ok(true)
     }
 
@@ -358,7 +380,7 @@ impl Outside {
     }
 
     /// The sessions in which `query` was said, the best or the newest first. Of two files of one
-    /// session only the one written last counts.
+    /// session only the one written last counts, as in the list, also where it lacks the words.
     pub fn find(&self, query: &str, newest: bool) -> io::Result<Vec<Match>> {
         let order = if newest {
             "updated_ms DESC,score"
@@ -368,13 +390,13 @@ impl Outside {
         let sql = format!(
             "WITH hits AS MATERIALIZED
                (SELECT rowid message,rank score FROM said WHERE said MATCH ?),
-             best AS (SELECT message,min(score) score FROM hits GROUP BY message>>{PLACES}),
-             sessions AS (SELECT message,score,agent,session,updated_ms,id,
-                 coalesce(place,files.cwd) place,
-                 row_number() OVER (PARTITION BY agent,session ORDER BY modified_ms DESC,id) nth
-               FROM best JOIN files ON id=message>>{PLACES}
-               LEFT JOIN folders ON folders.cwd=files.cwd)
-             SELECT message,agent,session,place FROM sessions WHERE nth=1 ORDER BY {order},id"
+             best AS (SELECT message,min(score) score FROM hits GROUP BY message>>{PLACES})
+             SELECT message,agent,session,coalesce(place,f.cwd)
+               FROM best JOIN files f ON id=message>>{PLACES}
+               LEFT JOIN folders ON folders.cwd=f.cwd
+             WHERE id=(SELECT id FROM files WHERE agent=f.agent AND session=f.session
+               ORDER BY updated_ms DESC,modified_ms DESC,id LIMIT 1)
+             ORDER BY {order},id"
         );
         self.db
             .prepare(&sql)

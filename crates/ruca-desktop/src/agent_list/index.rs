@@ -68,7 +68,9 @@ pub struct Index {
     swept: Option<Instant>,
     /// One of them brought in all there was.
     whole: bool,
-    /// One of them changed what a search finds.
+    /// The copy as the last one left it.
+    copy: Option<(String, u64)>,
+    /// A search can find something else since then.
     pub fresh: bool,
     /// While there is one, nothing is tried again by itself.
     pub error: Option<String>,
@@ -248,7 +250,8 @@ impl Index {
             match ended {
                 Ok(swept) => {
                     self.whole = swept.whole;
-                    self.fresh |= swept.changed;
+                    self.fresh |= swept.state != self.copy;
+                    self.copy = swept.state;
                     if let Some(status) = &mut self.status {
                         status.outside = swept.messages;
                     }
