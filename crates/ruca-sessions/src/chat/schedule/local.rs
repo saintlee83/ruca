@@ -4,13 +4,15 @@ use super::{
     Calendar, Chats, NewRun, Options, Provider, Schedule, TransactionBehavior, Uuid, bots, db_err,
     invalid, io, now, params,
 };
+use crate::agent_report;
+use ruca_workspace::{Project, ProjectKind, Store, canonical_path, simplified_path};
 use rusqlite::Transaction;
 use std::path::{Path, PathBuf};
 
 pub const WORKSPACE_BOT: &str = "Automations";
 const WORKSPACE_PURPOSE: &str = "Runs this workspace's automations.";
 
-fn workspace_helper(role: &bots::Role) -> bool {
+pub(in crate::chat) fn workspace_helper(role: &bots::Role) -> bool {
     role.name == WORKSPACE_BOT
         && role.purpose == WORKSPACE_PURPOSE
         && role.watches.is_none()
@@ -70,8 +72,51 @@ pub enum Timing<'a> {
 }
 
 pub enum Save<'a> {
-    Create { enabled: bool },
+    Create {
+        enabled: bool,
+    },
     Edit(&'a Schedule),
+    /// From the command line: a new automation, or a change of this one. It is off until its user
+    /// switches it on in the window, see [`super::Proposed`].
+    Propose(Option<&'a Schedule>),
+}
+
+/// What the editor and the command line look at before they save an automation of a workspace or a
+/// bot: that `folder` is an active workspace of `project` as it is registered now, or for a New run
+/// the Git project itself, and that an agent in a terminal would be heard.
+pub fn check_place(
+    store: &Store,
+    project: &Project,
+    folder: &Path,
+    provider: Provider,
+    new_run: bool,
+    terminal: bool,
+) -> io::Result<()> {
+    if terminal && let Some(why) = agent_report::unavailable(store.profile_dir(), provider) {
+        return Err(io::Error::other(why));
+    }
+    let owner = store.get(&project.path)?;
+    // New runs make their own worktrees, so a bare repository needs none.
+    if owner.kind != project.kind
+        || owner.path != project.path
+        || !(new_run && owner.is_bare()
+            || store
+                .workspaces(&owner, false)?
+                .iter()
+                .any(|w| simplified_path(&w.path) == simplified_path(folder)))
+        || canonical_path(folder)? != simplified_path(folder)
+    {
+        return Err(io::Error::other(
+            "Choose an active workspace. The selected folder is no longer registered here.",
+        ));
+    }
+    if new_run
+        && (owner.kind != ProjectKind::Git
+            || simplified_path(&owner.path) != simplified_path(folder))
+    {
+        return Err(io::Error::other("Choose a Git project for New run."));
+    }
+    Ok(())
 }
 
 impl Schedule {
@@ -199,9 +244,12 @@ impl Chats {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         self.follow_zone()?;
+        let proposed = matches!(action, Save::Propose(_));
         let original = match action {
-            Save::Edit(previous) => Some(self.checked_schedule(previous)?),
-            Save::Create { .. } => None,
+            Save::Edit(previous) | Save::Propose(Some(previous)) => {
+                Some(self.checked_schedule(previous)?)
+            }
+            Save::Create { .. } | Save::Propose(None) => None,
         };
         let new_run = match &target {
             Target::NewRun { base, .. } => Some(NewRun {
@@ -227,24 +275,48 @@ impl Chats {
         let options = options
             .or_else(|| original.as_ref().map(|job| job.options.clone()))
             .unwrap_or_default();
+        if proposed && let Some(old) = &original {
+            let wanted = Schedule {
+                bot,
+                name: name.to_owned(),
+                prompt: prompt.to_owned(),
+                every_seconds: seconds,
+                schedule: expression.map(str::to_owned),
+                timezone: zone.filter(|_| !local_zone).map(str::to_owned),
+                new_run: new_run.clone(),
+                options: options.clone(),
+                ..old.clone()
+            };
+            if old.same_definition(&wanted) {
+                // Nothing changes, so it does not go off either.
+                return Ok(old.clone());
+            }
+        }
         let (id, enabled) = match action {
-            Save::Create { enabled } => {
+            Save::Create { .. } | Save::Propose(None) => {
+                let enabled = matches!(action, Save::Create { enabled: true });
                 let id = Uuid::new_v4();
                 tx.execute("INSERT INTO bot_schedules(id,bot,name,prompt,interval_ms,expression,timezone,next_ms,enabled,created)
                     VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),bot.to_string(),name,prompt,interval,expression,zone,next,enabled,at]).map_err(db_err)?;
                 (id, enabled)
             }
-            Save::Edit(previous) => {
+            Save::Edit(previous) | Save::Propose(Some(previous)) => {
                 let changed=tx.execute("UPDATE bot_schedules SET bot=?,name=?,prompt=?,interval_ms=?,expression=?,timezone=?,next_ms=? WHERE id=?",
                     params![bot.to_string(),name,prompt,interval,expression,zone,next,previous.id.to_string()]).map_err(db_err)?;
                 if changed != 1 {
                     return Err(invalid("The automation is no longer available."));
                 }
-                (previous.id, original.is_some_and(|job| job.enabled))
+                let on = original.as_ref().is_some_and(|job| job.enabled);
+                (previous.id, on && !proposed)
             }
         };
         self.store_definition(id, bot, new_run.as_ref(), &options, enabled)?;
         self.store_local_zone(&id.to_string(), local_zone)?;
+        if proposed {
+            self.propose(id, original.is_none())?;
+        } else {
+            self.keep_edited(id)?;
+        }
         let saved = self.schedule_by_id(id)?;
         tx.commit().map_err(db_err)?;
         Ok(saved)

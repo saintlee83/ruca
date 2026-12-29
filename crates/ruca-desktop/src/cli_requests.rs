@@ -287,6 +287,23 @@ impl Desktop {
                         instance.commands.checking = Some((id, job));
                         continue;
                     }
+                    Ok(Command::RunAutomation { id: schedule }) => {
+                        let requests = instance.requests.clone();
+                        // The caller hears how it began from the job, which a closing window
+                        // waits for. The page does not show an error the user has not caused.
+                        self.start_run(
+                            ctx,
+                            move |chats| chats.schedule_by_id(schedule),
+                            move |started| {
+                                let reply = started.map_err(|e| e.to_string()).map(|()| Done {
+                                    message: "Started a run.".to_owned(),
+                                    ..Default::default()
+                                });
+                                desktop::answer(&requests, id, &reply)
+                            },
+                        );
+                        continue;
+                    }
                     Ok(Command::Create {
                         worktree,
                         title,
@@ -537,6 +554,7 @@ impl Desktop {
             | Command::OpenFile { .. }
             | Command::OpenDiff { .. }
             | Command::Create { .. }
+            | Command::RunAutomation { .. }
             | Command::List { .. } => return None,
         };
         let open = match &pane {
@@ -610,7 +628,10 @@ impl Desktop {
         const GONE: &str = "The terminal pane is gone.";
         let (message, terminal) = match command {
             // Answered by the caller, off the UI thread.
-            Command::OpenFile { .. } | Command::OpenDiff { .. } | Command::Create { .. } => {
+            Command::OpenFile { .. }
+            | Command::OpenDiff { .. }
+            | Command::Create { .. }
+            | Command::RunAutomation { .. } => {
                 unreachable!()
             }
             Command::List { worktree } => {
