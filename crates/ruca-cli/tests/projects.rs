@@ -2077,6 +2077,9 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
     // Whatever Git calls the first branch here.
     git(&main, &["branch", "-M", "main"]);
     git(&main, &["update-ref", "refs/remotes/origin/main", "main"]);
+    // A terminal interrupt can reach the filter before Git. With an optional
+    // filter Git can then finish the checkout using the unfiltered file.
+    git(&main, &["config", "filter.slow.required", "true"]);
     let begun = |what: &str| format!("echo > '{}'; sleep 600", root.join(what).display());
     let ssh = format!("{} #", begun("asked"));
     // With no signal it is Ctrl+C at a terminal, where Git can also ask the user something.
@@ -2145,8 +2148,12 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
         assert_eq!(out.status.code(), Some(1), "{args:?}");
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    let clean = || {
-        assert_eq!(git(&main, &["branch", "--format=%(refname:short)"]), "main");
+    let clean = |signal: Option<i32>, error: &str| {
+        assert_eq!(
+            git(&main, &["branch", "--format=%(refname:short)"]),
+            "main",
+            "{signal:?}: {error}"
+        );
         assert_eq!(git(&main, &["worktree", "list"]).lines().count(), 1);
         assert!(!root.join("copy").exists());
         for lock in [
@@ -2179,12 +2186,12 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
         ] {
             let error = interrupt(args, "asked", signal);
             assert!(error.contains("The fetch was stopped."), "{error}");
-            clean();
+            clean(signal, &error);
         }
         git(&main, &["config", "filter.slow.smudge", &begun("writes")]);
         let error = interrupt(&create, "writes", signal);
         assert!(error.contains("cancelled"), "{error}");
-        clean();
+        clean(signal, &error);
     }
 
     // A hook that hangs ends too. All files are there by then, and Ruca says so.
