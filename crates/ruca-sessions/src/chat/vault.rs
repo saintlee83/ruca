@@ -8,6 +8,7 @@ mod search_control;
 use super::*;
 use rusqlite::Transaction;
 use serde::ser::{Error as _, SerializeSeq};
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 fn scope_path(path: &Path) -> std::borrow::Cow<'_, Path> {
     #[cfg(target_os = "macos")]
@@ -61,10 +62,20 @@ pub struct IndexStatus {
     pub dirty_turns: u64,
 }
 
-/// A turn's prompt as it is searched, with the messages that went into the turn.
-const SAID: &str = r#"prompt||CASE WHEN instr(steps,'"steer"') THEN coalesce((
-    SELECT char(10,10)||group_concat(json_extract(value,'$.target'),char(10,10)) FROM json_each(steps)
-    WHERE json_extract(value,'$.steer') IS NOT NULL),'') ELSE '' END"#;
+/// Hangul and accents in one character each, as they are typed. A name from a Mac's disk can have
+/// them in parts, which are other letters to SQLite.
+fn composed(text: String) -> String {
+    if is_nfc(&text) {
+        return text;
+    }
+    text.nfc().collect()
+}
+
+/// Keep punctuation and FTS operators literal. Only the final word is a prefix.
+fn phrase(query: &str) -> String {
+    let query = composed(query.trim().chars().take(512).collect());
+    format!("\"{}\"*", query.replace('"', "\"\""))
+}
 
 /// `sql` with the time of chat `c`'s last message as `:updated`. A fork with none of its own is as
 /// old as it is, not as the turns that came along.
@@ -200,25 +211,38 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<bool> {
                 INSERT OR IGNORE INTO chat_search_dirty VALUES(new.number); END;
             CREATE TRIGGER chat_search_delete AFTER DELETE ON turns BEGIN
                 INSERT OR IGNORE INTO chat_search_dirty VALUES(old.number); END;
-            INSERT INTO chat_search_dirty SELECT number FROM turns ORDER BY number;
         ",
         )
         .map_err(db_err)?;
+    }
+    // Old indexes contain the original spelling. Give the normalized index its own
+    // cursor identity and bring in old turns in the same bounded steps as new ones.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_search_identity(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);",
+    ).map_err(db_err)?;
+    let current: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_search_identity WHERE id=1 AND token GLOB 'nfc-*')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if new || !current {
+        tx.execute_batch(
+            "INSERT OR REPLACE INTO chat_search_identity VALUES(1,'nfc-'||lower(hex(randomblob(16))));
+             INSERT OR IGNORE INTO chat_search_dirty SELECT number FROM turns ORDER BY number;",
+        ).map_err(db_err)?;
     }
     let step = next_step(tx)?;
     if let Some((from, _)) = step {
         // Workers may stream the same answer repeatedly. Index its latest text once. A plain join
         // could read every turn from here on instead of the few that are to be indexed.
-        for sql in [
+        tx.execute(
             "DELETE FROM chat_search_fts WHERE rowid IN
                (SELECT turn FROM chat_search_dirty WHERE turn>=?)",
-            &format!(
-                "INSERT INTO chat_search_fts(rowid,prompt,answer) SELECT number,{SAID},answer
-                 FROM chat_search_dirty CROSS JOIN turns ON number=turn WHERE turn>=? ORDER BY turn"
-            ),
-        ] {
-            tx.execute(sql, [from]).map_err(db_err)?;
-        }
+            [from],
+        )
+        .map_err(db_err)?;
         index_as_shown(tx, from)?;
         tx.execute("DELETE FROM chat_search_dirty WHERE turn>=?", [from])
             .map_err(db_err)?;
@@ -230,30 +254,39 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<bool> {
     Ok(complete)
 }
 
-/// Takes the lines on what a message mentions out of what was just indexed, `from` this turn on:
-/// nobody wrote them, and a hit shows its text.
+/// Index the words the user sees, including messages sent during a turn. The
+/// original messages keep their spelling and the private context of mentions.
 fn index_as_shown(tx: &Transaction<'_>, from: u64) -> io::Result<()> {
     let mut query = tx
         .prepare(
-            "SELECT number,prompt,steps FROM chat_search_dirty CROSS JOIN turns ON number=turn
-             WHERE turn>=? AND (instr(prompt,'[Ruca ') OR instr(steps,'[Ruca '))",
+            r#"SELECT number,prompt,answer,
+               CASE WHEN instr(steps,'"steer"') THEN (
+                   SELECT json_group_array(json_extract(value,'$.target')) FROM json_each(steps)
+                   WHERE json_extract(value,'$.steer') IS NOT NULL
+               ) END
+           FROM chat_search_dirty CROSS JOIN turns ON number=turn WHERE turn>=? ORDER BY turn"#,
         )
+        .map_err(db_err)?;
+    let mut insert = tx
+        .prepare("INSERT INTO chat_search_fts(rowid,prompt,answer) VALUES(?,?,?)")
         .map_err(db_err)?;
     let mut rows = query.query([from]).map_err(db_err)?;
     while let Some(row) = rows.next().map_err(db_err)? {
-        let prompt: String = row.get(1).map_err(db_err)?;
-        let steps: Vec<steps::Step> =
-            serde_json::from_str(&row.get::<_, String>(2).map_err(db_err)?)?;
-        let steered = steps.iter().filter(|step| step.steer.is_some());
-        let said: Vec<_> = std::iter::once(&prompt)
-            .chain(steered.map(|step| &step.target))
-            .map(|text| mentions::shown(text))
-            .collect();
-        tx.execute(
-            "UPDATE chat_search_fts SET prompt=? WHERE rowid=?",
-            params![said.join("\n\n"), row.get::<_, u64>(0).map_err(db_err)?],
-        )
-        .map_err(db_err)?;
+        let number: u64 = row.get(0).map_err(db_err)?;
+        let mut prompt: String = row.get(1).map_err(db_err)?;
+        let answer: String = row.get(2).map_err(db_err)?;
+        if prompt.contains("[Ruca ") {
+            prompt = mentions::shown(&prompt).into_owned();
+        }
+        if let Some(extra) = row.get::<_, Option<String>>(3).map_err(db_err)? {
+            for message in serde_json::from_str::<Vec<String>>(&extra)? {
+                prompt.push_str("\n\n");
+                prompt.push_str(&mentions::shown(&message));
+            }
+        }
+        insert
+            .execute(params![number, composed(prompt), composed(answer)])
+            .map_err(db_err)?;
     }
     Ok(())
 }
@@ -332,8 +365,7 @@ impl Chats {
                 Ok(serde_json::to_vec(p.as_os_str())?)
             })
             .transpose()?;
-        // Quote the FTS expression so user punctuation and keywords cannot become query operators.
-        let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+        let phrase = phrase(query);
         let tx = loop {
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
                 .map_err(db_err)?;

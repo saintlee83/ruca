@@ -494,6 +494,17 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
     let work: Value = serde_json::from_str(&run(&["bot", "work", bot], true)).unwrap();
     assert_eq!(work[0]["chat"], chat);
     assert_eq!(work[0]["state"], "failed");
+    let approve = |id: &str| {
+        use ruca_sessions::{Store, chat::schedule::local::BotTarget};
+        let chats = Store::at(&tmp.path().join("profile"))
+            .unwrap()
+            .chats()
+            .unwrap();
+        let job = chats.schedule_by_id(id.trim().parse().unwrap()).unwrap();
+        assert!(!job.enabled && job.proposed.is_some());
+        let target = BotTarget::capture(&chats.bot(job.bot).unwrap()).unwrap();
+        chats.switch_on_proposed(&job, &target).unwrap();
+    };
     let schedule = run(
         &[
             "bot",
@@ -519,6 +530,16 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
         ],
         true,
     );
+    assert_eq!(run(&["scheduler", "--once"], true).trim(), "[]");
+    approve(&schedule);
+    // The first interval starts at approval, even with the old --start-now flag.
+    let db = rusqlite::Connection::open(tmp.path().join("profile/sessions/chats.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE bot_schedules SET next_ms=unixepoch()*1000 WHERE id=?",
+        [schedule.trim()],
+    )
+    .unwrap();
+    drop(db);
     let batches = std::thread::scope(|scope| {
         let first = scope.spawn(|| run(&["scheduler", "--once"], true));
         let second = run(&["scheduler", "--once"], true);
@@ -572,7 +593,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
         true,
     );
     let calendar = calendar.trim();
-    run(&["bot", "enable", calendar], true);
+    approve(calendar);
     let db = rusqlite::Connection::open(tmp.path().join("profile/sessions/chats.sqlite3")).unwrap();
     let earlier = latest_slot - 3 * 3_600_000;
     db.execute(

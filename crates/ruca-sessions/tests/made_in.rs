@@ -23,7 +23,7 @@ fn an_agent_s_commands_are_recorded_in_its_own_chat_and_the_owner_s_in_none() {
         r#"#!/bin/sh
 cat >/dev/null
 "$TEST_CLI" bot memory --bot "$TEST_BOT" edit --text 'Learned here' >&2 || exit 1
-"$TEST_CLI" bot schedule "$TEST_BOT" --saved nightly --every-seconds 3600 --disabled >&2 || exit 1
+"$TEST_CLI" bot schedule "$TEST_BOT" --saved nightly --every-seconds 3600 --start-now >&2 || exit 1
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518e93e-8598-42f3-91aa-8a04f1b490f7","result":"done"}\n'
 "#,
     )
@@ -72,6 +72,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
     let chat = task["chat"].as_str().unwrap().parse().unwrap();
     let turn = chats.history(chat, None, 1).unwrap().pop().unwrap();
     assert_eq!(turn.state, "completed", "{turn:?}");
+    let job = chats.schedules(Some(bot)).unwrap().pop().unwrap();
+    assert!(!job.enabled && job.proposed.is_some());
     let record = chats.bot_record(chat, Some(turn.number..=turn.number));
     let entries = record.unwrap().entries;
     assert_eq!(entries.len(), 2, "{entries:?}");

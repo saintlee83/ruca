@@ -178,6 +178,28 @@ fn the_words_of_much_text_go_too_when_ruca_was_closed_before_that() -> io::Resul
 }
 
 #[test]
+fn a_terminal_hit_opens_on_the_same_word_prefix() -> io::Result<()> {
+    let (_root, _store, chats) = profile()?;
+    let mut copy = copy(&chats);
+    copy.add(vec![
+        session(
+            "a",
+            1,
+            &[(true, "여름날 할인을"), (false, "여름 할인을 적용")],
+        ),
+        session("b", 2, &[(true, "여름 추가할인")]),
+    ])?;
+    let query = "여름 할인";
+    assert_eq!(sessions(&copy, query, false), ["a"]);
+    let found = &copy.find(query, true)?[0];
+    let hit = copy.show(found, query)?.unwrap();
+    assert!(!hit.user);
+    assert_eq!(hit.excerpt, "여름 할인을 적용");
+    assert!(sessions(&copy, "여름 OR 할인", true).is_empty());
+    Ok(())
+}
+
+#[test]
 fn hangul_is_found_in_whichever_form_it_was_written() -> io::Result<()> {
     let (_root, _store, chats) = profile()?;
     let mut copy = copy(&chats);

@@ -105,6 +105,8 @@ fn a_slot_starts_one_read_only_look_also_after_sleep_restart_and_off_and_on() ->
         grace_minutes: None,
         ..Default::default()
     };
+    assert!(chats.propose_schedule_options(first.id, &grace).is_err());
+    assert!(job(&chats, bot).enabled);
     chats.set_schedule_options(first.id, &grace)?;
     let run = chats.claim_due(at)?.unwrap().dispatch.chat.unwrap();
     let other = crate::Store::at(&temp.path().join("profile"))?.chats()?;

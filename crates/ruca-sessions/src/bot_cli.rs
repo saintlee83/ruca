@@ -7,7 +7,7 @@ use ruca_sessions::{
         Chats, Provider,
         bots::{Role, inbox::TreeQuery},
         schedule::{
-            Options,
+            Options, SWITCH_ON,
             flags::{RunOptions, clock},
             local::BotTarget,
         },
@@ -167,7 +167,7 @@ pub enum BotAction {
         #[arg(long)]
         wait: bool,
     },
-    /// Schedule a saved prompt on a fixed interval or a calendar.
+    /// Propose a saved prompt on an interval or calendar. Switch it on in Ruca under Automations.
     Schedule {
         id: Uuid,
         #[arg(long)]
@@ -194,8 +194,10 @@ pub enum BotAction {
         /// IANA timezone for a calendar schedule. Without it the schedule follows this host's zone.
         #[arg(long, requires = "schedule", conflicts_with = "every_seconds")]
         timezone: Option<String>,
+        /// Kept for old scripts. No run starts before the user switches the schedule on.
         #[arg(long, requires = "every_seconds", conflicts_with = "schedule")]
         start_now: bool,
+        /// Kept for old scripts. All proposals start disabled.
         #[arg(long)]
         disabled: bool,
         /// The bot's conversation this is done in, which shows it. An agent's own chat is the default.
@@ -205,7 +207,7 @@ pub enum BotAction {
         options: RunOptions,
     },
     /// Change a schedule's missed-run grace, precheck, extra agent arguments or session reuse. Other settings stay.
-    /// A workspace's automation goes off until its user switches it on in the window.
+    /// A change switches it off until its user switches it on in the window.
     ScheduleOptions {
         schedule: Uuid,
         #[command(flatten)]
@@ -275,7 +277,7 @@ pub enum BotAction {
     },
     /// Disable future dispatches. Already started work remains available in chat.
     Disable { schedule: Uuid },
-    /// Enable a saved schedule at its next occurrence.
+    /// Enable an event trigger. Switch on time schedules in Ruca under Automations.
     Enable { schedule: Uuid },
     /// List recent task conversations and their latest states.
     Work {
@@ -363,6 +365,17 @@ fn not_a_workspace_s(chats: &Chats, bot: Uuid) -> io::Result<()> {
     Ok(())
 }
 
+// Event triggers have no review page. A chat must leave them to their owner.
+fn owner_event_command() -> io::Result<()> {
+    if Chats::called_by_agent() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Only the owner can register or enable an event trigger outside a chat.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
@@ -431,7 +444,7 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             time,
             day,
             start_now,
-            disabled,
+            disabled: _,
             chat,
             options,
         } => {
@@ -439,10 +452,10 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             let options = options.apply(Options::default())?;
             let chat = chats.calling_chat(id, chat)?;
             let create = |chats: &Chats| match (every_seconds, schedule) {
-                (Some(step), None) => chats.schedule(id, &saved, step, start_now, !disabled),
+                (Some(step), None) => chats.schedule(id, &saved, step, false, false),
                 (None, Some(raw)) => {
                     let expression = calendar_expression(raw, time, day)?;
-                    chats.schedule_calendar(id, &saved, &expression, timezone.as_deref(), !disabled)
+                    chats.schedule_calendar(id, &saved, &expression, timezone.as_deref(), false)
                 }
                 _ => Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -456,7 +469,11 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                 }
                 Ok(schedule)
             };
-            println!("{}", chats.create_schedule_with(&options, create)?);
+            println!("{}", chats.propose_bot_schedule(&options, create)?);
+            if start_now {
+                eprintln!("--start-now no longer starts a run.");
+            }
+            eprintln!("This schedule is off. {SWITCH_ON}");
         }
         BotAction::ScheduleOptions { schedule, options } => {
             let options = options.apply(chats.schedule_by_id(schedule)?.options)?;
@@ -471,6 +488,7 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             disabled,
         } => {
             not_a_workspace_s(&chats, id)?;
+            owner_event_command()?;
             println!(
                 "{}",
                 chats.register_event_trigger(id, &saved, &on, subject.as_deref(), !disabled)?
@@ -537,10 +555,21 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
         }
         BotAction::Disable { schedule } => chats.set_schedule_enabled(schedule, false)?,
         BotAction::Enable { schedule } => {
-            // It can also be the ID of an event trigger.
-            if let Ok(job) = chats.schedule_by_id(schedule) {
+            if chats.event_trigger(schedule)?.is_none() {
+                let job = chats.schedule_by_id(schedule)?;
                 not_a_workspace_s(&chats, job.bot)?;
+                if job.enabled {
+                    eprintln!("This schedule is already on.");
+                    return Ok(());
+                }
+                let where_to = if job.proposed.is_some() {
+                    SWITCH_ON
+                } else {
+                    "In Ruca, open Automations, right-click the paused schedule and choose Resume."
+                };
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, where_to));
             }
+            owner_event_command()?;
             chats.set_schedule_enabled(schedule, true)?
         }
         BotAction::Register {

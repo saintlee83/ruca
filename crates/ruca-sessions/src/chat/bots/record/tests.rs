@@ -374,7 +374,7 @@ fn an_automation_and_memory_changes_show_only_in_the_chat_they_were_made_in() ->
     let side = chats.open_bot_thread(bot, "side")?;
     chats.save_prompt(bot, "nightly", "Check it")?;
     let make = |chat: Option<Uuid>| {
-        chats.create_schedule_with(&Default::default(), |chats| {
+        chats.propose_bot_schedule(&Default::default(), |chats| {
             let id = chats.schedule(bot, "nightly", 3600, false, false)?;
             if let Some(chat) = chat {
                 chats.record_schedule_chat(id, chat)?;

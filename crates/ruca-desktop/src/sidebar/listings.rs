@@ -402,12 +402,16 @@ impl Desktop {
             .project
             .as_ref()
             .is_some_and(|p| p.path == project.path);
+        let project = project.path.clone();
         self.rows_job = None;
         if !same {
             return;
         }
         match result {
-            Ok(rows) => (self.workspaces, self.archived) = rows,
+            Ok((mut workspaces, mut archived)) => {
+                self.keep_open_workspace(&project, &mut workspaces, &mut archived);
+                (self.workspaces, self.archived) = (workspaces, archived);
+            }
             Err(error) => {
                 self.error = Some(error.to_string());
                 return;
@@ -1277,7 +1281,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_that_left_the_list_is_kept_until_its_edits_are_settled() -> io::Result<()> {
+    fn a_workspace_that_left_the_list_keeps_its_edits_without_navigating() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut app, _) = app(root.path())?;
         let ctx = egui::Context::default();
@@ -1290,7 +1294,7 @@ mod tests {
         settle(&mut app, &ctx);
         assert_eq!(app.workspace, open);
         assert!(app.has_edits());
-        assert!(matches!(app.next, Some(super::super::Navigation::Refresh)));
+        assert!(app.next.is_none());
         Ok(())
     }
 
@@ -1371,9 +1375,18 @@ mod tests {
             workspace: open.clone().unwrap(),
             path: "notes".into(),
         });
-        // The project's only workspace, archived meanwhile.
-        app.store.set_archived(&project, &project.path, true)?;
-        app.rows_stale = true;
+        // An archive requested in this window that finishes during the dialog.
+        let after = crate::sidebar::AfterSave::Rows(project.clone(), open.clone());
+        app.saves.clear();
+        app.save_change(after, move |store| {
+            store.set_archived(&project, &project.path, true).map(drop)
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !app.rows_stale {
+            app.finish_saves(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let until = Instant::now() + std::time::Duration::from_millis(500);
         while Instant::now() < until {
             app.load_rows(&ctx);
