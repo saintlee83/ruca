@@ -274,10 +274,8 @@ impl Shown {
                     error.to_string()
                 } else if conflict.is_none() {
                     "This file was deleted.".into()
-                } else if shown.choices().next().is_some() {
-                    "This file is not in the workspace.".into()
                 } else {
-                    "This file is not in the workspace. To settle the conflict, put it back, or remove it with git rm in a terminal.".into()
+                    "This file is not in the workspace.".into()
                 });
                 return Ok((shown, None));
             }
@@ -386,6 +384,9 @@ impl Shown {
             }
             Some("UU" | "AA") if self.text.is_err() && self.present && !self.marked => {
                 "Git could not combine the two sides. Marking this resolved keeps the file as it is now in the workspace."
+            }
+            Some("UU" | "AA") if !self.present => {
+                "Both sides have this file. Put it back to use it, or keep it deleted."
             }
             None if self.text.is_ok() => "Git no longer has this file in conflict.",
             _ if self.text.is_ok() && !self.marked => NONE_LEFT,

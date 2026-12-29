@@ -365,13 +365,15 @@ impl Desktop {
             Some(Asked::Send(bot, message)) => {
                 dialog.error = None;
                 // Its chat opens afterwards, so its folder has to be one Ruca can show.
-                match self.bot_owner(&bot.cwd).and(message) {
-                    Ok(message) => {
+                match self.bot_place(&bot.cwd).and_then(|at| Ok((at, message?))) {
+                    Ok((place, message)) => {
                         let request = *dialog.requests.entry(bot.id).or_insert_with(Uuid::new_v4);
                         let (sessions, send) = (self.sessions.clone(), dialog.send.clone());
                         let permission = self.settings.bots.permission.mode();
                         let (to, workspace) = (bot.clone(), dialog.path.clone());
+                        let store = self.store.clone();
                         let job = Job::start(ctx, move || {
+                            place.owner(&store)?;
                             let chats = sessions.chats()?.attended();
                             deliver(
                                 &chats, &to, &workspace, request, &message, permission, &send,

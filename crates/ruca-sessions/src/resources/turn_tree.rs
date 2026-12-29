@@ -294,6 +294,19 @@ mod tests {
             }
             running
         }
+
+        /// Whether it ends within a minute. A Mac no longer tells of a process that ends a moment
+        /// before its parent can collect it.
+        fn ends(&mut self) -> bool {
+            let end = Instant::now() + Duration::from_secs(60);
+            while self.0.try_wait().unwrap().is_none() {
+                if Instant::now() > end {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            true
+        }
     }
     impl Drop for Running {
         fn drop(&mut self) {
@@ -315,7 +328,7 @@ mod tests {
         tree.root = (std::process::id(), 1);
         drop(tree);
         assert!(other.0.try_wait().unwrap().is_none());
-        assert!(same.0.try_wait().unwrap().is_some());
+        assert!(same.ends());
     }
 
     #[test]
@@ -337,7 +350,7 @@ mod tests {
         tree.look();
         UNREADABLE.set(None);
         drop(tree);
-        assert!(other.0.try_wait().unwrap().is_some());
+        assert!(other.ends());
     }
 
     #[test]

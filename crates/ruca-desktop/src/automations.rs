@@ -122,6 +122,8 @@ struct Row {
     bot: Option<BotTarget>,
     /// Its slots wait until the bot is resumed.
     bot_paused: bool,
+    /// Its agent is not signed in, so nothing starts for now.
+    signed_out: bool,
     runs: Vec<Run>,
 }
 
@@ -279,6 +281,7 @@ fn read(chats: &Chats) -> io::Result<Listing> {
         .iter()
         .map(BotTarget::capture)
         .collect::<io::Result<Vec<_>>>()?;
+    let signed_out = chats.signed_out_agents()?;
     let mut rows = Vec::new();
     for schedule in chats.schedules(None)? {
         let Some(bot) = bots.iter().find(|b| b.id == schedule.bot) else {
@@ -291,6 +294,7 @@ fn read(chats: &Chats) -> io::Result<Listing> {
             provider: bot.provider,
             bot: (!bot.is_workspace_helper()).then(|| bot.clone()),
             bot_paused: paused.contains(&bot.id),
+            signed_out: signed_out.contains(&bot.provider),
             runs,
         });
     }
@@ -393,9 +397,13 @@ fn target_label(row: &Row) -> String {
         |bot| format!("{} · {:?}", bot.name, row.provider),
     )
 }
+fn due(row: &Row, now: u64) -> bool {
+    row.schedule.enabled && row.schedule.next_ms <= now
+}
+
 /// The next run is due and waits for the last one to end.
 fn held(row: &Row, now: u64) -> bool {
-    row.schedule.enabled && row.schedule.next_ms <= now && row.runs.first().is_some_and(runs::works)
+    due(row, now) && row.runs.first().is_some_and(runs::works)
 }
 
 fn next_run(row: &Row, now: u64) -> String {
@@ -405,6 +413,9 @@ fn next_run(row: &Row, now: u64) -> String {
     if held(row, now) {
         return "After last run".into();
     }
+    if row.signed_out && due(row, now) {
+        return format!("{:?} is not signed in", row.provider);
+    }
     next_run_of(&row.schedule, now)
 }
 
@@ -413,6 +424,11 @@ fn next_run_time(row: &Row, now: u64) -> String {
     let at = runs::stamp(row.schedule.next_ms);
     if held(row, now) {
         format!("Due since {at}. It waits for the last run to end.")
+    } else if row.signed_out && due(row, now) {
+        format!(
+            "Due since {at}. Sign in to {:?} in a terminal, then choose Run now. Ruca also tries again by itself after an hour.",
+            row.provider
+        )
     } else if row.schedule.enabled {
         at
     } else {
@@ -941,24 +957,23 @@ impl Desktop {
         let mut saved = false;
         if let Some(editor) = &mut page.editor {
             let (save, close) = editor.show(ui.ctx(), &self.store, &places, &providers, &page.bots);
-            if close {
-                page.editor = None;
-            } else if save {
-                let saved_as = self
-                    .sessions
-                    .chats()
-                    .and_then(|chats| editor.save(&chats, &self.store, &places, &providers));
-                match saved_as {
-                    Ok(schedule) => {
-                        if editor.original.is_some() {
-                            page.selected = Some(schedule.id);
-                        }
-                        page.editor = None;
-                        page.error = None;
-                        saved = true;
+            let mut limit = std::time::Duration::ZERO;
+            if save && !close {
+                editor.start_save(ui.ctx(), &self.sessions, &self.store, &places, &providers);
+                limit = crate::reach::glance();
+            }
+            match editor.saved(limit) {
+                Some(Ok(schedule)) => {
+                    if editor.original.is_some() {
+                        page.selected = Some(schedule.id);
                     }
-                    Err(error) => editor.error = Some(error.to_string()),
+                    page.editor = None;
+                    page.error = None;
+                    saved = true;
                 }
+                Some(Err(error)) if !close => editor.error = Some(error.to_string()),
+                _ if close => page.editor = None,
+                _ => {}
             }
         }
         // Orca asks before an automation goes, unless told not to.
@@ -1491,6 +1506,7 @@ mod tests {
             provider: Provider::Codex,
             bot: None,
             bot_paused: false,
+            signed_out: false,
             runs: vec![run("running")],
         };
         row.schedule.next_ms = now - HOUR;
@@ -1507,6 +1523,9 @@ mod tests {
         }
         row.runs[0] = run("completed");
         assert_eq!(next_run(&row, now), "Due");
+        row.signed_out = true;
+        assert_eq!(next_run(&row, now), "Codex is not signed in");
+        assert!(next_run_time(&row, now).contains("choose Run now"));
         row.schedule.next_ms = now + 5 * HOUR;
         assert_eq!(next_run(&row, now), "in 5h");
         assert_eq!(next_run_time(&row, now), runs::stamp(now + 5 * HOUR));
@@ -1562,6 +1581,7 @@ mod tests {
             provider: Provider::Codex,
             bot: None,
             bot_paused: false,
+            signed_out: false,
             runs: vec![],
         };
         for cron in [

@@ -178,6 +178,14 @@ fn main() -> eframe::Result {
             Err(e) => store = Err(e),
         }
     }
+    // What terminals that still run from before find, too.
+    #[cfg(unix)]
+    if let Ok(found) = &store
+        && let Err(e) = ruca_workspace::program::path()
+            .and_then(|own| ruca_sessions::own_programs::claim(found.profile_dir(), &own))
+    {
+        eprintln!("ruca-desktop: `ruca` is not ready for terminals and agents: {e}");
+    }
     let run = || run_desktop(store, instance, open, background, program);
     #[cfg(target_os = "macos")]
     let result = {
@@ -664,8 +672,12 @@ const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 const RESTORE_FAILED: &str = "session-restore-failed";
 
 /// Why a new project's name will not do, as Orca checks it: empty, a path rather than a
-/// folder name, or a folder already in the parent.
-fn project_name_problem(name: &str, parent: &str) -> Option<String> {
+/// folder name, or a folder already in the parent, which `taken` says of the parent and the folder.
+fn project_name_problem(
+    name: &str,
+    parent: &str,
+    taken: impl FnOnce(&Path, PathBuf) -> bool,
+) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
         return None;
@@ -673,8 +685,8 @@ fn project_name_problem(name: &str, parent: &str) -> Option<String> {
     if name.contains(['/', '\\']) || name == "." || name == ".." {
         return Some("Use a folder name, not a path.".to_owned());
     }
-    let parent = parent.trim();
-    (!parent.is_empty() && provision::expand_home(parent).join(name).exists())
+    let folder = provision::expand_home(parent);
+    (!parent.trim().is_empty() && taken(&folder, folder.join(name)))
         .then(|| format!("A folder named {name} is already there."))
 }
 
@@ -723,7 +735,10 @@ fn workspace_destination(
     branch: &str,
 ) -> Option<PathBuf> {
     let root = provision::expand_home(&settings.workspace_directory);
-    let bare = || ruca_workspace::reach::answers(&project.path).is_ok() && project.is_bare();
+    let bare = || {
+        let of = project.clone();
+        ruca_workspace::reach::within(&project.path, move || of.is_bare()).unwrap_or(false)
+    };
     if root.as_os_str().is_empty() || !root.has_root() && bare() {
         return None;
     }
@@ -1082,6 +1097,8 @@ struct Desktop {
     #[cfg(target_os = "macos")]
     pdf_export: Option<markdown::pdf::Export>,
     project_picker: Option<egui::Id>,
+    folder_look: Option<provision::looking::FolderLook>,
+    name_look: provision::looking::NameLook,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
@@ -1479,6 +1496,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             pdf_export: None,
             project_picker: None,
+            folder_look: None,
+            name_look: Default::default(),
             prompt: None,
             markdown_dialog: None,
             listings: HashMap::new(),
@@ -2743,7 +2762,8 @@ impl Desktop {
             Some(Form::Worktree { .. }) => self.branch_prefix(),
             _ => String::new(),
         };
-        let mut add = None;
+        let mut add = self.looked_at(std::time::Duration::ZERO);
+        let mut look = None;
         if let Some(id) = self.project_picker
             && let Some(mut folders) = picker::take(ctx, id)
         {
@@ -2758,14 +2778,11 @@ impl Desktop {
             {
                 *path = folder.display().to_string();
                 if *step == AddStep::Start {
-                    if !provision::asks_about(&folder) {
-                        add = Some(folder);
-                    } else {
-                        *step = AddStep::Folder;
-                    }
+                    add = self.look_at(ctx, folder);
                 }
             }
         }
+        let looking = self.folder_look.is_some();
         let Some(form) = &mut self.form else { return };
         let mut browse = false;
         let mut provision = None;
@@ -2885,7 +2902,10 @@ impl Desktop {
                                 }
                                 let field = parent(ui, path);
                                 // Orca's name checks: a folder name, not one already there.
-                                let problem = project_name_problem(name, path).filter(|_| !busy);
+                                let look = &mut self.name_look;
+                                let taken = |parent: &Path, folder| look.taken(ctx, parent, folder);
+                                let problem =
+                                    project_name_problem(name, path, taken).filter(|_| !busy);
                                 if let Some(problem) = &problem {
                                     ui.colored_label(ui.visuals().error_fg_color, problem);
                                 }
@@ -3019,15 +3039,19 @@ impl Desktop {
                                 let typed = base.trim();
                                 let settable =
                                     !typed.is_empty() && default.as_deref() != Some(typed);
+                                let setting = (self.saving.iter().map(|(after, _)| after))
+                                    .chain(self.saves.iter().map(|(after, _)| after))
+                                    .any(|after| matches!(after, sidebar::AfterSave::Base(_)));
+                                let caption = if setting { "Setting…" } else { "Set as default" };
                                 let set =
-                                    ui.add_enabled(settable, egui::Button::new("Set as default"));
+                                    ui.add_enabled(settable && !setting, egui::Button::new(caption));
                                 if set.clicked()
                                     && let Some(project) = &project
                                 {
-                                    match self.store.set_base(&project.path, Some(typed)) {
-                                        Ok(_) => crate::toast::info(ui.ctx(), "Set as default"),
-                                        Err(e) => self.error = Some(e.to_string()),
-                                    }
+                                    let path = project.path.clone();
+                                    let set = sidebar::saves::base(path.clone(), typed.to_owned());
+                                    self.saves.push_back((sidebar::AfterSave::Base(path), set));
+                                    ui.ctx().request_repaint();
                                 }
                                 start
                             })
@@ -3445,7 +3469,7 @@ impl Desktop {
                     }
                 });
                 let (submittable, submitted_field) = body.inner;
-                let submittable = submittable && !busy;
+                let submittable = submittable && !busy && !looking;
                 // The scroll area measures its content on the first pass.
                 // Recenter before publishing the new pointer targets.
                 let height_key = body.id.with("last-height");
@@ -3473,6 +3497,7 @@ impl Desktop {
                             Form::Project { step, .. } => match step {
                                 AddStep::Create if busy => "Creating…",
                                 _ if busy => "Cloning…",
+                                _ if looking => "Checking folder…",
                                 AddStep::Start => "Add project",
                                 AddStep::Clone => "Clone",
                                 AddStep::Create => "Create project",
@@ -3485,7 +3510,7 @@ impl Desktop {
                             ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
-                        if busy {
+                        if busy || looking {
                             ui.add(crate::motion::Spinner::new().size(14.0));
                         }
                         if worktree {
@@ -3512,12 +3537,8 @@ impl Desktop {
                                     AddStep::Start | AddStep::Folder => {
                                         match provision::typed_folder(path) {
                                             // A folder without Git is asked about first.
-                                            Ok(folder)
-                                                if *step == AddStep::Start
-                                                    && provision::asks_about(&folder)
-                                                    && folder.is_dir() =>
-                                            {
-                                                *step = AddStep::Folder;
+                                            Ok(folder) if *step == AddStep::Start => {
+                                                look = Some(folder);
                                             }
                                             Ok(folder) => add = Some(folder),
                                             Err(e) => self.error = Some(e.to_string()),
@@ -3677,7 +3698,11 @@ impl Desktop {
         if add_project_form {
             self.open_project_step(AddStep::Start);
         }
-        if let Some(path) = add {
+        if let Some(folder) = look.filter(|_| !closed) {
+            add = self.look_at(ctx, folder);
+        }
+        // Its answer can come with the frame that Cancel is pressed in.
+        if let Some(path) = add.filter(|_| !closed) {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
@@ -4702,6 +4727,8 @@ mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(1);
+        // Saved off the UI thread.
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         let project = harness.state().project.clone().unwrap();
         let settings = harness.state().store.repo_settings(&project.path)?;
         assert_eq!(settings.base_ref.as_deref(), Some("feature"));
@@ -6548,7 +6575,7 @@ mod tests {
                 own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
-                bare: false,
+                bare: Some(false),
                 name: project.name.clone(),
                 base: String::new(),
                 base_picker: Default::default(),
@@ -9005,7 +9032,7 @@ mod tests {
                 own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
-                bare: false,
+                bare: Some(false),
                 name: "Renamed".into(),
                 base: base.into(),
                 base_picker: Default::default(),
@@ -10360,6 +10387,8 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         std::fs::create_dir(parent.path().join("taken")).unwrap();
         let at = parent.path().display().to_string();
+        let project_name_problem =
+            |name, at| project_name_problem(name, at, |_, folder| folder.exists());
         assert_eq!(project_name_problem("fresh", &at), None);
         assert!(
             project_name_problem("taken", &at)

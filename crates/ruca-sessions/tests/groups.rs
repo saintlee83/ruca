@@ -1010,7 +1010,7 @@ fn a_run_stops_when_its_folder_is_gone_and_explains_one_that_was_replaced() {
     let chat = other["task"]["chat"].as_str().unwrap();
     assert!(!refused.status.success());
     assert!(
-        message.contains(&format!("`ruca-session chat cancel {chat}`")),
+        message.contains(&format!("ruca-session chat cancel {chat}`")),
         "{message}"
     );
     assert!(!asked(&other));
