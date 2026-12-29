@@ -6,6 +6,7 @@ use super::{
     controls, egui,
 };
 use crate::refused_folder::explain;
+use looks::{Known, Looks};
 use ruca_workspace::{github::sidebar::Silence, reach};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -17,6 +18,11 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+
+mod git_marks;
+mod looks;
+pub(super) use git_marks::Marks;
+pub(super) use looks::Asked;
 
 const READERS: usize = 2;
 /// How many projects are read at the same time. One that takes longer than [`PATIENCE`] leaves
@@ -44,6 +50,8 @@ struct Reading {
     again: bool,
     /// And what it read must not be shown.
     outdated: bool,
+    /// For a look: what the window knew when it began.
+    look: Option<Arc<Known>>,
 }
 
 /// The projects whose worktrees are being read, each at most once at a time: what hangs on a disk
@@ -54,6 +62,7 @@ pub(crate) struct Readings {
     waiting: VecDeque<PathBuf>,
     /// The projects whose disk did not answer, since when, and what was said.
     away: BTreeMap<PathBuf, (Instant, String)>,
+    looks: Looks,
 }
 
 impl Readings {
@@ -64,6 +73,7 @@ impl Readings {
             answered,
             again: false,
             outdated: false,
+            look: None,
         };
         self.running.insert(project, reading);
     }
@@ -95,6 +105,7 @@ impl Readings {
         let _ = reach::ask_again(project);
         self.away.remove(project);
         self.waiting.retain(|p| p != project);
+        self.looks.skip(project);
         match self.running.get_mut(project) {
             Some(reading) => (reading.began, reading.again) = (Instant::now(), true),
             None => self.waiting.push_front(project.to_owned()),
@@ -114,6 +125,7 @@ impl Readings {
         self.waiting.retain(there);
         self.away.retain(|path, _| there(path));
         for Project { path, .. } in projects {
+            self.looks.skip(path);
             match self.running.get_mut(path) {
                 Some(reading) => reading.again = true,
                 None if self.waiting.contains(path) => (),
@@ -160,6 +172,11 @@ impl Readings {
 }
 
 fn read(store: &ruca_workspace::Store, project: &Project) -> io::Result<Listing> {
+    // Before Git is asked, so that what changes meanwhile is found by the next look.
+    let marks = match project.kind {
+        ProjectKind::Git => Marks::read(&project.path).ok().flatten(),
+        ProjectKind::Folder => None,
+    };
     let (workspaces, archived, left_out) = store.checkouts(project)?;
     let details = store.workspace_details(project, &workspaces);
     Ok(Listing {
@@ -173,6 +190,7 @@ fn read(store: &ruca_workspace::Store, project: &Project) -> io::Result<Listing>
         workspaces,
         archived,
         left_out,
+        marks,
         ..Default::default()
     })
 }
@@ -409,19 +427,30 @@ impl Desktop {
         }
     }
 
-    fn take_readings(&mut self) {
-        let ended: Vec<_> = (self.readings.running.iter())
+    fn take_readings(&mut self, ctx: &egui::Context) {
+        let running = &self.readings.running;
+        // One that is dropped anyway holds up nothing.
+        let looks = |reading: &Reading| reading.look.is_some() && !reading.again;
+        let held = running.values().any(looks) && self.hands_on(ctx);
+        let ended: Vec<_> = (running.iter())
+            .filter(|(_, reading)| !held || !looks(reading))
             .filter_map(|(path, reading)| Some((path.clone(), reading.job.poll()?)))
             .collect();
         for (path, result) in ended {
             let reading = self.readings.running.remove(&path);
+            let look = reading.as_ref().and_then(|reading| reading.look.clone());
+            let read = result.as_ref().ok();
+            let changed = look.is_some() && read.is_some_and(|row| !row.unchanged);
+            let took = read.map_or(Duration::ZERO, |row| row.took);
+            self.readings.looks.ended(&path, took, changed);
             if !self.projects.iter().any(|p| p.path == path) {
                 continue;
             }
-            if reading.as_ref().is_some_and(|reading| reading.again) {
+            let again = reading.as_ref().is_some_and(|reading| reading.again);
+            if again {
                 self.readings.waiting.push_back(path.clone());
             }
-            if reading.is_some_and(|reading| reading.outdated) {
+            if reading.is_some_and(|reading| reading.outdated) || again && look.is_some() {
                 continue;
             }
             match result {
@@ -429,21 +458,33 @@ impl Desktop {
                     // The disk is back, with a list that nobody could read meanwhile.
                     self.rows_stale |= self.readings.away.remove(&path).is_some()
                         && self.project.as_ref().is_some_and(|p| p.path == path);
+                    if row.unchanged
+                        || (look.as_ref())
+                            .is_some_and(|known| !self.follows(&path, known, &mut row))
+                    {
+                        continue;
+                    }
                     if let Some(previous) = self.listings.remove(&path) {
                         let silent = previous.pulls.silence().is_some();
                         let same = previous.workspaces == row.workspaces;
                         // They go by branch and commit, so they hold for other worktrees too.
                         row.pulls = previous.pulls;
                         row.silent = previous.silent;
-                        if same {
+                        row.asked = previous.asked;
+                        if same || look.is_some() {
                             row.pulls_job = previous.pulls_job;
                         }
-                        if same || silent {
+                        if look.is_some() {
+                            // What is new here says when GitHub is asked.
+                            row.pulls_at = previous.pulls_at;
+                            row.with_history = previous.with_history;
+                        } else if same || silent {
                             row.pulls_at = (previous.pulls_at)
                                 .filter(|at| silent || at.elapsed() < PULLS_FRESH);
                             row.with_history = previous.with_history;
                         }
                     }
+                    row.find_news();
                     self.listings.insert(path, row);
                 }
                 // What was read before stays, as nothing says that it is gone.
@@ -464,25 +505,41 @@ impl Desktop {
         if let Some(worktree) = self.review.pulls_changed.take() {
             self.refresh_after_pull(ctx, &worktree);
         }
-        self.take_readings();
+        self.take_readings(ctx);
         if std::mem::take(&mut self.listings_stale) {
             self.readings.renew(&self.projects);
             let there = |path: &PathBuf| self.projects.iter().any(|p| p.path == *path);
             self.listings.retain(|path, _| there(path));
         }
+        self.begin_looks(ctx);
         for path in self.readings.due() {
             let Some(project) = self.projects.iter().find(|p| p.path == path).cloned() else {
                 continue;
             };
             let (store, answered) = (self.store.clone(), Arc::new(AtomicBool::new(false)));
             let told = answered.clone();
+            let looks = self.readings.looks.begins(&path);
+            let row = self.listings.get(&path).filter(|_| looks);
+            let look = row.map(|_| Arc::new(self.known_of(&project)));
+            let before = (look.clone().zip(row)).map(|(known, row)| (row.marks_of(&known), known));
             let job = Job::start(ctx, move || {
+                let began = Instant::now();
                 reach::answers(&project.path)?;
                 told.store(true, Ordering::Relaxed);
-                let read = read(&store, &project);
+                let read = match before {
+                    Some((before, known)) => looks::look(&store, &project, &known, before),
+                    None => read(&store, &project),
+                };
+                let read = read.map(|row| Listing {
+                    took: began.elapsed(),
+                    ..row
+                });
                 read.map_err(|e| explain(&project.path, e))
             });
-            self.readings.start(path, job, answered);
+            self.readings.start(path.clone(), job, answered);
+            if let Some(reading) = self.readings.running.get_mut(&path) {
+                reading.look = look;
+            }
         }
         if let Some(wait) = self.readings.wakes() {
             ctx.request_repaint_after(wait);
@@ -498,6 +555,7 @@ impl Desktop {
                     Some(_) => row.silent + 1,
                     None => 0,
                 };
+                row.find_news();
             } else if row.pulls_job.is_some() && self.readings.silent(path).is_none() {
                 capacity = capacity.saturating_sub(1);
             }
@@ -510,7 +568,14 @@ impl Desktop {
             .listings
             .values()
             .any(|row| row.pulls.silence().is_some());
-        let in_view = if silent && used {
+        let now = Instant::now();
+        // How long until GitHub is asked about something new.
+        let until_news = |row: &Listing| {
+            let age = now.saturating_duration_since(row.pulls_at?);
+            Some(row.news?.saturating_sub(age))
+        };
+        let news = |row: &Listing| until_news(row).is_some_and(|wait| wait.is_zero());
+        let in_view = if silent && used || self.listings.values().any(news) {
             self.pulls_in_view()
         } else {
             vec![]
@@ -538,7 +603,7 @@ impl Desktop {
             }
             let known = !history || row.with_history;
             if let Some(wait) = row.asks_again().filter(|_| known) {
-                if !in_view.contains(&project.path) {
+                if !used || !in_view.contains(&project.path) {
                     continue;
                 }
                 if !wait.is_zero() {
@@ -546,7 +611,16 @@ impl Desktop {
                     continue;
                 }
             } else if row.pulls_at.is_some() && known {
-                continue;
+                let Some(wait) = until_news(row) else {
+                    continue;
+                };
+                if !wait.is_zero() {
+                    next = Some(next.map_or(wait, |next| next.min(wait)));
+                    continue;
+                }
+                if !in_view.contains(&project.path) {
+                    continue;
+                }
             }
             row.with_history = history;
             let metadata = if Some(project) == current {
@@ -555,6 +629,7 @@ impl Desktop {
                 &row.metadata
             };
             let project = project.path.clone();
+            (row.asked, row.news) = (row.branches(), None);
             let branches = row
                 .workspaces
                 .iter()

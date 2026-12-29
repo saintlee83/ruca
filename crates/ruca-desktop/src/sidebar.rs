@@ -509,6 +509,16 @@ pub(crate) struct Listing {
     /// Why the project's worktrees could not be read, when they could not.
     pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
+    /// What Git's files said when it was read, if they said it.
+    marks: Option<listings::Marks>,
+    /// A look found it as it was. Then nothing else is in here.
+    unchanged: bool,
+    /// How long the reading took.
+    took: std::time::Duration,
+    /// The branches that GitHub was asked about last.
+    asked: Vec<listings::Asked>,
+    /// If there is something new to ask GitHub about: how old its last answer is before that.
+    news: Option<std::time::Duration>,
 }
 
 impl Listing {
