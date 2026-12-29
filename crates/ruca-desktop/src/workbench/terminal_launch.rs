@@ -188,7 +188,7 @@ impl Desktop {
         self.launch_terminal(ctx, place, argv, None);
     }
 
-    pub(super) fn configured_shell(&self) -> Result<Vec<OsString>, String> {
+    pub(crate) fn configured_shell(&self) -> Result<Vec<OsString>, String> {
         let shell = self.settings.terminal_shell.trim();
         if shell.is_empty() {
             Ok(Vec::new())
