@@ -141,6 +141,7 @@ impl Chats {
         let mut recent=tx.prepare("SELECT substr(prompt,1,65536),substr(answer,1,65536),created FROM turns WHERE chat=? ORDER BY number DESC").map_err(db_err)?;
         let mut sessions = Vec::new();
         let mut outside = 0;
+        let session_command = crate::own_programs::session_command().unwrap_or("ruca-session");
         let mut left_out = 0;
         while let Some(r) = candidates.next().map_err(db_err)? {
             let cwd = PathBuf::from(serde_json::from_slice::<OsString>(
@@ -221,7 +222,7 @@ impl Chats {
                 "sessionId":native,"title":title,"cwd":cwd.to_str(),"branch":null,"model":r.get::<_,Option<String>>(7).map_err(db_err)?,
                 "filePath":file,"codexHome":null,"createdAt":created,"updatedAt":updated,"modifiedAt":updated,
                 "messageCount":messages,"queuedMessageCount":queued,"previewMessages":preview,"totalTokens":0,"subagentTranscriptCount":0,
-                "subagent":null,"resumeCommand":if managed_or_imported{String::new()}else{format!("ruca-session chat send {chat_id}")}});
+                "subagent":null,"resumeCommand":if managed_or_imported{String::new()}else{format!("{session_command} chat send {chat_id}")}});
             if matches!(agent.as_str(), "codex" | "claude") {
                 item["titleKind"] = if named { "named" } else { "fallback" }.into();
             }

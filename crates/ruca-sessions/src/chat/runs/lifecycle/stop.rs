@@ -92,8 +92,9 @@ impl Runs<'_> {
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "{} is not the folder this worker started in, so nothing was stopped. \
-                     Stop the worker with `ruca-session chat cancel {}`, then repeat this.",
+                     Stop the worker with `{} chat cancel {}`, then repeat this.",
                     self.cwd.display(),
+                    crate::own_programs::session_command().unwrap_or("ruca-session"),
                     b.chat
                 ),
             )),

@@ -489,18 +489,51 @@ impl DiffView {
         let mut list = BTreeMap::new();
         let mut files = self.files.iter().peekable();
         let (mut path, mut ids, mut same) = ("", "", false);
+        // What `ids` stands on, until the first text of the file.
+        let mut head = None;
+        let sides = |ids: &str| {
+            let pair = ids
+                .split(' ')
+                .nth(1)
+                .and_then(|ids| ids.split_once(".."))
+                .filter(|(old, new)| valid_id(old) && valid_id(new));
+            let exists = |id: &str| id.bytes().any(|b| b != b'0');
+            pair.map(|(old, new)| {
+                (
+                    exists(old).then(|| Side::Blob(old.to_owned())),
+                    exists(new).then(|| match after {
+                        // Git names the working file's bytes without storing them.
+                        Side::Working => Side::Working,
+                        _ => Side::Blob(new.to_owned()),
+                    }),
+                )
+            })
+        };
         for (at, (line, kind)) in self.text.lines().zip(&self.lines).enumerate() {
             if let Some(file) = files.next_if(|file| file.0 == at) {
                 path = &file.1;
             }
-            if *kind != Line::Meta || !crate::workbench::is_picture(Path::new(path)) {
+            if !crate::workbench::is_picture(Path::new(path)) {
                 continue;
             }
-            let panes = if line.starts_with("diff --") {
-                (ids, same) = ("", false);
+            let mut at = at;
+            let panes = if !matches!(kind, Line::Meta | Line::Hunk) {
+                // The text that Git LFS has in Git stays below its pictures.
+                let lfs = line.get(1..) == Some(picture::LFS_POINTER);
+                let Some((old, new)) = head.take().filter(|_| lfs).and_then(|line| {
+                    at = line;
+                    sides(ids)
+                }) else {
+                    continue;
+                };
+                vec![Pane::new("Original", old), Pane::new("Modified", new)]
+            } else if *kind == Line::Hunk {
+                continue;
+            } else if line.starts_with("diff --") {
+                (ids, same, head) = ("", false, None);
                 continue;
             } else if line.starts_with("index ") {
-                ids = line;
+                (ids, head) = (line, Some(at));
                 continue;
             } else if line == "similarity index 100%" {
                 same = true;
@@ -510,21 +543,8 @@ impl DiffView {
             } else if same && line.starts_with("copy to ") {
                 vec![Pane::new("Copied, unchanged", Some(after.clone()))]
             } else if line.starts_with("Binary files ") {
-                let pair = ids
-                    .split(' ')
-                    .nth(1)
-                    .and_then(|ids| ids.split_once(".."))
-                    .filter(|(old, new)| valid_id(old) && valid_id(new));
-                let exists = |id: &str| id.bytes().any(|b| b != b'0');
-                let (old, new) = match pair {
-                    Some((old, new)) => (
-                        exists(old).then(|| Side::Blob(old.to_owned())),
-                        exists(new).then(|| match after {
-                            // Git names the working file's bytes without storing them.
-                            Side::Working => Side::Working,
-                            _ => Side::Blob(new.to_owned()),
-                        }),
-                    ),
+                let (old, new) = match sides(ids) {
+                    Some(sides) => sides,
                     // Ruca's own patch of an untracked file.
                     None if untracked => (None, Some(Side::Working)),
                     None => continue,
@@ -547,6 +567,12 @@ impl DiffView {
                     },
                 },
             );
+        }
+        // A file's own tab opens at its first change, which Git LFS has below the pictures.
+        if self.file_tab
+            && let Some((reveal, first)) = self.reveal.as_mut().zip(list.keys().next())
+        {
+            *reveal = (*first).min(*reveal);
         }
         self.pictures = Pictures {
             worktree: worktree.to_owned(),

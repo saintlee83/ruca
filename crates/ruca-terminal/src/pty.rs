@@ -513,9 +513,39 @@ fn ended(_: i32) -> bool {
     false
 }
 
+/// Whether this child has ended. It is not reaped, so its number stays its own, as does that of
+/// its group.
+#[cfg(unix)]
+fn child_over(pid: i32) -> bool {
+    // SAFETY: only looks at a child of this process. Where none has ended, the zeros stay.
+    unsafe {
+        let mut found: libc::siginfo_t = std::mem::zeroed();
+        let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut found, how) != 0 || found.si_pid() != 0
+    }
+}
+
+/// Waits until this is over, but no longer than `most`.
+#[cfg(unix)]
+fn give(most: std::time::Duration, over: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + most;
+    while !over() && std::time::Instant::now() < until {
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// How long a shell can write down its history once its terminal closes. With what follows, this
+/// stays below the time that a stop of the session waits.
+#[cfg(unix)]
+const SHELL_SAVES: std::time::Duration = std::time::Duration::from_millis(1500);
+
 impl Drop for PtySession {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
+            #[cfg(unix)]
+            let shell = self.child.process_id().map(|pid| pid as i32);
+            #[cfg(unix)]
+            let mut told = false;
             #[cfg(unix)]
             if let Some(group) = self
                 .master
@@ -526,14 +556,28 @@ impl Drop for PtySession {
                 // Give it a chance to save, then stop programs that ignore the hangup.
                 if unsafe { libc::kill(-group, libc::SIGHUP) } == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(100));
+                    told = shell == Some(group);
+                    // The terminal can name a group of which nothing is left.
+                    let gone = || ended(group) || self.master.process_group_leader() != Some(group);
+                    if told {
+                        give(SHELL_SAVES, || child_over(group));
+                    } else {
+                        give(std::time::Duration::from_millis(400), gone);
+                    }
                     // The unreaped child reserves its PID. For other groups recheck foreground
                     // ownership before sending another signal to this numeric group ID.
-                    if self.child.process_id() == Some(group as u32)
-                        || self.master.process_group_leader() == Some(group)
-                    {
+                    if told || !gone() {
                         unsafe { libc::kill(-group, libc::SIGKILL) };
                     }
                 }
+            }
+            // The shell behind a job gets the same time.
+            // SAFETY: the unreaped child reserves its number.
+            #[cfg(unix)]
+            if let Some(shell) = shell.filter(|_| !told)
+                && unsafe { libc::kill(shell, libc::SIGHUP) } == 0
+            {
+                give(SHELL_SAVES, || child_over(shell));
             }
             if self.child.kill().is_ok() {
                 // On macOS it ends only once its output was read, so the reader closes after it.
@@ -829,6 +873,71 @@ mod tests {
         while unsafe { libc::kill(pid, 0) } == 0 {
             assert!(Instant::now() < until, "the program goes on");
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_shell_can_save_its_history_as_its_terminal_closes() {
+        let trap = r#"trap 'sleep 0.5; echo saved >"$0"; exit' HUP"#;
+        let rest = "while :; do sleep 0.05; done";
+        for script in [
+            format!("{trap}; echo READY; {rest}"),
+            // Behind a job with a group of its own.
+            format!("set -m; {trap}; /bin/sh -c 'echo READY; exec sleep 100'; {rest}"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("history");
+            let argv = [
+                "/bin/sh".into(),
+                "-c".into(),
+                script.into(),
+                file.clone().into(),
+            ];
+            let session = PtySession::open(Path::new("/"), &argv, || {}).unwrap();
+            let until = Instant::now() + Duration::from_secs(60);
+            while !session.with_screen(|s| s.contents().contains("READY")) {
+                assert!(Instant::now() < until, "the shell did not start");
+                thread::sleep(Duration::from_millis(10));
+            }
+            drop(session);
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "saved\n");
+        }
+    }
+
+    #[test]
+    fn programs_that_ignore_the_hangup_end_while_a_stop_still_waits() {
+        let deaf = r#"trap "" HUP; echo "pid=$$;"; while :; do sleep 0.05; done"#;
+        for script in [
+            deaf.to_owned(),
+            format!("set -m; trap '' HUP; /bin/sh -c '{deaf}'; {deaf}"),
+        ] {
+            let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+            let session = PtySession::open(Path::new("/"), &argv, || {}).unwrap();
+            let until = Instant::now() + Duration::from_secs(60);
+            let job: i32 = loop {
+                let shown = session.with_screen(|s| s.contents());
+                let pid = shown
+                    .split_once("pid=")
+                    .and_then(|(_, pid)| pid.split_once(';'));
+                if let Some((pid, _)) = pid {
+                    break pid.parse().unwrap();
+                }
+                assert!(Instant::now() < until, "the program did not start");
+                thread::sleep(Duration::from_millis(10));
+            };
+            let shell = session.process_id().unwrap() as i32;
+            let closed = Instant::now();
+            drop(session);
+            let took = closed.elapsed();
+            // `Store::stop_exact` waits this long, and for more than this.
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            for pid in [shell, job] {
+                // SAFETY: without a signal this only looks the process up.
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    assert!(Instant::now() < until, "a program goes on");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
     }
 }

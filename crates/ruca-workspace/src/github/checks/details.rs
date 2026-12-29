@@ -886,7 +886,7 @@ fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> i
             {
                 return Err(invalid("Workflow does not belong to the selected check"));
             }
-            if let Ok(page) = api.json(&format!("/actions/runs/{run}/jobs?per_page=100")) {
+            if let Ok(page) = jobs_page(api, run, s.check_run, s.name) {
                 jobs = workflow_jobs(
                     api,
                     &page,
@@ -905,6 +905,43 @@ fn run_details(api: &Api<'_>, s: RunSelection<'_>, mut sha: Option<String>) -> i
         "url":text(&check["html_url"]).or(s.url),"detailsUrl":text(&check["details_url"]).or(s.url),"startedAt":text(&check["started_at"]),
         "completedAt":text(&check["completed_at"]),"title":text(&output["title"]),"summary":text(&output["summary"]),"text":text(&output["text"]),"annotations":annotations,"jobs":jobs}),
     )
+}
+/// The page of the run's jobs with the selected one. If none has it, as after a re-run, it is the
+/// first with a job of its name, or else the first. GitHub gives a job the ID of its check run,
+/// which tells jobs of one name apart.
+fn jobs_page(api: &Api<'_>, run: u64, check: Option<u64>, name: Option<&str>) -> io::Result<Value> {
+    // shortcut: a job after the first 1,000 is not found, read on if a run of that size turns up.
+    const PAGES: usize = 10;
+    let name = name.filter(|name| !name.is_empty());
+    let mut best = Value::Null;
+    let mut named = false;
+    for page in 1..=PAGES {
+        let more = if page > 1 {
+            format!("&page={page}")
+        } else {
+            String::new()
+        };
+        let found = api.json(&format!("/actions/runs/{run}/jobs?per_page=100{more}"))?;
+        let rows = found["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(row) = check.and_then(|check| rows.iter().find(|r| id(&r["id"]) == Some(check)))
+        {
+            return Ok(json!({"jobs":[row]}));
+        }
+        let more = rows.len() >= 100;
+        let here = name.is_some_and(|name| rows.iter().any(|r| text(&r["name"]) == Some(name)));
+        if best.is_null() || here && !named {
+            best = found;
+        }
+        named |= here;
+        // Without time for what follows, the whole check would not show.
+        if !more
+            || check.is_none() && (named || name.is_none())
+            || api.remaining()? < Duration::from_secs(10)
+        {
+            break;
+        }
+    }
+    Ok(best)
 }
 fn workflow_jobs(
     api: &Api<'_>,

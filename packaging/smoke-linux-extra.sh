@@ -24,6 +24,8 @@ for pkg in rpm app/squashfs-root; do
     cmp deb/usr/share/applications/ruca.desktop "$pkg/usr/share/applications/ruca.desktop"
     diff -r deb/usr/share/icons "$pkg/usr/share/icons"
 done
+# Its folder is gone when it ends, and Ruca's terminals find `ruca` alone, by a path that lasts.
+! grep -q usr/bin app/squashfs-root/AppRun || { echo 'AppRun puts the mounted programs on PATH' >&2; exit 1; }
 # Run the RPM CLI and open the desktop and browser through the actual AppImage launcher.
 ln -s "$stage/rpm/usr/bin/ruca" launch/ruca
 cat > launch/ruca-desktop <<'LAUNCH'
