@@ -883,8 +883,8 @@ pub(super) fn newest(paths: impl Iterator<Item = PathBuf>, most: usize) -> Vec<P
     last.into_iter().collect()
 }
 
-/// What was said in a session that OpenCode keeps in files: storage/message/<session>/<message>.json,
-/// and its texts in storage/part/<message>.
+/// What was said in a session that OpenCode keeps in files:
+/// `storage/message/<session>/<message>.json`, and its texts in `storage/part/<message>`.
 fn opencode_messages(session: &mut Session, path: &Path) {
     let Some(storage) = path.ancestors().nth(3) else {
         return;
