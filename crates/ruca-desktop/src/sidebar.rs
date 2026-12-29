@@ -3959,7 +3959,9 @@ impl Desktop {
         if let Some((target, archived)) = archive_change
             && let Some(project) = self.project.clone()
         {
-            self.save_change(AfterSave::Rows(project.clone()), move |store| {
+            let leaving =
+                (archived && self.workspace.as_ref() == Some(&target)).then(|| target.clone());
+            self.save_change(AfterSave::Rows(project.clone(), leaving), move |store| {
                 store.set_archived(&project, &target, archived).map(drop)
             });
         }

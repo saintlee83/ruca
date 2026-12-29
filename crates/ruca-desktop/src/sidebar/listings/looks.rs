@@ -276,8 +276,9 @@ impl Desktop {
             return false;
         }
         if open {
-            if let Some(path) = self.keep_open_workspace(project, &mut row.workspaces, &row.archived) {
-                row.archived.retain(|w| w.path != path);
+            if let Some(path) =
+                self.keep_open_workspace(project, &mut row.workspaces, &mut row.archived)
+            {
                 row.left_out.missing.retain(|r| r.workspace.path != path);
                 row.details.insert(path, Default::default());
             }
@@ -294,7 +295,7 @@ impl Desktop {
         &mut self,
         project: &Path,
         workspaces: &mut Vec<Workspace>,
-        archived: &[Workspace],
+        archived: &mut Vec<Workspace>,
     ) -> Option<PathBuf> {
         let open = self.workspace.as_ref()?;
         let is_open = |w: &Workspace| w.path == *open;
@@ -304,9 +305,16 @@ impl Desktop {
             return None;
         }
         let at = self.workspaces.iter().position(is_open)?;
-        if !matches!(kept, Some((_, path)) if path == open) && !archived.iter().any(is_open) {
+        let archived_elsewhere = archived.iter().any(is_open);
+        archived.retain(|w| !is_open(w));
+        if !matches!(kept, Some((_, path)) if path == open) {
+            let change = if archived_elsewhere {
+                "archived"
+            } else {
+                "removed"
+            };
             self.error = Some(format!(
-                "The workspace {} was removed. Its tabs and terminals stay until you open \
+                "The workspace {} was {change}. Its tabs and terminals stay until you open \
                  another one.",
                 open.display()
             ));

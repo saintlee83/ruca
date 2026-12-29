@@ -24,8 +24,8 @@ pub(crate) enum AfterSave {
     Seen,
     /// What is noted about the project's workspaces.
     Notes(Project),
-    /// The worktrees too.
-    Rows(Project),
+    /// The worktrees too, with the path the user chose to archive in this window.
+    Rows(Project, Option<PathBuf>),
     /// What the open dialog of a workspace changed, which waits for the answer.
     Details(Project),
 }
@@ -117,7 +117,17 @@ impl Desktop {
                     toast::info(ctx, "Set as default");
                 }
                 (Ok(()), Some(AfterSave::Notes(project))) => self.reload_metadata(&project),
-                (Ok(()), Some(AfterSave::Rows(project))) => {
+                (Ok(()), Some(AfterSave::Rows(project, archived))) => {
+                    // Only our own archive can take the user away. Other changes to the
+                    // list keep the old card while its workspace is open.
+                    if let Some(path) = archived
+                        && self
+                            .project
+                            .as_ref()
+                            .is_some_and(|open| open.path == project.path)
+                    {
+                        self.workspaces.retain(|w| w.path != path);
+                    }
                     self.reload_metadata(&project);
                     self.rows_stale = true;
                     self.listings_stale = true;
@@ -236,7 +246,7 @@ mod tests {
         explorer.documents[0].text = "typed meanwhile".into();
         (app.rows_stale, app.listings_stale) = (false, false);
         app.saves.clear();
-        app.save_change(AfterSave::Rows(project), |_| Ok(()));
+        app.save_change(AfterSave::Rows(project, None), |_| Ok(()));
         let ctx = egui::Context::default();
         let until = Instant::now() + Duration::from_secs(60);
         while !app.rows_stale {

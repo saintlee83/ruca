@@ -408,12 +408,8 @@ impl Desktop {
             return;
         }
         match result {
-            Ok((mut workspaces, archived)) => {
-                // Archiving the open workspace intentionally leaves it. A missing folder
-                // during any other refresh is handled just like a change noticed in Git.
-                if !archived.iter().any(|w| Some(&w.path) == self.workspace.as_ref()) {
-                    self.keep_open_workspace(&project, &mut workspaces, &archived);
-                }
+            Ok((mut workspaces, mut archived)) => {
+                self.keep_open_workspace(&project, &mut workspaces, &mut archived);
                 (self.workspaces, self.archived) = (workspaces, archived);
             }
             Err(error) => {
@@ -1379,9 +1375,18 @@ mod tests {
             workspace: open.clone().unwrap(),
             path: "notes".into(),
         });
-        // The project's only workspace, archived meanwhile.
-        app.store.set_archived(&project, &project.path, true)?;
-        app.rows_stale = true;
+        // An archive requested in this window that finishes during the dialog.
+        let after = crate::sidebar::AfterSave::Rows(project.clone(), open.clone());
+        app.saves.clear();
+        app.save_change(after, move |store| {
+            store.set_archived(&project, &project.path, true).map(drop)
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !app.rows_stale {
+            app.finish_saves(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let until = Instant::now() + std::time::Duration::from_millis(500);
         while Instant::now() < until {
             app.load_rows(&ctx);

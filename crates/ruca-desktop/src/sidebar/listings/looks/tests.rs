@@ -303,22 +303,63 @@ fn reading_the_rows_again_never_redirects_terminal_input_to_main() -> io::Result
     let terminal = Terminal::attach(f.app.sessions.open(id)?)?;
     let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(terminal))], 0);
     f.app.benches.insert(topic.clone(), tabs);
-    git(&project, &["worktree", "remove", "--force", "../open-topic"])?;
+    git(
+        &project,
+        &["worktree", "remove", "--force", "../open-topic"],
+    )?;
     for first in [true, false] {
         // As when an automation creates a worktree of its own.
         f.app.rows_stale = true;
         f.app.listings_stale = true;
         f.until(|app| !app.rows_stale && app.rows_job.is_none() && app.readings.idle());
         assert_eq!(f.app.workspace.as_ref(), Some(&topic));
-        assert!(matches!(f.app.front_tab(), Some(Tab::Terminal(Split::Leaf(pane))) if pane.id() == id));
+        assert!(
+            matches!(f.app.front_tab(), Some(Tab::Terminal(Split::Leaf(pane))) if pane.id() == id)
+        );
         assert!(f.app.next.is_none());
-        assert_eq!(f.cards("open"), pairs(&[("open", "main"), ("open-topic", "open-topic")]));
-        assert_eq!(f.app.error.take().is_some_and(|s| s.contains("open-topic was removed")), first);
+        assert_eq!(
+            f.cards("open"),
+            pairs(&[("open", "main"), ("open-topic", "open-topic")])
+        );
+        assert_eq!(
+            f.app
+                .error
+                .take()
+                .is_some_and(|s| s.contains("open-topic was removed")),
+            first
+        );
     }
     f.app.select_workspace(project.clone());
     f.app.saves.clear();
     f.rest();
     assert_eq!(f.cards("open"), pairs(&[("open", "main")]));
+    Ok(())
+}
+
+#[test]
+fn archiving_from_elsewhere_does_not_select_another_terminal() -> io::Result<()> {
+    let mut f = Fixture::new()?;
+    let topic = f.root.join("open-topic");
+    f.app.select_workspace(topic.clone());
+    f.app.saves.clear();
+    f.app
+        .store
+        .set_archived(f.app.project.as_ref().unwrap(), &topic, true)?;
+    f.app.rows_stale = true;
+    f.until(|app| !app.rows_stale && app.rows_job.is_none());
+    assert_eq!(f.app.workspace.as_ref(), Some(&topic));
+    assert!(f.app.workspaces.iter().any(|w| w.path == topic));
+    assert!(f.app.archived.iter().all(|w| w.path != topic));
+    assert!(
+        f.app
+            .error
+            .as_deref()
+            .is_some_and(|s| s.contains("was archived"))
+    );
+    f.app.select_workspace(f.root.join("open"));
+    f.app.saves.clear();
+    f.rest();
+    assert!(f.app.archived.iter().any(|w| w.path == topic));
     Ok(())
 }
 

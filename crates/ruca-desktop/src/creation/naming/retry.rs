@@ -44,7 +44,7 @@ impl Desktop {
             details.unnamed = None;
         }
         locked(&self.workspace_naming.told).remove(&folder);
-        self.save_change(AfterSave::Rows(project), move |store| {
+        self.save_change(AfterSave::Rows(project, None), move |store| {
             Target::made_up(store, &folder).map_or(Ok(()), |kept| kept.dismiss(store).map(drop))
         });
     }
