@@ -1,5 +1,6 @@
 //! Owner-selected GitHub check details. All authenticated requests stay at the selected API repository.
 pub(crate) mod excerpt;
+pub mod failed;
 mod items;
 mod writes;
 pub use items::ItemRead;
@@ -24,6 +25,7 @@ use std::{
     collections::HashSet,
     io::{self, Read},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -68,6 +70,8 @@ pub(super) struct Api<'a> {
     list_head: std::cell::OnceCell<String>,
     reuse_for: std::cell::Cell<Duration>,
     deadline: Instant,
+    /// Set once nobody waits for the answer any more.
+    stop: Option<&'a AtomicBool>,
 }
 impl<'a> Api<'a> {
     pub(super) fn open(
@@ -85,6 +89,7 @@ impl<'a> Api<'a> {
             reuse_for: std::cell::Cell::new(Duration::from_secs(60)),
             client: crate::api::client()?,
             deadline: Instant::now() + timeout,
+            stop: None,
         })
     }
     pub(super) fn for_target(
@@ -106,6 +111,9 @@ impl<'a> Api<'a> {
     }
 
     pub(super) fn remaining(&self) -> io::Result<Duration> {
+        if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(io::Error::other("Reading from GitHub was cancelled"));
+        }
         self.deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
@@ -201,7 +209,14 @@ impl<'a> Api<'a> {
         require_head(sha)?;
         Ok(sha.to_ascii_lowercase())
     }
-    fn log(&self, job: u64, completed: Option<&str>, head: &str) -> io::Result<String> {
+    /// What `part` takes of a job's log, whose lines still have their times.
+    fn log(
+        &self,
+        job: u64,
+        completed: Option<&str>,
+        head: &str,
+        part: &dyn Fn(&str) -> String,
+    ) -> io::Result<String> {
         let path = format!("/actions/jobs/{job}/logs");
         let scope = completed
             .filter(|t| t.parse::<jiff::Timestamp>().is_ok())
@@ -219,7 +234,7 @@ impl<'a> Api<'a> {
                 ));
             }
             if response.status() != StatusCode::FOUND {
-                return log_body(response, tag);
+                return log_body(response, tag, part);
             }
             let location = response
                 .headers()
@@ -252,6 +267,7 @@ impl<'a> Api<'a> {
                                 old,
                             )?,
                             old,
+                            part,
                         )
                     },
                 )?;
@@ -260,6 +276,7 @@ impl<'a> Api<'a> {
             log_body(
                 fetch_signed_log(&self.client, location, self.remaining()?)?,
                 None,
+                part,
             )
         };
         let bytes = if let Some((cache, key)) = cache {
@@ -367,7 +384,11 @@ fn not_modified(response: &Response, requested: Option<&HeaderValue>) -> io::Res
         Validated::Unchanged
     })
 }
-fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validated> {
+fn log_body(
+    response: Response,
+    tag: Option<&HeaderValue>,
+    part: &dyn Fn(&str) -> String,
+) -> io::Result<Validated> {
     if response.status() == StatusCode::NOT_MODIFIED {
         return not_modified(&response, tag);
     }
@@ -376,6 +397,9 @@ fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validat
             io::ErrorKind::NotFound,
             "The GitHub job log has expired",
         ));
+    }
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err(invalid("GitHub has no log of this job"));
     }
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > LOG_LIMIT) {
         return Err(invalid("GitHub job log is unavailable or too large"));
@@ -390,7 +414,7 @@ fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validat
         return Err(invalid("GitHub job log exceeds 64 MiB"));
     }
     Ok(Validated::Body(
-        excerpt::tail(&String::from_utf8_lossy(&bytes)).into_bytes(),
+        part(&String::from_utf8_lossy(&bytes)).into_bytes(),
         tag,
     ))
 }
@@ -993,6 +1017,7 @@ fn workflow_jobs(
                     .then(|| text(&row["completed_at"]))
                     .flatten(),
                 sha,
+                &excerpt::tail,
             ) {
                 Ok(s) if s.is_empty() => ("empty", None),
                 Ok(s) => ("available", Some(s)),

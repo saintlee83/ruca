@@ -215,6 +215,11 @@ fn headers_answers_and_helpers_lose_their_secrets() {
             &["hunt", "er2"],
             ", \"n\": 1}",
         ),
+        (
+            "MAILER_KEY: hunter2\nlast line",
+            &["hunter2"],
+            "MAILER_KEY: [removed]\nlast line",
+        ),
         ("password: my pass phrase", &["my", "phrase"], "password: "),
         (
             "password:\n  hunter2\nlast line",
@@ -303,6 +308,7 @@ fn what_is_no_secret_stays() {
         "remote: GitLab: The authorization has expired",
         "See https://docs.example/a\nand mail to team@example.org",
         "remote: Support for password authentication was removed on August 13, 2021.",
+        "Cache restored from key: Linux-x64-abc, cache_key=abc",
         "a task-management-with-a-long-name and risk-something-very-long-too",
     ] {
         assert_eq!(shown(text), text);
