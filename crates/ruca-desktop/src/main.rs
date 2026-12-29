@@ -1219,6 +1219,8 @@ struct Desktop {
     renaming_entry: Option<(PathBuf, String)>,
     /// Orca's agent launch picker while it is open.
     agent_launch: Option<launch::AgentLaunch>,
+    /// The logs of failed checks on their way into a prompt.
+    reading_logs: Option<pulls::actions::Reading>,
     agent_fork: Option<workbench::AgentFork>,
     /// Git's user.name, once read: Orca's Git username prefix.
     git_username: Option<Option<String>>,
@@ -1554,6 +1556,7 @@ impl Desktop {
             git_username: None,
             reading_username: None,
             agent_launch: None,
+            reading_logs: None,
             agent_fork: None,
             renaming_entry: None,
             header_rename: None,
@@ -3225,6 +3228,7 @@ impl Desktop {
                         let mut prompt_field = None;
                         if prompted || source.chat_provider(*agent,&self.settings).is_some() {
                             ui.add_space(4.0);
+                            source.logs.offer(ui, prompt, &mut source.began);
                             let field = ui.add(
                                 egui::TextEdit::multiline(prompt)
                                     .id_salt(("new-worktree-prompt", &form_project.path))
@@ -4207,6 +4211,7 @@ impl Desktop {
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
         self.adding_dialog(ctx);
+        self.reading_logs_dialog(ctx);
         self.agent_launch_dialog(ctx);
         self.agent_fork_dialog(ctx);
         self.review_recovery_dialog(ctx);

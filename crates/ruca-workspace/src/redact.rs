@@ -39,7 +39,8 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r#"(?ix)
         (?: passw(?:or)?d | passphrase | passcode | pwd | secret | token | credential
-            | (?:api|access|account|private|signing|encryption)[_-]?key ) [a-z0-9_-]*
+            | (?:api|access|account|private|signing|encryption)[_-]?key
+            | (?-i: [A-Z0-9]_KEY) ) [a-z0-9_-]*
             \\?["']? (?:[\ \t]|%20)* (?: ={1,3} | :=? | %3[AD] ) >?
         | (?-u:\b|_) (?: pass | pw | auth | sig | signature ) =
         | \s -- [a-z0-9_-]* (?: password | passwd | passphrase | secret | token | api-key ) \s

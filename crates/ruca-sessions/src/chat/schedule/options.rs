@@ -129,11 +129,27 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
 impl Chats {
     /// Replaces the run options of a time schedule and nothing else.
     pub fn set_schedule_options(&self, id: Uuid, options: &Options) -> io::Result<Schedule> {
+        self.replace_options(id, options, false)
+    }
+
+    /// The same from the command line. An automation of a workspace, which is its user's, then goes
+    /// off. A bot looks after its own.
+    pub fn propose_schedule_options(&self, id: Uuid, options: &Options) -> io::Result<Schedule> {
+        self.replace_options(id, options, true)
+    }
+
+    fn replace_options(&self, id: Uuid, options: &Options, proposed: bool) -> io::Result<Schedule> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let job = self.schedule_by_id(id)?;
         if job.options != *options {
-            self.store_definition(id, job.bot, job.new_run.as_ref(), options, job.enabled)?;
+            let proposed =
+                proposed && local::BotTarget::capture(&self.bot(job.bot)?)?.is_workspace_helper();
+            let enabled = job.enabled && !proposed;
+            self.store_definition(id, job.bot, job.new_run.as_ref(), options, enabled)?;
+            if proposed {
+                self.propose(id, false)?;
+            }
         }
         let saved = self.schedule_by_id(id)?;
         tx.commit().map_err(db_err)?;

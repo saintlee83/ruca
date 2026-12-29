@@ -1,6 +1,6 @@
 //! The sidebar and Jump read the same local snapshot. A refresh never
 //! blocks the frame loop or contacts an agent.
-use super::{AUTOMATIONS, HOME, Preferences};
+use super::{HOME, Preferences};
 use crate::{job::Job, sidebar::held_order::HeldOrder, state::Settings};
 use eframe::egui;
 use ruca_sessions::{
@@ -295,7 +295,7 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
     let chats = store.chats()?;
     let mut rows = Vec::new();
     for bot in chats.bots()? {
-        if bot.role.name == AUTOMATIONS {
+        if !super::user_bot(&bot) {
             continue;
         }
         let (entries, more, older, mut error) = match preview(&chats, bot.id) {

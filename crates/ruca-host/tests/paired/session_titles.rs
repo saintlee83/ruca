@@ -160,6 +160,26 @@ async fn session_search_consent_requires_an_independent_write_grant() -> Result<
         reader.call(status, json!({})).await?["result"],
         off["result"]
     );
+
+    // More than one step indexes: the answer does not wait, and the work goes on without a caller.
+    let chats = Sessions::at(&profile)?.chats()?;
+    for word in ["oldest", "middle", "newest"] {
+        let file = data.path().join("long.jsonl");
+        fs::write(&file, json!({"type":"user","sessionId":Uuid::new_v4(),"timestamp":"2026-01-01T00:00:00Z","message":{"content":word}}).to_string())?;
+        chats.import(&file, Some(Provider::Claude), None, data.path())?;
+    }
+    rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?
+        .execute("UPDATE turns SET answer=?", ["x ".repeat(700_000)])?;
+    let on = manager.call(write, json!({"enabled":true})).await?;
+    assert_eq!(on["result"]["phase"], "indexing");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while chats.vault_search_status()?["phase"] != "current" {
+        assert!(
+            std::time::Instant::now() < until,
+            "the index was not finished"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     Ok(())
 }
 

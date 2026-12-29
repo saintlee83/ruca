@@ -5,7 +5,10 @@ use crate::{
 };
 use ruca_sessions::chat::vault::runtime_search::Request;
 use serde_json::Value;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 const UNAVAILABLE: Fault = (
     "session_search_unavailable",
@@ -77,6 +80,24 @@ fn paths(host: &Host, within: &Value) -> Result<Vec<String>, Fault> {
         .collect())
 }
 
+/// Indexes the rest on a thread of its own, one at a time, so that no caller waits for it. An
+/// interrupted one goes on with the next request.
+fn index_messages(host: &Host) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let folder = host.store.profile_dir().to_owned();
+    std::thread::spawn(move || {
+        let done = ruca_sessions::Store::at(&folder)
+            .and_then(|store| store.chats()?.index_messages(|_, _| true));
+        if let Err(error) = done {
+            eprintln!("Could not index the sessions: {error}");
+        }
+        RUNNING.store(false, Ordering::Release);
+    });
+}
+
 pub(super) fn query(host: &Host, method: &str, params: Value) -> Result<Value, Fault> {
     let allowed = match method {
         "aiVault.searchSessions" => host.share_session_search,
@@ -90,7 +111,7 @@ pub(super) fn query(host: &Host, method: &str, params: Value) -> Result<Value, F
     let chats = ruca_sessions::Store::at(host.store.profile_dir())
         .and_then(|s| s.chats())
         .map_err(|_| UNAVAILABLE)?;
-    match method {
+    let answer = match method {
         "aiVault.searchSessions" => {
             let req: Request = serde_json::from_value(params).map_err(|_| INVALID)?;
             let scope = req.within.as_ref().map(|v| paths(host, v)).transpose()?;
@@ -110,5 +131,9 @@ pub(super) fn query(host: &Host, method: &str, params: Value) -> Result<Value, F
         } else {
             UNAVAILABLE
         }
-    })
+    })?;
+    if answer["phase"] == "indexing" || answer["truncated"]["freshness"] == true {
+        index_messages(host);
+    }
+    Ok(answer)
 }

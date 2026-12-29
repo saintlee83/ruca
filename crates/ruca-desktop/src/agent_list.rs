@@ -1,6 +1,7 @@
 //! Orca's Agents list: the sessions of a folder, or of every folder, as the session store's
 //! history lists them, newest activity first.
 
+mod index;
 pub(crate) mod keys;
 mod older;
 pub(crate) mod open;
@@ -84,8 +85,8 @@ pub struct Row {
 /// The list as last read, the read under way, and Orca's view options.
 pub struct AgentList {
     pub rows: Vec<Row>,
-    /// Orca's index status: whether search is on, and how many messages it holds.
-    pub search: Option<(bool, u64)>,
+    /// The index of the messages and Orca's status of it.
+    pub index: index::Index,
     read: Option<(Instant, PathBuf, bool)>,
     /// None when nothing was written since the last read.
     job: Option<Job<Option<Read>>>,
@@ -116,8 +117,7 @@ pub const PAGE: usize = 25;
 struct Read {
     rows: Vec<Row>,
     left_out: u64,
-    /// Whether search is on, and how many messages it holds.
-    search: (bool, u64),
+    search: index::Status,
     /// Of the search's index, while search is on.
     generation: Option<u64>,
     known: Known,
@@ -134,7 +134,7 @@ impl Default for AgentList {
     fn default() -> Self {
         Self {
             rows: vec![],
-            search: None,
+            index: Default::default(),
             read: None,
             job: None,
             seen: None,
@@ -176,21 +176,24 @@ impl AgentList {
         if now {
             self.scan.again();
         }
+        self.work_on_index(ctx, sessions);
         let mut failed = None;
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             match result {
                 Ok(None) => {}
                 Ok(Some(read)) => {
-                    if !read.search.0
+                    // What a search finds while the index grows is asked again at the end of that.
+                    if !read.search.on
                         || self.results.generation.is_some()
                             && self.results.generation != read.generation
+                            && !self.index.building()
                     {
                         self.results = Default::default();
                     }
                     self.rows = read.rows;
                     self.left_out = read.left_out;
-                    self.search = Some(read.search);
+                    self.index.status = Some(read.search);
                     self.known = Some(read.known);
                     self.seen = Some(read.seen);
                     self.merge();
@@ -212,7 +215,8 @@ impl AgentList {
             let sessions = sessions.clone();
             let scope = (!self.everywhere).then(|| workspace.to_owned());
             let kept = crate::chat::shared_connection(ctx);
-            let (seen, counted) = (self.seen.clone(), self.search);
+            let (seen, counted) = (self.seen.clone(), self.index.status);
+            let building = self.index.building();
             self.job = Some(Job::start(ctx, move || {
                 let folder = scope.as_deref().map(folder_scope).transpose()?;
                 // Before the read: what is written meanwhile shows at the next look.
@@ -232,16 +236,11 @@ impl AgentList {
                 let chats = sessions.chats()?;
                 let generation = chats.vault_search_generation()?;
                 // The messages of the index are counted only when it changed.
-                let same = generation.is_some() && seen.is_some_and(|seen| seen.2 == generation);
+                let same = generation.is_some()
+                    && (building || seen.is_some_and(|seen| seen.2 == generation));
                 let search = match counted.filter(|_| same) {
                     Some(counted) => counted,
-                    None => {
-                        let status = chats.vault_search_status()?;
-                        (
-                            status["enabled"].as_bool().unwrap_or(false),
-                            status["messagesIndexed"].as_u64().unwrap_or(0),
-                        )
-                    }
+                    None => chats.vault_search_status()?.into(),
                 };
                 let (listing, left_out) = chats.vault_titled(args, None)?;
                 Ok(Some(Read {
@@ -256,6 +255,19 @@ impl AgentList {
         }
         ctx.request_repaint_after(Duration::from_secs(10));
         failed
+    }
+
+    /// Goes on with the work on the index, wherever the user can see it.
+    pub fn work_on_index(&mut self, ctx: &eframe::egui::Context, sessions: &ruca_sessions::Store) {
+        if self.results.incomplete && !self.index.building() {
+            self.index.found_behind();
+        }
+        if self.index.poll(ctx, sessions) {
+            // A read of before knows the old state.
+            self.job = None;
+            self.read = None;
+            self.results.again();
+        }
     }
 
     /// Looks for a title the user types among the sessions too old for the list as well.
@@ -339,6 +351,7 @@ impl AgentList {
     pub fn again(&mut self) {
         *self = Self {
             everywhere: self.everywhere,
+            index: std::mem::take(&mut self.index),
             scan: std::mem::take(&mut self.scan),
             making: self.making.take(),
             open: std::mem::take(&mut self.open),
@@ -355,6 +368,7 @@ impl AgentList {
             || self.job.is_some()
             || self.scan.loading()
             || self.results.loading()
+            || self.index.loading()
             || self.looks_further()
     }
 }

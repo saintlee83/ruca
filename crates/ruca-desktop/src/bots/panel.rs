@@ -469,7 +469,8 @@ impl Home {
         }
         let now = crate::sidebar::now_ms();
         for schedule in &board.schedules {
-            let row = egui::Button::new(&schedule.name).frame(false).truncate();
+            let name = crate::chat::hidden::reveal(&schedule.name);
+            let row = egui::Button::new(name).frame(false).truncate();
             let row = ui.add(row).on_hover_text("Open on Automations page");
             if row.clicked() {
                 asked = Some(Ask::OpenAutomation(schedule.id));

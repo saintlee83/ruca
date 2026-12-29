@@ -3,6 +3,7 @@ use super::{bots::by_hand::WAITS, *};
 mod calendar;
 pub mod cancel;
 pub(super) mod extra_args;
+pub mod flags;
 mod keep_runs;
 pub mod local;
 mod local_zone;
@@ -12,11 +13,12 @@ pub(super) mod new_run;
 mod news;
 pub mod options;
 pub(crate) mod precheck;
+mod proposed;
 mod reuse;
 pub mod setup;
 mod terminal;
 pub mod tidy_up;
-pub use management::{Run, SchedulePlan, preview_calendar};
+pub use management::{Run, SchedulePlan, preview_calendar, utc};
 pub(crate) mod guard;
 pub(crate) mod pressure;
 use calendar::Calendar;
@@ -26,6 +28,7 @@ pub use new_run::NewRun;
 pub use news::{Trouble, What};
 pub use options::{Options, Precheck};
 pub use precheck::ended as child_ended;
+pub use proposed::{Proposed, SWITCH_ON};
 pub use reuse::ChatRun;
 pub use setup::{RunSetup, Setup};
 pub(super) use terminal::Prepare;
@@ -46,6 +49,9 @@ pub struct Schedule {
     pub timezone: Option<String>,
     pub next_ms: u64,
     pub enabled: bool,
+    /// Set while it waits for its user, who has not switched on what the command line wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<Proposed>,
     pub last_chat: Option<Uuid>,
     /// Set when every run gets a worktree of its own instead of the bot's workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,7 +140,7 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
     let ready = db
         .query_row(
-            "SELECT count(*)=41 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=42 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
@@ -145,7 +151,7 @@ pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
               'bot_settings_fast','chat_tool_outputs','chat_turn_retries','chat_rewind_undos',
               'chat_cli_sessions','schedule_run_setups','turns_steered','chat_unsent_files',
               'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded','chats_of_folder',
-              'chat_sent_drafts')",
+              'chat_sent_drafts','schedule_proposals')",
             [],
             |r| r.get(0),
         )
@@ -164,6 +170,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     terminal::schema(&tx)?;
     reuse::schema(&tx)?;
     setup::schema(&tx)?;
+    proposed::schema(&tx)?;
     local_zone::schema(&tx)?;
     super::items::guard::schema(&tx)?;
     super::groups::seen::schema(&tx)?;
@@ -371,8 +378,15 @@ impl Chats {
         if let Some(expected) = expected {
             self.checked_schedule(expected)?;
         }
+        self.store_state(id, enabled)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Caller holds the transaction.
+    fn store_state(&self, id: Uuid, enabled: bool) -> io::Result<()> {
         let id = id.to_string();
-        let time_job = tx
+        let time_job = self
+            .db
             .query_row(
                 "SELECT interval_ms,expression,timezone,enabled FROM schedule_definitions WHERE id=?",
                 [&id],
@@ -381,8 +395,7 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let Some((interval, expression, zone, was_enabled)) = time_job else {
-            self.set_event_enabled(&id, enabled)?;
-            return tx.commit().map_err(db_err);
+            return self.set_event_enabled(&id, enabled);
         };
         if enabled != was_enabled {
             let next = if enabled {
@@ -396,14 +409,15 @@ impl Chats {
             } else {
                 None
             };
-            tx.execute(
-                "UPDATE bot_schedules SET next_ms=COALESCE(?1,next_ms) WHERE id=?2",
-                params![next, id],
-            )
-            .map_err(db_err)?;
+            self.db
+                .execute(
+                    "UPDATE bot_schedules SET next_ms=COALESCE(?1,next_ms) WHERE id=?2",
+                    params![next, id],
+                )
+                .map_err(db_err)?;
             self.store_enabled(&id, enabled)?;
         }
-        tx.commit().map_err(db_err)
+        Ok(())
     }
 
     pub fn delete_reviewed_schedule(&self, expected: &Schedule) -> io::Result<()> {
@@ -450,7 +464,8 @@ impl Chats {
              LEFT JOIN schedule_run_turns t ON t.run=sw.chat WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.rowid DESC LIMIT 1), expression,
             iif(EXISTS(SELECT 1 FROM schedule_local_zones z WHERE z.schedule=s.id),NULL,timezone), new_run, base, grace_minutes, precheck, precheck_seconds, extra_args,
             EXISTS(SELECT 1 FROM schedule_reuse r WHERE r.schedule=s.id) AND NOT new_run AND extra_args IS NULL,
-            EXISTS(SELECT 1 FROM schedule_terminals t WHERE t.schedule=s.id), setup_project, setup_script
+            EXISTS(SELECT 1 FROM schedule_terminals t WHERE t.schedule=s.id), setup_project, setup_script,
+            (SELECT made FROM schedule_proposals p WHERE p.schedule=s.id)
             FROM schedule_definitions s WHERE (?1 IS NULL OR bot=?1)
             AND (id=?2 OR ?2 IS NULL AND NOT EXISTS(SELECT 1 FROM bot_look_arounds l WHERE l.schedule=s.id)) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
@@ -474,6 +489,7 @@ impl Chats {
                 timezone: r.get(9).map_err(db_err)?,
                 next_ms: r.get(5).map_err(db_err)?,
                 enabled: r.get(6).map_err(db_err)?,
+                proposed: proposed::stored(r.get(20).map_err(db_err)?),
                 last_chat: r
                     .get::<_, Option<String>>(7)
                     .map_err(db_err)?

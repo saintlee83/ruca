@@ -11,6 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A time in milliseconds as text in UTC.
+pub fn utc(ms: u64) -> io::Result<String> {
+    let at = jiff::Timestamp::from_millisecond(ms as i64).map_err(io::Error::other)?;
+    Ok(at.to_string())
+}
+
 pub fn preview_calendar(
     expression: &str,
     timezone: Option<&str>,
@@ -25,8 +31,7 @@ pub fn preview_calendar(
     let mut times = Vec::new();
     for _ in 0..count {
         at = rule.next(at)?;
-        let timestamp = jiff::Timestamp::from_millisecond(at as i64).map_err(io::Error::other)?;
-        times.push(json!({"atMs":at,"utc":timestamp.to_string()}));
+        times.push(json!({"atMs":at,"utc":utc(at)?}));
     }
     Ok(json!({"timezone":rule.timezone(),"occurrences":times}))
 }

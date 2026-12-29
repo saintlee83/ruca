@@ -4,7 +4,7 @@
 use crate::{
     Project, SetupChoice, Store, egui,
     issues::{Start, workspaces::Task},
-    pulls::Taken,
+    pulls::{Taken, actions::Logs},
 };
 use ruca_workspace::{
     Workspace,
@@ -44,6 +44,8 @@ pub(crate) struct Source {
     pub skip_attach: bool,
     /// The chosen comments of a pull request that the prompt quotes.
     pub taken: Option<Taken>,
+    /// The logs of failed checks that the prompt quotes.
+    pub logs: Logs,
     /// The prompt as the task gave it.
     pub began: String,
     /// The project's issue command as it was read with the dialog, and what to do with it.
@@ -106,6 +108,7 @@ impl crate::Desktop {
         source.chat = old.chat;
         source.board_status = old.board_status;
         source.began = old.began;
+        source.logs = old.logs;
         source.fetches = old.fetches;
         source.folder = old.folder;
         source.skip_attach = old.skip_attach;

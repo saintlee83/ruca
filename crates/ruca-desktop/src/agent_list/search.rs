@@ -75,6 +75,7 @@ impl Query {
                         generation: status["generation"].as_u64(),
                         truncated: status["truncated"]["candidates"] == true
                             || status["truncated"]["query"] == true,
+                        incomplete: status["truncated"]["freshness"] == true,
                         restarted,
                     });
                 }
@@ -101,6 +102,7 @@ struct Page {
     next: Option<String>,
     generation: Option<u64>,
     truncated: bool,
+    incomplete: bool,
     restarted: bool,
 }
 
@@ -113,11 +115,26 @@ pub struct Results {
     pub rows: Vec<Row>,
     pub generation: Option<u64>,
     pub truncated: bool,
+    /// The index lacked messages.
+    pub incomplete: bool,
     pub restarted: bool,
     pub error: Option<String>,
+    /// The next answer takes the place of the rows.
+    replace: bool,
 }
 
 impl Results {
+    /// Asks once more. The rows stay until the answer is there, so that nothing jumps.
+    pub fn again(&mut self) {
+        *self = Self {
+            requested: self.query.as_ref().map(|_| Instant::now()),
+            query: self.query.take(),
+            rows: std::mem::take(&mut self.rows),
+            replace: true,
+            ..Default::default()
+        };
+    }
+
     pub fn loading(&self) -> bool {
         self.job.is_some() || self.requested.is_some()
     }
@@ -157,7 +174,7 @@ impl Results {
         self.job = None;
         match result {
             Ok(page) => {
-                if page.restarted {
+                if std::mem::take(&mut self.replace) || page.restarted {
                     self.rows.clear();
                 }
                 self.rows.extend(page.rows);
@@ -165,6 +182,7 @@ impl Results {
                 self.generation = page.generation;
                 self.restarted = page.restarted;
                 self.truncated = page.truncated;
+                self.incomplete = page.incomplete;
                 self.error = None;
             }
             Err(err) => {
@@ -339,6 +357,34 @@ mod tests {
             .map(|row| row.chat)
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(ids, [native, direct, child].into_iter().collect());
+        Ok(())
+    }
+
+    #[test]
+    fn rows_stay_until_the_answer_to_a_search_that_is_asked_again() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::at(temp.path())?;
+        fixture(&store, temp.path(), Provider::Codex, "needle", 1)?;
+        store.chats()?.configure_vault_search(true)?;
+        let (ctx, view) = (Context::default(), View::default());
+        let mut results = Results::default();
+        let settle = |results: &mut Results| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                results.update(&ctx, &store, "needle", temp.path(), true, &view);
+                if !results.loading() {
+                    break;
+                }
+                assert_eq!(results.rows.len(), usize::from(results.replace));
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            assert_eq!(results.rows.len(), 1);
+        };
+        settle(&mut results);
+        results.again();
+        settle(&mut results);
+        assert!(!results.replace);
         Ok(())
     }
 

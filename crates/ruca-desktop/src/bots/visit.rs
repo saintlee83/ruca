@@ -1,6 +1,6 @@
 //! Do not create a thread, mark it read, or populate a bench until the
 //! originating editor's Save / Discard / Cancel decision has settled.
-use super::{AUTOMATIONS, HOME, HOME_TITLE};
+use super::{HOME, HOME_TITLE};
 use crate::{Desktop, Page, chat::Chat, navigation::Navigation, tabs::Tab};
 use ruca_sessions::{
     Uuid,
@@ -203,7 +203,7 @@ impl Desktop {
     fn visit_bot_checked(&mut self, visit: Visit) -> io::Result<()> {
         let chats = self.sessions.chats()?;
         let bot = chats.bot(visit.bot)?;
-        if bot.role.name == AUTOMATIONS || bot.cwd != visit.folder || !self.settings.bots.enabled {
+        if !super::user_bot(&bot) || bot.cwd != visit.folder || !self.settings.bots.enabled {
             return Err(io::Error::other("This bot is no longer available."));
         }
         let (project, workspace) = self.bot_owner(&visit.folder)?;

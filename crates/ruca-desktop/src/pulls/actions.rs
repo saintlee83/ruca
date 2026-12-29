@@ -1,11 +1,13 @@
 //! A review action prepares a prompt. Only the user's launch choice can
 //! start an agent, and only against the checkout they just reviewed.
+mod logs;
 use super::{conversation::outdated, picks::Taken};
 use crate::{
     Desktop, Project, Workspace, chat, egui,
     issues::{comments::author, workspaces::Review},
     toast,
 };
+pub(crate) use logs::{FIX_CHECKS, Logs, Reading};
 use ruca_workspace::{
     github::{
         self, checks,
@@ -28,6 +30,9 @@ pub(crate) struct Request {
     recipe: &'static str,
     prompt: String,
     pub(super) taken: Option<Taken>,
+    /// The failed checks whose logs are still to be read, and what the prompt has of them.
+    wanted: Vec<(String, u64)>,
+    logs: Logs,
 }
 
 pub(crate) struct Destination {
@@ -148,6 +153,8 @@ impl Request {
             recipe,
             prompt: body,
             taken: None,
+            wanted: vec![],
+            logs: Logs::default(),
         }
     }
 
@@ -186,6 +193,8 @@ impl Request {
             recipe: "fixChecks",
             prompt,
             taken: None,
+            wanted: vec![],
+            logs: Logs::default(),
         })
     }
 
@@ -251,10 +260,14 @@ impl Request {
     }
 }
 
-/// Include check names and results only. Logs, annotations, external URLs
-/// and workflow environment values are outside this handoff.
+fn failed(state: &str) -> bool {
+    matches!(state, "failure" | "timed_out")
+}
+
+/// Check names and results only. [`Request::with_logs`] adds the ends of logs. Annotations and
+/// external URLs are outside this handoff.
 pub(crate) fn failure_prompt<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    let mut failures = rows.filter(|(_, state)| matches!(*state, "failure" | "timed_out"));
+    let mut failures = rows.filter(|(_, state)| failed(state));
     let names: Vec<_> = failures
         .by_ref()
         .take(32)
@@ -278,7 +291,7 @@ impl Desktop {
         project: Project,
         mut request: Request,
     ) {
-        if self.agent_launch.is_some() || self.form.is_some() {
+        if self.agent_launch.is_some() || self.form.is_some() || self.reading_logs.is_some() {
             return;
         }
         request.review.remote = github::remote_of(&project.path, &request.review.repo);
@@ -290,6 +303,10 @@ impl Desktop {
         {
             self.error =
                 Some("The project or its GitHub remotes changed. Refresh the pull request.".into());
+            return;
+        }
+        if !request.wanted.is_empty() {
+            self.reading_logs = Some(Reading::start(ctx, project, request));
             return;
         }
         let (prompt, removed) = chat::hidden::strip(&request.message(), None, None);
@@ -342,7 +359,13 @@ impl Desktop {
             };
             let workspace = destination.workspace.path.clone();
             crate::markdown::tell_of_comments(ctx, &prompt);
-            self.review_agent_action(workspace, destination, request.recipe, &prompt);
+            self.review_agent_action(
+                workspace,
+                destination,
+                request.recipe,
+                &prompt,
+                request.logs,
+            );
             return;
         }
         // Never offer a terminal command in the wrong project or branch.
@@ -353,6 +376,7 @@ impl Desktop {
         self.start_task_in(ctx, Some(project), start);
         if let Some(crate::Form::Worktree { source, .. }) = &mut self.form {
             source.taken = request.taken;
+            source.logs = request.logs;
         }
         toast::info(
             ctx,
@@ -368,7 +392,7 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use std::{fs, io, path::Path, process::Command};
 
-    const LINK: &str = "https://github.com/acme/project/pull/64";
+    pub(super) const LINK: &str = "https://github.com/acme/project/pull/64";
 
     fn git(root: &Path, args: &[&str]) -> io::Result<String> {
         let out = Command::new("git")
@@ -389,7 +413,7 @@ mod tests {
         Ok(String::from_utf8_lossy(&out.stdout).trim().into())
     }
 
-    fn setup(tmp: &Path) -> io::Result<(Desktop, Project, String)> {
+    pub(super) fn setup(tmp: &Path) -> io::Result<(Desktop, Project, String)> {
         let root = tmp.join("local");
         fs::create_dir(&root)?;
         git(&root, &["init", "-q", "-b", "review"])?;
@@ -439,13 +463,15 @@ mod tests {
         Request::sidebar(LINK, 64, head, "review", "Review", prompt).unwrap()
     }
 
-    fn picker(app: Desktop) -> Harness<'static, Desktop> {
+    pub(super) fn picker(app: Desktop) -> Harness<'static, Desktop> {
         let mut h = Harness::builder()
             .with_size(egui::vec2(890., 690.))
             .build_state(
                 |ctx, app: &mut Desktop| {
                     egui::CentralPanel::default().show(ctx, |_| {});
+                    app.reading_logs_dialog(ctx);
                     app.agent_launch_dialog(ctx);
+                    app.dialog(ctx);
                 },
                 app,
             );

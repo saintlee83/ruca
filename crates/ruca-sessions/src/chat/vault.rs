@@ -84,24 +84,112 @@ fn index_exists(db: &Connection) -> io::Result<bool> {
     .map_err(db_err)
 }
 
+/// Ends the index at once. Its texts go in steps, the first of them here: a large one is too much
+/// for one transaction. [`Chats::index_messages`] takes the others.
 fn drop_index(tx: &Transaction<'_>) -> io::Result<()> {
     tx.execute_batch(
         "
             DROP TRIGGER IF EXISTS chat_search_insert;
             DROP TRIGGER IF EXISTS chat_search_update;
             DROP TRIGGER IF EXISTS chat_search_delete;
-            DROP TABLE IF EXISTS chat_search_fts;
             DROP TABLE IF EXISTS chat_search_dirty;
         ",
     )
     .map_err(db_err)?;
+    if index_exists(tx)? {
+        // The one before can still be on its way out.
+        let sql = format!(
+            "ALTER TABLE chat_search_fts RENAME TO chat_search_gone_{}",
+            Uuid::new_v4().simple()
+        );
+        tx.execute_batch(&sql).map_err(db_err)?;
+    }
+    remove_old(tx, REMOVAL)?;
     search_control::changed(tx, None)
 }
 
-fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
+/// How long one transaction removes the texts of an index that was ended.
+const REMOVAL: Duration = Duration::from_millis(50);
+
+/// An index that was ended and is not all removed.
+fn old_index(db: &Connection) -> io::Result<Option<String>> {
+    db.query_row(
+        "SELECT name FROM sqlite_schema WHERE name GLOB 'chat_search_gone_*'
+         AND sql LIKE 'CREATE VIRTUAL TABLE%' LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+/// Freed space in the file must not keep what the index had copied. For this connection.
+fn overwrite_freed(db: &Connection) -> io::Result<()> {
+    db.execute_batch("PRAGMA secure_delete=ON").map_err(db_err)
+}
+
+/// Removes what is left of ended indexes, for about as long as `limit`. True if that was all.
+fn remove_old(tx: &Transaction<'_>, limit: Duration) -> io::Result<bool> {
+    overwrite_freed(tx)?;
+    let begun = Instant::now();
+    while let Some(old) = old_index(tx)? {
+        for part in ["content", "data"] {
+            let sql = format!(
+                r#"DELETE FROM "{old}_{part}" WHERE id IN (SELECT id FROM "{old}_{part}" LIMIT 16)"#
+            );
+            while tx.execute(&sql, []).map_err(db_err)? > 0 {
+                if begun.elapsed() >= limit {
+                    return Ok(false);
+                }
+            }
+        }
+        tx.execute_batch(&format!(r#"DROP TABLE "{old}""#))
+            .map_err(db_err)?;
+    }
+    Ok(true)
+}
+
+/// The most text and the most turns that one transaction brings into the index: the write lock is
+/// then held for a moment, and an agent, another window or a command gets its turn.
+const STEP_BYTES: u64 = 512 << 10;
+const STEP_TURNS: usize = 1000;
+
+/// From which turn on, the newest first, one step takes in what the index lacks, and whether that
+/// is all of it. None if it lacks nothing.
+fn next_step(db: &Connection) -> io::Result<Option<(u64, bool)>> {
+    // Only the lengths are read here, not the texts. A turn at work does not count: it is written
+    // again and again, and a long one would fill every step.
+    let mut query = db
+        .prepare(
+            "SELECT turn,CASE WHEN state='running' THEN 0 ELSE
+               coalesce(octet_length(prompt)+octet_length(answer)+octet_length(steps),0) END
+             FROM chat_search_dirty LEFT JOIN turns ON number=turn ORDER BY turn DESC",
+        )
+        .map_err(db_err)?;
+    let mut rows = query.query([]).map_err(db_err)?;
+    let (mut from, mut turns, mut bytes) = (None, 0, 0);
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let size: u64 = row.get(1).map_err(db_err)?;
+        bytes += size;
+        turns += 1;
+        // The first that counts is taken in whatever its size.
+        let full = turns > STEP_TURNS || bytes > STEP_BYTES && bytes > size;
+        if let Some(from) = from.filter(|_| full) {
+            return Ok(Some((from, false)));
+        }
+        from = Some(row.get(0).map_err(db_err)?);
+    }
+    Ok(from.map(|from| (from, true)))
+}
+
+/// Brings one step of what the index lacks into it. True if it lacks nothing afterwards. A new
+/// index begins with every turn still to come, so one that was left half built says so itself.
+fn refresh_index(tx: &Transaction<'_>) -> io::Result<bool> {
     search_control::refresh_allowed(tx)?;
-    if !index_exists(tx)? {
-        tx.execute_batch(&format!(
+    overwrite_freed(tx)?;
+    let new = !index_exists(tx)?;
+    if new {
+        tx.execute_batch(
             "
             CREATE VIRTUAL TABLE chat_search_fts USING fts5(prompt,answer,tokenize='unicode61');
             CREATE TABLE chat_search_dirty(turn INTEGER PRIMARY KEY);
@@ -111,48 +199,46 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
                 INSERT OR IGNORE INTO chat_search_dirty VALUES(new.number); END;
             CREATE TRIGGER chat_search_delete AFTER DELETE ON turns BEGIN
                 INSERT OR IGNORE INTO chat_search_dirty VALUES(old.number); END;
-            INSERT INTO chat_search_fts(rowid,prompt,answer) SELECT number,{SAID},answer FROM turns;
-        "
-        ))
+            INSERT INTO chat_search_dirty SELECT number FROM turns ORDER BY number;
+        ",
+        )
         .map_err(db_err)?;
-        index_as_shown(tx, "turns")?;
-    } else {
-        if !tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_search_dirty)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(db_err)?
-        {
-            return Ok(());
-        }
-        // Workers may stream the same answer repeatedly. Index its latest text once per search.
-        tx.execute_batch(&format!(
-            "
-            DELETE FROM chat_search_fts WHERE rowid IN (SELECT turn FROM chat_search_dirty);
-            INSERT INTO chat_search_fts(rowid,prompt,answer)
-              SELECT number,{SAID},answer FROM chat_search_dirty JOIN turns ON number=turn;
-        "
-        ))
-        .map_err(db_err)?;
-        index_as_shown(tx, "chat_search_dirty JOIN turns ON number=turn")?;
-        tx.execute("DELETE FROM chat_search_dirty", [])
-            .map_err(db_err)?;
     }
-    search_control::changed(tx, Some(now()))
+    let step = next_step(tx)?;
+    if let Some((from, _)) = step {
+        // Workers may stream the same answer repeatedly. Index its latest text once. A plain join
+        // could read every turn from here on instead of the few that are to be indexed.
+        for sql in [
+            "DELETE FROM chat_search_fts WHERE rowid IN
+               (SELECT turn FROM chat_search_dirty WHERE turn>=?)",
+            &format!(
+                "INSERT INTO chat_search_fts(rowid,prompt,answer) SELECT number,{SAID},answer
+                 FROM chat_search_dirty CROSS JOIN turns ON number=turn WHERE turn>=? ORDER BY turn"
+            ),
+        ] {
+            tx.execute(sql, [from]).map_err(db_err)?;
+        }
+        index_as_shown(tx, from)?;
+        tx.execute("DELETE FROM chat_search_dirty WHERE turn>=?", [from])
+            .map_err(db_err)?;
+    } else if !new {
+        return Ok(true);
+    }
+    let complete = step.is_none_or(|(_, last)| last);
+    search_control::changed(tx, complete.then(now))?;
+    Ok(complete)
 }
 
-/// Takes the lines on what a message mentions out of what was just indexed `from` the turns:
+/// Takes the lines on what a message mentions out of what was just indexed, `from` this turn on:
 /// nobody wrote them, and a hit shows its text.
-fn index_as_shown(tx: &Transaction<'_>, from: &str) -> io::Result<()> {
+fn index_as_shown(tx: &Transaction<'_>, from: u64) -> io::Result<()> {
     let mut query = tx
-        .prepare(&format!(
-            "SELECT number,prompt,steps FROM {from}
-             WHERE instr(prompt,'[Ruca ') OR instr(steps,'[Ruca ')"
-        ))
+        .prepare(
+            "SELECT number,prompt,steps FROM chat_search_dirty CROSS JOIN turns ON number=turn
+             WHERE turn>=? AND (instr(prompt,'[Ruca ') OR instr(steps,'[Ruca '))",
+        )
         .map_err(db_err)?;
-    let mut rows = query.query([]).map_err(db_err)?;
+    let mut rows = query.query([from]).map_err(db_err)?;
     while let Some(row) = rows.next().map_err(db_err)? {
         let prompt: String = row.get(1).map_err(db_err)?;
         let steps: Vec<steps::Step> =
@@ -209,7 +295,8 @@ impl Chats {
         if index_exists(&tx)? {
             drop_index(&tx)?;
         }
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.empty_log()
     }
 
     pub fn search(
@@ -243,9 +330,15 @@ impl Chats {
             .transpose()?;
         // Quote the FTS expression so user punctuation and keywords cannot become query operators.
         let phrase = format!("\"{}\"", query.replace('"', "\"\""));
-        let tx =
-            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        refresh_index(&tx)?;
+        let tx = loop {
+            let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+                .map_err(db_err)?;
+            if refresh_index(&tx)? {
+                break tx;
+            }
+            tx.commit().map_err(db_err)?;
+            self.index_messages(|_, _| true)?;
+        };
         let mut statement = tx.prepare("SELECT c.id,t.number,c.provider,t.state,t.created,
             substr(snippet(chat_search_fts,-1,'','','…',16),1,320)
             FROM chat_search_fts JOIN turns t ON t.number=chat_search_fts.rowid JOIN chats c ON c.id=t.chat

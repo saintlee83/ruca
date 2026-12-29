@@ -10,10 +10,10 @@ use ruca_sessions::chat::{
     Chats, Provider,
     schedule::{
         Options, Precheck, Setup, check_extra_args,
-        local::{BotTarget, Save, Target, Timing},
+        local::{BotTarget, Save, Target, Timing, check_place},
     },
 };
-use ruca_workspace::{Project, ProjectKind, Store, reach, simplified_path};
+use ruca_workspace::{Project, ProjectKind, Store, simplified_path};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -293,39 +293,14 @@ impl Editor {
         if !providers.contains(&provider) {
             return Err(io::Error::other("Choose an installed agent."));
         }
-        let gone = || {
+        let chosen = selected(places, path).ok_or_else(|| {
             io::Error::other(
                 "Choose an active workspace. The selected folder is no longer registered here.",
             )
-        };
-        if self.in_terminal()
-            && let Some(why) = agent_report::unavailable(store.profile_dir(), provider)
-        {
-            return Err(io::Error::other(why));
-        }
-        let chosen = selected(places, path).ok_or_else(gone)?;
-        let owner = store.get(&chosen.project.path)?;
-        reach::answers(&owner.path)?;
-        // New runs make their own worktrees, so a bare repository needs none.
-        let bare_run = self.new_run && self.bot.is_none() && owner.is_bare();
-        if owner.kind != chosen.project.kind
-            || owner.path != chosen.project.path
-            || !(bare_run
-                || store
-                    .workspaces(&owner, false)?
-                    .iter()
-                    .any(|w| w.path == chosen.workspace))
-            || ruca_workspace::canonical_path(path)? != simplified_path(path)
-        {
-            return Err(gone());
-        }
-        if self.new_run
-            && self.bot.is_none()
-            && (owner.kind != ProjectKind::Git || owner.path != chosen.workspace)
-        {
-            return Err(io::Error::other("Choose a Git project for New run."));
-        }
-        Ok(())
+        })?;
+        let new_run = self.new_run && self.bot.is_none();
+        let terminal = self.in_terminal();
+        check_place(store, &chosen.project, path, provider, new_run, terminal)
     }
 
     fn write(&self, chats: &Chats) -> io::Result<Schedule> {
