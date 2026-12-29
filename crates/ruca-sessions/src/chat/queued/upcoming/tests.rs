@@ -41,6 +41,11 @@ fn a_turn_that_did_not_end_well_holds_the_queue_and_says_why() -> io::Result<()>
         "CREATE TABLE chat_usage_limits(session TEXT); INSERT INTO chat_usage_limits VALUES('{session}')"
     ));
     is(None, Some(LIMITED), "usage limit");
+    set(&format!(
+        "DELETE FROM chat_usage_limits; CREATE TABLE chat_signed_out(session TEXT);
+         INSERT INTO chat_signed_out VALUES('{session}')"
+    ));
+    is(None, Some(SIGNED_OUT), "signed out");
     end("interrupted", WORKER_DIED);
     is(None, Some(DIED), "killed");
     end("interrupted", "Session stopped by owner");

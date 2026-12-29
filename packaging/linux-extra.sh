@@ -86,7 +86,6 @@ cat > "$app/AppRun" <<'LAUNCH'
 #!/bin/sh
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-export PATH="$root/usr/bin:$PATH"
 exec "$root/usr/lib/ruca/ruca-desktop" "$@"
 LAUNCH
 chmod 755 "$app/AppRun"

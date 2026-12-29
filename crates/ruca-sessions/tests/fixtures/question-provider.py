@@ -99,6 +99,14 @@ if mode == "held":
 if mode == "silent":
     finish("no response")
     sys.exit(0)
+if mode == "signed-out":
+    said = "Not logged in · Please run /login"
+    emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+          "error": "authentication_failed", "api_error": "no_credential", "message": {
+              "role": "assistant", "content": [{"type": "text", "text": said}]}})
+    emit({"type": "result", "subtype": "success", "is_error": True, "api_error": "no_credential",
+          "api_error_status": None, "session_id": thread, "result": said})
+    sys.exit(1)
 if mode in ("limit", "unanswered"):
     limit = "You've hit your session limit"
     if mode == "limit":

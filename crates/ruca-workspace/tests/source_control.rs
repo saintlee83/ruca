@@ -241,6 +241,24 @@ fn a_file_whose_folder_is_a_file_now_can_be_left_deleted() -> io::Result<()> {
 }
 
 #[test]
+fn a_file_that_both_sides_have_can_be_left_deleted_once_it_is_gone() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    for (path, stages) in [("changed", &[1, 2, 3][..]), ("added", &[2, 3])] {
+        let sides: Vec<_> = stages.iter().map(|stage| ("100644", *stage)).collect();
+        conflict(&repo, path, &sides)?;
+        let settle = || resolve(&store, &repo, Path::new(path), Resolution::KeepDeletion);
+        // One that is there is never deleted by this.
+        fs::write(repo.join(path), "merged\n")?;
+        assert!(settle().is_err());
+        assert_eq!(fs::read_to_string(repo.join(path))?, "merged\n");
+        fs::remove_file(repo.join(path))?;
+        settle()?;
+        assert_eq!(git(&repo, &["ls-files", "-s", path]), "");
+    }
+    Ok(())
+}
+
+#[test]
 fn names_with_joiners_are_settled_and_discarded_but_none_that_is_git_s_folder() -> io::Result<()> {
     let (_dir, repo, store) = repository()?;
     let names = [

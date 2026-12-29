@@ -40,8 +40,8 @@ impl Resolution {
             "DU" | "UD" => {
                 self == Resolution::KeepDeletion || present && self == Resolution::KeepFile
             }
-            "AU" | "UA" if !present => self == Resolution::KeepDeletion,
-            "UU" | "AA" | "AU" | "UA" => present && self == Resolution::MarkResolved,
+            "UU" | "AA" | "AU" | "UA" if present => self == Resolution::MarkResolved,
+            "UU" | "AA" | "AU" | "UA" => self == Resolution::KeepDeletion,
             _ => false,
         }
     }
@@ -395,10 +395,9 @@ mod tests {
         let mark = &[MarkResolved][..];
         let delete = &[KeepDeletion][..];
         let choose = &[KeepFile, KeepDeletion][..];
-        let none = &[][..];
         for (xy, when_present, when_absent) in [
-            ("UU", mark, none),
-            ("AA", mark, none),
+            ("UU", mark, delete),
+            ("AA", mark, delete),
             ("DD", delete, delete),
             ("DU", choose, delete),
             ("UD", choose, delete),
