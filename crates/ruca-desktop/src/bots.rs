@@ -54,10 +54,10 @@ pub(crate) fn enabled(ctx: &egui::Context) -> bool {
 }
 
 pub(crate) fn user_bot(bot: &Bot) -> bool {
-    bot.role.name != AUTOMATIONS
+    !ruca_sessions::chat::schedule::local::workspace_helper(&bot.role)
 }
 
-/// The bots the Automations page keeps for itself, left out of the list.
+/// The name of the bots that the Automations page keeps for itself.
 const AUTOMATIONS: &str = ruca_sessions::chat::schedule::local::WORKSPACE_BOT;
 
 /// Ruca's bot templates, by Orca's categories: name, category, and what the bot does.
