@@ -828,6 +828,45 @@ fn tabs_of_the_same_title_are_each_their_own_row_of_the_plus_menu() -> io::Resul
 }
 
 #[test]
+fn every_open_file_of_a_name_is_in_the_plus_menu_and_going_up_shows_the_field() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let names: Vec<_> = (0..6).map(|n| format!("part{n}/main.rs")).collect();
+    for name in &names {
+        fs::create_dir(workspace.join(name).parent().unwrap())?;
+        fs::write(workspace.join(name), "")?;
+        h.state_mut().next = Some(crate::navigation::Navigation::File(name.into()));
+        settle(&mut h);
+        // The next one does not take its place.
+        h.state_mut().benches.get_mut(&workspace).unwrap().preview = None;
+    }
+    h.set_size(vec2(800., 320.));
+    settle(&mut h);
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    type_text(&mut h, "main.rs");
+    settle(&mut h);
+    for name in &names {
+        let row = format!("{name} Switch to tab");
+        assert_eq!(h.query_all_by_label(&row).count(), 1, "{name}");
+    }
+    let id = h.ctx.memory(|m| m.focused()).unwrap();
+    let field = |h: &Window| h.ctx.read_response(id).unwrap().interact_rect.height();
+    let whole = field(&h);
+    for (key, seen) in [(Key::ArrowDown, false), (Key::ArrowUp, true)] {
+        // Six tabs, five files, a search and a new file.
+        for _ in 0..12 {
+            h.key_press(key);
+            h.run_steps(1);
+        }
+        settle(&mut h);
+        assert_eq!(field(&h) == whole, seen, "{key:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_list_that_stopped_at_its_limit_says_so_in_every_place() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = with_files(root.path(), &[])?;

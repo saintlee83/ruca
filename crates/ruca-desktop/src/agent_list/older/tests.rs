@@ -57,7 +57,7 @@ fn a_chat_too_old_for_the_list_is_found_by_its_title_and_the_limit_is_told() -> 
     let line =
         "Of Ruca's 2,003 chats, only the newest 2,000 are read. Type a title to find an older one.";
     h.get_by_label(line);
-    h.get_by_label("25 of 2000 sessions");
+    h.get_by_label("25 of 2,000 sessions");
 
     let shown = |h: &Panel, title: &str| h.query_by_label(title).is_some();
     h.state_mut().agent_search = "PRICE".into();

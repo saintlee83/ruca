@@ -678,6 +678,9 @@ fn two_workspaces_and_a_rewritten_branch_lose_no_commit_of_anybody() {
         with(vec![project.item()], push).0
     };
     push(path).unwrap();
+    let plan = || force::plan(path, &Online::default());
+    let plan = with(vec![project.item()], plan).0.unwrap();
+    assert_eq!(plan.pull.as_deref(), Some("team/app#7"));
     git(&second, &["commit", "-q", "--allow-empty", "-m", "second"]);
     push(&second).unwrap_err();
     assert_eq!(project.there(), first);

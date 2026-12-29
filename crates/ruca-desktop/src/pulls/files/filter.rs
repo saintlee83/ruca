@@ -1,10 +1,9 @@
 //! Which files the tree lists. As in Orca, the page beside it still has all of them.
 
-use crate::{chat::hidden, controls, icons::Icon};
+use crate::{chat::hidden, controls, icons::Icon, search::fold};
 use eframe::egui::{self, Ui};
 use ruca_workspace::comparison::whole::File;
 use std::collections::BTreeSet;
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Default)]
 pub(super) struct Filter {
@@ -22,11 +21,6 @@ fn extension(path: &str) -> String {
     }
 }
 
-/// macOS and Git can spell the same accented or Korean name differently.
-fn folded(text: &str) -> String {
-    text.nfc().collect::<String>().to_lowercase()
-}
-
 impl Filter {
     pub fn active(&self) -> bool {
         !self.query.trim().is_empty() || !self.excluded.is_empty() || self.hide_viewed
@@ -38,13 +32,13 @@ impl Filter {
 
     /// The files it leaves, by their place.
     pub fn kept(&self, files: &[File], viewed: &BTreeSet<String>) -> BTreeSet<usize> {
-        let query = folded(self.query.trim());
+        let query = fold(self.query.trim());
         let kept = |file: &File| {
             let path = &file.path;
             let text = || {
                 let from = file.old_path.as_deref().unwrap_or_default();
                 let status = file.record.split(' ').next().unwrap_or_default();
-                folded(&format!("{path} {from} {status}"))
+                fold(&format!("{path} {from} {status}"))
             };
             (query.is_empty() || text().contains(&query))
                 && (self.excluded.is_empty() || !self.excluded.contains(&extension(path)))

@@ -24,6 +24,7 @@ use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::pulls::Pulls;
+use crate::search::fold;
 use crate::theme::{self, Palette};
 pub(crate) use base_ref::Selection;
 use base_ref::Target;
@@ -2462,8 +2463,8 @@ impl Review {
                                         .clicked()
                                 {
                                     let mut discard = self.submodules.discard(entries.iter());
-                                    let wanted = self.filter.trim().to_lowercase();
-                                    let named = |name: &&String| name.to_lowercase().contains(&wanted);
+                                    let wanted = fold(self.filter.trim());
+                                    let named = |name: &&String| fold(name).contains(&wanted);
                                     discard.kept.extend(status.nested.iter().filter(named).cloned());
                                     self.discarding = Some(discard);
                                 }

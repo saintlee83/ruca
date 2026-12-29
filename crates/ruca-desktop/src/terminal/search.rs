@@ -22,7 +22,7 @@ impl Found {
             let source = if regex {
                 text.to_owned()
             } else {
-                regex::escape(text)
+                crate::search::literal(text)
             };
             regex::RegexBuilder::new(&source)
                 .case_insensitive(!sensitive)
@@ -208,6 +208,8 @@ mod tests {
             ("ë", false, false, vec![15..16, 17..18]),
             ("err.*", false, false, vec![]),
             ("^|$", false, true, vec![]),
+            // A name can be pasted in parts, as macOS keeps some.
+            ("e\u{308}", false, false, vec![15..16, 17..18]),
         ] {
             let mut found = Found::new(query, case, regex);
             index(&mut found, 1, &[text]);

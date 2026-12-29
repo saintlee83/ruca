@@ -232,6 +232,30 @@ fn an_open_one_in_another_repository_than_the_confirmed_one_is_not_passed_off_as
 }
 
 #[test]
+fn an_open_one_of_another_branch_than_the_confirmed_one_is_not_passed_off_as_its() {
+    let project = Project::new();
+    let (seen, _) = serve(vec![trunk("trunk"), empty(), missing()], |server| {
+        prepare(&project.path, &origin(server)).unwrap()
+    });
+    let Start::Ready(seen) = seen else {
+        panic!("nothing is open")
+    };
+    git(&project.path, &["switch", "-q", "-c", "other"]);
+    let open = json!([{"number":4,"title":"x",
+        "head":{"ref":"other","repo":{"full_name":"me/app-fork"}},
+        "base":{"ref":"trunk","repo":{"full_name":"me/app-fork"}}}]);
+    let steps = vec![trunk("trunk"), (200, open.to_string())];
+    let (sent, _) = serve(steps, |server| {
+        submit(&project.path, &origin(server), &seen, FIELDS)
+    });
+    let Err(failed) = sent else {
+        panic!("the form would open #4 as that of feature")
+    };
+    let told = "The checked-out branch changed from feature to other, which already has an open pull request, #4. Nothing was sent.";
+    assert_eq!(failed.error, told);
+}
+
+#[test]
 fn no_setting_of_git_turns_the_push_to_the_original() {
     let of = |settings: &[(&str, &str)]| {
         let project = Project::new();

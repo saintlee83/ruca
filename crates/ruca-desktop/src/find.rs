@@ -197,7 +197,7 @@ impl Find {
         let body = if self.regex {
             self.query.clone()
         } else {
-            regex::escape(&self.query)
+            crate::search::literal(&self.query)
         };
         let body = if self.word {
             // As the search through files does it: `call()` ends where no word goes on, too.
@@ -251,9 +251,12 @@ impl Find {
         };
         #[cfg(test)]
         SEARCHES.set(SEARCHES.get() + 1);
+        // Of a Hangul syllable written in parts, the first ones are no match: 가 is not in 각.
+        let part = |c| matches!(c, '\u{1160}'..='\u{11ff}');
         pattern
             .find_iter(text)
             .filter(|m| !m.is_empty())
+            .filter(|m| self.regex || !text[m.end()..].starts_with(part))
             .map(|m| m.range())
             .collect()
     }
@@ -545,6 +548,29 @@ mod tests {
         assert_eq!(places(&find, "$call $calls 1$call"), [(0, 5)]);
         find.query = "한글".into();
         assert_eq!(places(&find, "한글, 한글을"), [(0, 6)]);
+    }
+
+    #[test]
+    fn a_word_is_found_however_its_syllables_and_accents_are_written() {
+        let apart = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} cafe\u{301}";
+        let mut find = Find {
+            query: "한글".into(),
+            ..Default::default()
+        };
+        assert_eq!(places(&find, apart), [(0, 18)]);
+        find.query = "CAFÉ".into();
+        assert_eq!(places(&find, apart), [(19, 25)]);
+        find.query = "\u{1112}\u{1161}\u{11ab}".into();
+        assert_eq!(places(&find, "한글"), [(0, 3)]);
+        // A syllable is not found in another one that it begins, or replacing it would change that.
+        find.query = "하".into();
+        assert!(find.found(apart).is_empty() && find.found("한").is_empty());
+        // The longest one that is taken still makes a pattern.
+        for longest in ["한", "ệ", "\u{1112}\u{1161}\u{11ab}"] {
+            let longest = longest.repeat(LONGEST / longest.len());
+            find.take(&longest);
+            assert_eq!(find.found(&longest).len(), 1);
+        }
     }
 
     #[test]

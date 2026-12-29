@@ -208,6 +208,19 @@ fn what_git_says_is_shown_and_what_was_listed_stays() {
 }
 
 #[test]
+fn a_folder_where_the_file_was_has_to_go_before_anything_is_decided() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("file", b"12", None)]);
+    fs::create_dir(repo.join("file")).unwrap();
+    let mut h = page(root.path(), &repo);
+    wait(&mut h, "move the folder away or give it another name");
+    assert!(h.query_by_label("Keep deleted").is_none());
+    fs::rename(repo.join("file"), repo.join("folder")).unwrap();
+    h.get_by_label("Refresh").click();
+    wait(&mut h, "Keep deleted");
+}
+
+#[test]
 fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
     let root = tempfile::tempdir().unwrap();
     let files: &[File<'_>] = &[

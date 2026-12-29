@@ -321,7 +321,14 @@ impl Shown {
             Err(_) if meta.is_symlink() => {
                 Err("This is a link, which has no text to compare.".into())
             }
-            Err(_) if meta.is_dir() => Err("A folder is now where this file was.".into()),
+            Err(_) if meta.is_dir() => {
+                let mut told = "A folder is now where this file was.".to_owned();
+                if conflict.is_some() {
+                    told +=
+                        " To settle the conflict, move the folder away or give it another name.";
+                }
+                Err(told)
+            }
             Err(error) => Err(error.to_string()),
         };
         Ok((shown, opened))
@@ -332,6 +339,8 @@ impl Shown {
         self.conflict.as_ref().is_some_and(|conflict| {
             !conflict.submodule
                 && ruca_workspace::comparison::file::valid_path(&self.path)
+                // A folder is in its place.
+                && (self.present || self.stamp.is_none())
                 && choice.allowed_for(conflict.code, self.present)
         })
     }

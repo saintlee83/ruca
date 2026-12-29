@@ -372,7 +372,13 @@ pub fn submit(
         let fork = fork.map(full_name).transpose()?;
         // The form would look for this number in the repository that it names.
         let open = |number| match (repo, fork) == (&*plan.repo, plan.fork.as_deref()) {
-            true => Ok(Submitted::Open(number)),
+            true => match checked_out(path)?.0 {
+                now if now == plan.branch => Ok(Submitted::Open(number)),
+                now => Err(invalid(format!(
+                    "The checked-out branch changed from {} to {now}, which already has an open pull request, #{number}. Nothing was sent.",
+                    plan.branch
+                ))),
+            },
             false => Err(invalid(format!(
                 "The remotes of this project changed. The branch already has an open pull request in {repo}, #{number}. Nothing was sent."
             ))),

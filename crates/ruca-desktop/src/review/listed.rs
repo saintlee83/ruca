@@ -59,7 +59,7 @@ impl Listed {
     ) {
         let key = Key {
             status: generation,
-            wanted: filter.trim().to_lowercase(),
+            wanted: fold(filter.trim()),
             tree,
             folds: folds.version,
             folded: folded.clone(),
@@ -74,7 +74,7 @@ impl Listed {
         let group = |title, view, of: &[&[Entry]], conflicts: bool| {
             let entries: Vec<Entry> = (of.iter().copied().flatten())
                 .filter(|e| e.conflict.is_some() == conflicts)
-                .filter(|e| key.wanted.is_empty() || e.path.to_lowercase().contains(&key.wanted))
+                .filter(|e| key.wanted.is_empty() || fold(&e.path).contains(&key.wanted))
                 .cloned()
                 .collect();
             let paths: Vec<_> = entries.iter().map(|e| e.path.as_str()).collect();
