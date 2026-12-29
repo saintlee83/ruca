@@ -17,7 +17,8 @@ use std::{
 };
 
 /// Set when the process is asked to end: a project under preparation then stops its Git, removes
-/// its private folder and fails. A signal handler can set it.
+/// its private folder and fails. So does a new worktree, and a fetch for it. A signal handler can
+/// set it.
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 const POLL: Duration = Duration::from_millis(20);
@@ -36,7 +37,11 @@ fn run(git: &mut Command, stop: &AtomicBool) -> io::Result<Vec<u8>> {
 
 /// The same for any end of it. `heard` gets what Git said last on standard error whenever there is
 /// more of it.
-fn watch(git: &mut Command, stop: &AtomicBool, heard: &mut dyn FnMut(&[u8])) -> io::Result<Output> {
+pub(crate) fn watch(
+    git: &mut Command,
+    stop: &AtomicBool,
+    heard: &mut dyn FnMut(&[u8]),
+) -> io::Result<Output> {
     // A server can send any amount of text along.
     const KEPT: usize = 64 * 1024;
     // Files, so that a helper that outlives Git cannot hold up the end as it would with pipes.
@@ -83,12 +88,14 @@ fn watch(git: &mut Command, stop: &AtomicBool, heard: &mut dyn FnMut(&[u8])) -> 
     })
 }
 
-fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
+/// Ends a Git that has no process group of its own.
+pub(crate) fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
     // On this signal Git stops its helpers too.
     #[cfg(unix)]
     {
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-        for _ in 0..250 {
+        // It first deletes the files it wrote, which can be many.
+        for _ in 0..1500 {
             if let Some(status) = child.try_wait()? {
                 return Ok(status);
             }
@@ -451,4 +458,23 @@ pub fn rename_new(_: &Path, _: &Path) -> io::Result<()> {
         io::ErrorKind::Unsupported,
         "Renaming without replacing is unavailable on this platform",
     ))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_git_that_deletes_for_long_what_it_wrote_is_let_finish() {
+        let deletes = "trap 'sleep 7; exit 3' TERM; echo; while :; do sleep 0.1; done";
+        let mut child = Command::new("sh")
+            .args(["-c", deletes])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0];
+        let mut out = child.stdout.take().unwrap();
+        out.read_exact(&mut ready).unwrap();
+        assert_eq!(end(&mut child).unwrap().code(), Some(3));
+    }
 }

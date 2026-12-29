@@ -407,14 +407,12 @@ impl Desktop {
                 order.push((Jump::Task(hit.target), row));
             }
         }
-        // In the project the filter names, or else in the open one. One is made at a time.
+        // In the project the filter names, or else in the open one.
         let target = match only.len() {
             1 => self.projects.iter().find(|project| admits(project)),
             _ => self.project.as_ref().filter(|project| admits(project)),
         };
-        if let Some(project) = target.filter(git)
-            && self.creation.is_none()
-        {
+        if let Some(project) = target.filter(git) {
             let name = typed.trim();
             let row = PaletteRow {
                 section: Some("Create workspace"),

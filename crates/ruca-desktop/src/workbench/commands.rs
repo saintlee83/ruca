@@ -108,7 +108,7 @@ impl Desktop {
             Command::NewWorkspace => {
                 let project = self.project.as_ref();
                 let able = |p| self.is_git() || self.folder_group(p).is_some();
-                self.creation.is_none() && project.is_some_and(able)
+                project.is_some_and(able)
             }
             Command::HistoryBack => self.visited_at > 0,
             Command::HistoryForward => self.visited_at + 1 < self.visited.len(),

@@ -1,7 +1,14 @@
 use super::*;
 use crate::review::Review;
 use egui_kittest::{Harness, kittest::Queryable};
-use ruca_workspace::Store;
+use ruca_workspace::{
+    Store,
+    github::{
+        pull_details::{Header, Revision},
+        pull_fork::Fork,
+    },
+    index::remote::Online,
+};
 use std::{
     fs, io,
     path::PathBuf,
@@ -50,6 +57,7 @@ fn settle(h: &mut Window) {
             && r.counts_job.is_none()
             && r.commits_job.is_none()
             && r.sequence.is_none()
+            && !r.place.busy()
     });
 }
 
@@ -529,6 +537,228 @@ fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     wait(&mut h, "the server", |h| h.query_by_label("Stop").is_some());
     click(&mut h, "Stop");
     settle(&mut h);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_whose_hook_hangs_shows_what_it_says_and_is_stopped_by_keyboard() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let script = path.join(".git/hooks/pre-commit");
+    fs::create_dir_all(script.parent().unwrap())?;
+    let hangs = "#!/bin/sh\necho checking https://ada:hunter2@ci.example/1 >&2\nsleep 600\n";
+    fs::write(&script, hangs)?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let hangs = |h: &mut Window| {
+        h.state_mut().review.actions.message = "keep my message".into();
+        h.run_steps(2);
+        click(h, "Commit");
+        let end = Instant::now() + Duration::from_secs(120);
+        while h.query_by_label("checking https://ci.example/1").is_none() {
+            assert!(Instant::now() < end, "the hook never spoke");
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        h.get_by_label("Git is still at work…");
+    };
+    hangs(&mut h);
+    h.get_by_label("Stop").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    settle(&mut h);
+    h.get_by_label("Stopped. Nothing was committed.");
+    for gone in ["Stop", "Commit blocked", "checking https://ci.example/1"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+    assert_eq!(h.state().review.actions.message, "keep my message");
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "1");
+
+    // Closing the window waits for no commit, and stops none.
+    hangs(&mut h);
+    h.state().review.finish_resolving();
+    assert!(h.state().review.actions.busy());
+    click(&mut h, "Stop");
+    settle(&mut h);
+
+    // Stopped once the commit is made, it takes the message along.
+    fs::rename(&script, path.join(".git/hooks/post-commit"))?;
+    hangs(&mut h);
+    click(&mut h, "Stop");
+    settle(&mut h);
+    h.get_by_label_contains("The commit was made before the stop: ");
+    assert!(h.state().review.actions.message.is_empty());
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "2");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cherry_pick_of_the_history_is_stopped_from_source_control() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let online = at_work(&h.ctx, &path);
+    h.run_steps(2);
+    assert!(h.query_by_label("Stop").is_none());
+    git(&path, &["reset", "-q", "--hard"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    // A program that signs and never answers.
+    let gpg = root.path().join("gpg");
+    fs::write(&gpg, "#!/bin/sh\nsleep 600\n")?;
+    let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&gpg, run)?;
+    git(&path, &["config", "gpg.program", gpg.to_str().unwrap()]);
+    git(&path, &["config", "commit.gpgSign", "true"]);
+    let at = path.clone();
+    let job = Job::start(&h.ctx, move || {
+        let action = ruca_workspace::index::BranchAction::Revert { commit: &head };
+        ruca_workspace::index::change_branch_online(&at, action, Some(&online))
+    });
+    let end = Instant::now() + Duration::from_secs(120);
+    while h.query_by_label("Stop").is_none() {
+        assert!(Instant::now() < end, "it is never shown");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    click(&mut h, "Stop");
+    let error = job.settle(Duration::from_secs(60)).unwrap().unwrap_err();
+    assert_eq!(error.to_string(), "Stopped. Nothing was reverted.");
+    Ok(())
+}
+
+fn push_anyway(h: &mut Window) {
+    let at = h.get_by_label("Push anyway").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+    settle(h);
+}
+
+#[test]
+fn a_push_into_the_original_project_is_asked_about_and_the_usual_one_is_not() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    for remote in ["origin", "upstream"] {
+        git(root.path(), &["init", "-q", "--bare", "-b", "main", remote]);
+        git(&path, &["remote", "add", remote, &format!("../{remote}")]);
+        git(&path, &["push", "-q", remote, "main"]);
+    }
+    git(&path, &["fetch", "-q", "--all"]);
+    git(&path, &["branch", "-q", "--set-upstream-to=upstream/main"]);
+    let tip = |remote: &str| {
+        git(
+            &root.path().join(remote),
+            &["log", "-1", "--format=%s", "main"],
+        )
+    };
+    let start = |h: &mut Window, op: Op| {
+        let (store, ctx) = (h.state().store.clone(), h.ctx.clone());
+        let target = crate::review::PanelTarget::Direct(&path);
+        h.state_mut().review.start(&ctx, target, &store, op);
+        settle(h);
+        h.run_steps(3);
+    };
+    let push = || vec![super::super::remote_actions::PUSH];
+    h.state_mut().review.actions.message = "for my fork".into();
+    start(&mut h, Op::CommitThen(push()));
+    // Nothing is done before the answer, not even the commit.
+    h.get_by_label("Push to another place than usual?");
+    h.get_by_label("Remote: upstream. Branch there: main.");
+    h.get_by_label(
+        "What is staged is committed first. Then the branch main is pushed to upstream/main.",
+    );
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "1");
+    // Cancel has the focus.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_label("Push anyway").is_none());
+    assert_eq!(h.state().review.actions.message, "for my fork");
+    assert_eq!(
+        (tip("origin"), tip("upstream")),
+        ("base".into(), "base".into())
+    );
+
+    start(&mut h, Op::CommitThen(push()));
+    push_anyway(&mut h);
+    assert_eq!(
+        (tip("origin"), tip("upstream")),
+        ("base".into(), "for my fork".into())
+    );
+    assert!(h.state().review.actions.message.is_empty());
+
+    // Where the branch is at home nothing is asked.
+    git(&path, &["branch", "-q", "--set-upstream-to=origin/main"]);
+    start(&mut h, Op::Remote(push()));
+    assert!(h.query_by_label("Push anyway").is_none());
+    assert_eq!(tip("origin"), "for my fork");
+    Ok(())
+}
+
+/// Ada's pull request 7 as GitHub describes it, for the commit `head`.
+pub(crate) fn from_a_fork(path: &Path, head: &str) -> io::Result<Option<Fork>> {
+    let item = serde_json::json!({"id": 42, "number": 7, "state": "open", "maintainer_can_modify": true,
+        "head": {"ref": "patch-1", "sha": head, "repo": {"full_name": "ada/app",
+            "clone_url": "https://github.com/ada/app.git",
+            "ssh_url": "git@github.com:ada/app.git"}},
+        "base": {"ref": "main", "sha": head, "repo": {"full_name": "team/app"}}});
+    let header = Header {
+        revision: Revision::from_item("team/app", 7, &item)?,
+        item,
+        access: None,
+    };
+    Fork::of(path, &header, &Online::default())
+}
+
+/// GitHub cannot be reached here, so the push itself ends with that.
+#[test]
+fn a_contributors_branch_is_named_beside_the_button_and_asked_about_once() -> io::Result<()> {
+    let name = "a_contributors_branch_is_named_beside_the_button_and_asked_about_once";
+    if !crate::pulls::offline(&format!("review::recovery::tests::{name}")) {
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    git(&path, &["branch", "-qm", "pr-7-fix"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let fork = from_a_fork(&path, &head)?.unwrap();
+    fork.connect(&root.path().join("state"), &path, "pr-7-fix")?;
+    let start = |h: &mut Window| {
+        let (store, ctx) = (h.state().store.clone(), h.ctx.clone());
+        let target = crate::review::PanelTarget::Direct(&path);
+        let op = Op::Remote(vec![super::super::remote_actions::PUSH]);
+        h.state_mut().review.start(&ctx, target, &store, op);
+        settle(h);
+        h.run_steps(3);
+    };
+    h.state_mut().review.invalidate();
+    start(&mut h);
+    h.get_by_label("Pushes to ada/app, branch patch-1");
+    h.get_by_label("Push to the branch of a pull request?");
+    h.get_by_label("Remote: pr-7-ada (ada/app on GitHub). Branch there: patch-1.");
+    h.get_by_label("Pull request team/app#7 comes from there and gets your commits.");
+    push_anyway(&mut h);
+    let failed = "Ruca could not ask GitHub whether pull request team/app#7 still takes commits";
+    h.get_by_label_contains(failed);
+    // Agreed, for later pushes too.
+    start(&mut h);
+    assert!(h.query_by_label("Push anyway").is_none());
+    h.get_by_label_contains(failed);
+    // Until it is another place.
+    git(
+        &path,
+        &["config", "branch.pr-7-fix.merge", "refs/heads/other"],
+    );
+    start(&mut h);
+    h.get_by_label("Remote: pr-7-ada (ada/app on GitHub). Branch there: other.");
     Ok(())
 }
 

@@ -1129,3 +1129,62 @@ fn structured_status_preserves_visible_rows_before_an_unrepresentable_path() {
     );
     assert!(!view.to_string().contains("hidden"));
 }
+
+#[test]
+fn a_push_into_the_original_project_has_to_name_it() {
+    let repo = Repo::new();
+    let upstream = repo.root.join("upstream.git");
+    git(
+        &repo.root,
+        &["init", "--bare", "-b", "main", upstream.to_str().unwrap()],
+    );
+    let local = &repo.local;
+    let address = upstream.to_str().unwrap();
+    git(local, &["remote", "add", "upstream", address]);
+    git(local, &["push", "-u", "upstream", "main"]);
+    let new = commit(local, "mine");
+    let refused = repo.run(&["push"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned()
+        + &String::from_utf8_lossy(&refused.stdout);
+    assert!(said.contains("--remote upstream --branch main"), "{said}");
+    assert_ne!(git(&upstream, &["rev-parse", "main"]), new);
+    repo.result(&["push", "--remote", "upstream", "--branch", "main"]);
+    assert_eq!(git(&upstream, &["rev-parse", "main"]), new);
+}
+
+/// The remote is as Ruca makes it for a pull request. Nothing here can reach GitHub.
+#[test]
+fn a_push_to_a_contributors_branch_has_to_name_it_and_is_checked_with_github() {
+    let repo = Repo::new();
+    let local = &repo.local;
+    let address = "https://github.com/ada/app.git";
+    git(local, &["remote", "add", "pr-7-ada", address]);
+    for (key, value) in [
+        ("remote.pr-7-ada.rucaPull", "team/app#7"),
+        ("branch.main.remote", "pr-7-ada"),
+        ("branch.main.pushRemote", "pr-7-ada"),
+        ("branch.main.merge", "refs/heads/main"),
+    ] {
+        git(local, &["config", key, value]);
+    }
+    let refused = |args: &[&str]| {
+        let mut push = repo.cli();
+        push.args(["--json", "git", "push"]).args(args);
+        for proxy in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+            push.env_remove(proxy);
+        }
+        let out = push
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&[out.stderr, out.stdout].concat()).into_owned()
+    };
+    let said = refused(&[]);
+    assert!(said.contains("main on pr-7-ada (ada/app), which"), "{said}");
+    let named = ["--remote", "pr-7-ada", "--branch", "main"];
+    assert!(said.contains(&named.join(" ")), "{said}");
+    let said = refused(&named);
+    assert!(said.contains("could not ask GitHub"), "{said}");
+}

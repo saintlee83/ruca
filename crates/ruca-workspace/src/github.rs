@@ -13,6 +13,7 @@ pub mod people;
 pub mod preview;
 pub mod projects;
 pub mod pull_details;
+pub mod pull_fork;
 pub mod push_create;
 mod remote;
 pub(crate) use remote::addresses;
@@ -34,7 +35,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequest {
     pub number: u64,
@@ -296,6 +297,8 @@ struct ApiPull {
     title: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    state: String,
     merged_at: Option<String>,
     head: Branch,
     base: Branch,
@@ -313,6 +316,8 @@ struct Branch {
 struct RepositoryName {
     #[serde(default)]
     full_name: String,
+    #[serde(default)]
+    default_branch: String,
 }
 
 /// The open pull requests, the newest 1,000 at most, and whether GitHub has more or did not say.

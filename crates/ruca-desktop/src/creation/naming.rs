@@ -209,7 +209,7 @@ impl Desktop {
     fn goes_by_branches(&self) -> bool {
         self.prompt.is_some()
             || self.form.is_some()
-            || self.creation.is_some()
+            || self.creations().next().is_some()
             || self.removal.is_some()
             || self.deletion.is_some()
             || self.cleanup.shows()

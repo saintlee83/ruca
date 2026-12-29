@@ -329,9 +329,38 @@ fn a_refresh_reads_only_what_changed_and_goes_on_where_a_pass_stopped() {
     assert_eq!(titles(&cache.scan(&roots, PASS).0), ["new", "two"]);
     fs::remove_file(&two).unwrap();
     assert_eq!(titles(&cache.scan(&roots, PASS).0), ["new"]);
-    assert_eq!(cache.0.len(), 1);
+    assert_eq!(cache.files.len(), 1);
     fs::remove_dir_all(&root).unwrap();
     assert!(cache.scan(&roots, PASS).0.is_empty());
+}
+
+#[test]
+fn files_older_than_the_newest_are_read_once_a_title_is_looked_for() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = window(temp.path()).unwrap();
+    let cwd = h.state().workspace.clone().unwrap();
+    let root = temp.path().join("claude");
+    for (id, title, seconds) in [(A, "newest", 1), (B, "middle", 50), (C, "old price", 100)] {
+        age(&claude(&root, id, &cwd, title), seconds);
+    }
+    let app = h.state_mut();
+    app.agent_list.scan.roots = vec![("claude", root)];
+    app.agent_list.scan.cache.lock().unwrap().limit = 2;
+    app.activity = Activity::Agents;
+    settle(&mut h);
+    h.get_by_label("2 of 2 sessions");
+    assert!(h.query_by_label("old price").is_none());
+    let line = "Of the sessions from outside Ruca, only the newest 2,000 files are read (Claude). \
+        Type a title to find an older one.";
+    h.get_by_label(line);
+    h.state_mut().agent_search = "PRICE".into();
+    settle(&mut h);
+    h.get_by_label("old price");
+    h.get_by_label("1 of 1 sessions");
+    h.state_mut().agent_search.clear();
+    settle(&mut h);
+    h.get_by_label("3 of 3 sessions");
+    assert!(h.query_by_label(line).is_none());
 }
 
 #[cfg(unix)]

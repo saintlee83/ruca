@@ -13,8 +13,9 @@ pub(super) enum ReviewGroup {
 }
 
 impl ReviewGroup {
+    /// How the work on `branch`, whose checkout is at `head`, stands.
     pub(super) fn of(
-        workspace: &Workspace,
+        (branch, head): (Option<&str>, Option<&str>),
         listing: Option<&Listing>,
         link: Option<&PullLink>,
     ) -> Self {
@@ -22,7 +23,7 @@ impl ReviewGroup {
             return Self::InProgress;
         };
         let reviews = &listing.pulls;
-        let chosen = workspace_pull(Some(reviews), workspace.branch.as_deref(), link);
+        let chosen = workspace_pull(Some(reviews), branch, link);
         if let Some(chosen) = chosen {
             return match chosen.standing() {
                 Some(Standing::Merged) => Self::Done,
@@ -32,12 +33,14 @@ impl ReviewGroup {
             };
         }
         let finished = reviews.each().find_map(|reviews| {
-            reviews.finished.iter().find(|row| {
-                workspace.branch.as_ref() == Some(&row.pull.head_ref_name)
+            let this = reviews.finished.iter().filter(|row| {
+                branch == Some(&*row.pull.head_ref_name)
                     && row.pull.head_ref_name != row.pull.base_ref_name
-                    && workspace.head.as_ref() == Some(&row.commit)
+                    && head == Some(&*row.commit)
                     && link.is_none_or(|link| !link.hides(reviews.repo.as_deref(), row.pull.number))
-            })
+            });
+            // One that was closed can have been offered again and merged.
+            this.max_by_key(|row| row.merged)
         });
         if let Some(finished) = finished {
             return if finished.merged {
@@ -165,7 +168,7 @@ impl Desktop {
             Group::None => Lane::All,
             Group::Status => Lane::Status(meta.and_then(|m| m.status.clone())),
             Group::PullRequest => Lane::Review(ReviewGroup::of(
-                workspace,
+                (workspace.branch.as_deref(), workspace.head.as_deref()),
                 self.listings.get(&self.projects[index].path),
                 meta.and_then(|m| m.pull.as_ref()),
             )),
@@ -505,18 +508,28 @@ impl Desktop {
         archive_change: &mut Option<(PathBuf, bool)>,
     ) {
         let current = self.project.as_ref() == Some(project);
-        if let Some(job) = self.creation.as_ref().filter(|c| &c.project == project) {
-            controls::strip(ui, 28.0, 0.0, |ui| {
+        let several = self.creations().count() > 1;
+        for job in self.creations().filter(|c| &c.project == project) {
+            let text = if several {
+                format!("Creating {}…", job.branch)
+            } else {
+                "Creating workspace…".to_owned()
+            };
+            let row = |ui: &mut Ui| {
                 ui.add_space(8.0);
                 ui.add(crate::motion::Spinner::new().size(12.0));
-                ui.add(
-                    Label::new(RichText::new("Creating workspace…").size(12.0).weak())
-                        .selectable(false),
-                );
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - 28.0).max(40.0));
+                    let text = RichText::new(text).size(12.0).weak();
+                    ui.add(Label::new(text).selectable(false).truncate())
+                        .on_hover_text(&job.branch);
+                });
                 if !job.progress.cancelled() {
-                    job.progress.cancel_button(ui, true);
+                    let branch = several.then_some(job.branch.as_str());
+                    job.progress.cancel_button(ui, true, branch);
                 }
-            });
+            };
+            ui.push_id(job.progress.id(), |ui| controls::strip(ui, 28.0, 0.0, row));
         }
         if current && !self.archived.is_empty() {
             let label = format!("Archived, {} worktrees", self.archived.len());

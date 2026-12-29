@@ -454,8 +454,7 @@ impl Desktop {
                     }
                 }
                 Ask::Create(project) => {
-                    if self.creation.is_none()
-                        && self.form.is_none()
+                    if self.form.is_none()
                         && let Some(registration) = registration
                     {
                         let title = self

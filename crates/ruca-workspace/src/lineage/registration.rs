@@ -6,7 +6,7 @@ use crate::{
     git::missing::{self, Missing, Place},
     index::activity,
 };
-use std::fs;
+use std::{fs, process::Command};
 
 /// What goes with the registration of a missing worktree, and where the worktree should be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +25,16 @@ pub struct Registration {
 }
 
 /// The files whose staged content is not in the commit it is on.
-fn staged(admin: &Path, head: Option<&str>) -> io::Result<Vec<String>> {
+pub(super) fn staged(
+    admin: &Path,
+    head: Option<&str>,
+    git: impl FnOnce() -> Command,
+) -> io::Result<Vec<String>> {
     if !admin.join("index").try_exists()? {
         return Ok(vec![]);
     }
     let changed = ["diff-index", "--cached", "--name-only", "-z"];
-    let mut git = branch::plain(admin);
+    let mut git = git();
     match head {
         Some(head) => git.args(changed).args([head, "--"]),
         None => git.args(["ls-files", "-z"]),
@@ -78,12 +82,6 @@ impl Store {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => (),
         }
-        let mut unfinished = None;
-        for (file, name) in force::UNFINISHED {
-            if unfinished.is_none() && admin.join(file).try_exists()? {
-                unfinished = Some(name);
-            }
-        }
         // Git reads its own files for a worktree without the folder. If it cannot, it would answer
         // for the project's main checkout.
         let own = branch::ask(admin, &["rev-parse", "--absolute-git-dir"])?.unwrap_or_default();
@@ -106,8 +104,8 @@ impl Store {
             place: shown.place()?,
             only_here,
             only_logged: branch::only_in_own_log(&p.path, admin, head.as_deref())?,
-            staged: staged(admin, head.as_deref())?,
-            unfinished,
+            staged: staged(admin, head.as_deref(), || branch::plain(admin))?,
+            unfinished: force::unfinished(admin)?,
             head,
         })
     }

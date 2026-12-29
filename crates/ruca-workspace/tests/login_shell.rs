@@ -96,7 +96,7 @@ fn a_fetch_waits_for_the_ssh_agent_of_the_login_shell() -> io::Result<()> {
     let stopped = thread::scope(|scope| {
         let fetch = || transfer_online(&repo, Operation::Fetch, None, None, Some(&online));
         let fetch = scope.spawn(fetch);
-        while !online.waiting() {
+        while online.work().is_none() {
             assert!(!fetch.is_finished());
             thread::sleep(Duration::from_millis(5));
         }

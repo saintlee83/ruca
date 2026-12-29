@@ -432,7 +432,11 @@ impl Store {
             preset,
             parent,
             false,
-            None,
+            Some(&Watch {
+                stop: &INTERRUPTED,
+                progress: &|_| (),
+                written: &|| (),
+            }),
         )
     }
 
@@ -524,6 +528,8 @@ impl Store {
         let files = git::adding::Files {
             dirs: dirs.map(Vec::as_slice),
             watch,
+            terminal: watch.is_some_and(|watch| std::ptr::eq(watch.stop, &INTERRUPTED))
+                && interrupt::at_terminal(),
         };
         let base = if existing {
             git::Start::Existing
