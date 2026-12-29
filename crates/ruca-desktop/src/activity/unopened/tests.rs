@@ -382,35 +382,40 @@ fn news_goes_to_its_tab(placed: bool) -> io::Result<()> {
     }
     let mut h = draw(app, false);
     let key = ThreadKey::Terminal(running.id);
-    h.state_mut()
-        .saved
-        .pane_names
-        .insert(running.id, "Builder".into());
+    // The next save would drop the name of a terminal that is in no strip.
+    let name = if placed { "Builder" } else { "Fix the build" };
+    if placed {
+        let names = &mut h.state_mut().saved.pane_names;
+        names.insert(running.id, name.into());
+    }
     print(&running, &said("done"));
     look(&mut h);
-    assert_eq!(sent(), ["Builder is waiting for you."]);
-    assert_eq!(listed(h.state()), [row("beta", "Builder", "Done")]);
+    assert_eq!(sent(), [format!("{name} is waiting for you.")]);
+    assert_eq!(listed(h.state()), [row("beta", name, "Done")]);
     look(&mut h);
     assert!(sent().is_empty());
     // It ends again before anyone looked.
     print(&running, &format!("{}{}", said("working"), said("done")));
     look(&mut h);
     assert!(sent().is_empty());
+    // A save can come at any time.
+    let ctx = h.ctx.clone();
+    h.state_mut().save_now(&ctx).unwrap();
     h.state_mut().mark_items(&[key], true);
-    assert_eq!(listed(h.state()), [row("beta", "Builder", "Idle")]);
+    assert_eq!(listed(h.state()), [row("beta", name, "Idle")]);
     print(&running, &format!("{}{}", said("working"), said("blocked")));
     look(&mut h);
-    assert_eq!(sent(), ["Builder needs your input."]);
-    assert_eq!(listed(h.state()), [row("beta", "Builder", ASKS)]);
+    assert_eq!(sent(), [format!("{name} needs your input.")]);
+    assert_eq!(listed(h.state()), [row("beta", name, ASKS)]);
     assert_eq!(h.state().unread_threads(), 1);
     // Answered elsewhere, by the command line for one.
     print(&running, &said("working"));
     look(&mut h);
-    assert_eq!(listed(h.state()), [row("beta", "Builder", "Working")]);
+    assert_eq!(listed(h.state()), [row("beta", name, "Working")]);
     assert_eq!(h.state().unread_threads(), 0);
     print(&running, &said("blocked"));
     look(&mut h);
-    assert_eq!(sent(), ["Builder needs your input."]);
+    assert_eq!(sent(), [format!("{name} needs your input.")]);
     let state = h.state_mut();
     // Its tab knows of it from then on.
     state.visit_activity(beta.clone(), None);
