@@ -194,7 +194,7 @@ impl Desktop {
         Ok(())
     }
 
-    pub(super) fn asleep(&self, path: &std::path::Path) -> bool {
+    pub(crate) fn asleep(&self, path: &std::path::Path) -> bool {
         self.benches.get(path).map_or_else(
             || {
                 self.saved

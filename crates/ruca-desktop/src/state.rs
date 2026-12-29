@@ -63,6 +63,9 @@ pub struct Saved {
     /// The last turn the user read in each open chat; none in one marked unread.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub chats_read: BTreeMap<Uuid, Option<u64>>,
+    /// The terminals and chats whose question the user was told of, and since when each waits.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub waited_told: BTreeMap<Uuid, u64>,
     /// Orca's review notes, kept per worktree until they are cleared.
     pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
     /// Local branch comparison choices for each reviewed workspace.

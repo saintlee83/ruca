@@ -185,7 +185,7 @@ pub(crate) struct Automations {
     /// Runs started by hand. A new run creates its worktree first.
     starting: Vec<crate::job::Job<()>>,
     /// The terminals that already waited for the user at the last pass.
-    waiting: std::collections::HashSet<Uuid>,
+    waiting: Option<std::collections::HashSet<Uuid>>,
     news: news::News,
     bots: Vec<BotTarget>,
     requested_bot: Option<Uuid>,
@@ -1205,7 +1205,15 @@ impl Desktop {
     /// says it itself.
     fn waiting_news(&mut self, runs: Vec<WaitingRun>) -> Vec<crate::Quiet> {
         let now = runs.iter().map(|run| run.session).collect();
-        let before = std::mem::replace(&mut self.automations.waiting, now);
+        let before = match (&self.automations.waiting, &self.unopened.at_start) {
+            (Some(before), _) => before.clone(),
+            // The next pass knows what waited at the start.
+            (None, None) if self.unopened.on => return vec![],
+            // One notification told of those. Others wait without a word of their agent, or since
+            // then.
+            (None, told) => told.clone().unwrap_or_default(),
+        };
+        self.automations.waiting = Some(now);
         runs.into_iter()
             .map(|run| WaitingRun {
                 workspace: simplified_path(&run.workspace).to_owned(),

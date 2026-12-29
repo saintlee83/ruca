@@ -491,7 +491,10 @@ impl Desktop {
     }
 
     pub(crate) fn visit_chat_thread(&mut self, workspace: PathBuf, chat: Uuid) {
-        if self.chat_index(&workspace, chat).is_none() {
+        let closed = (self.unopened_in(&workspace))
+            .find(|row| row.key == ThreadKey::Chat(chat))
+            .map(|row| row.title.clone());
+        if closed.is_none() && self.chat_index(&workspace, chat).is_none() {
             return;
         }
         if self.workspace.as_ref() != Some(&workspace) {
@@ -499,6 +502,13 @@ impl Desktop {
         }
         if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
             return;
+        }
+        // One at work or that asks gets a tab again.
+        if let Some(title) = closed
+            && self.chat_index(&workspace, chat).is_none()
+        {
+            let tabs = self.benches.entry(workspace.clone()).or_default();
+            tabs.reveal(Tab::Conversation(chat, title));
         }
         let Some(at) = self.chat_index(&workspace, chat) else {
             return;

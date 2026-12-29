@@ -9,6 +9,7 @@ pub mod control;
 pub mod desktop;
 pub mod gitlab_issues;
 pub mod legacy_restore;
+pub mod listen;
 pub mod own_programs;
 mod private;
 #[cfg(all(test, unix))]

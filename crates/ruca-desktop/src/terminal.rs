@@ -28,7 +28,7 @@ use crate::job::Job;
 use crate::shortcuts;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
-pub(crate) use agent_state::AgentSession;
+pub(crate) use agent_state::{AgentSession, LAPSE};
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use feel::Feel;
@@ -51,7 +51,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// A session that printed this recently counts as at work.
-const WORKING: Duration = Duration::from_millis(2500);
+pub(crate) const WORKING: Duration = Duration::from_millis(2500);
 
 type CellPos = (u16, u16);
 
