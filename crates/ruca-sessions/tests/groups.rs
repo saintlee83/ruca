@@ -27,7 +27,8 @@ set -eu
 cat > latest-input
 echo run >> count
 printf '%s\n' "$*" > arguments
-if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 15; fi
+# Keep the first worker alive while the test waits up to 90 seconds for the other.
+if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 120; fi
 if grep -q FAIL_FIXTURE latest-input; then exit 43; fi
 case "$PWD" in */a) suffix=a;; */b) suffix=b;; *) suffix=c;; esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99%s","result":"public fixture reply %s"}\n' "$suffix" "$suffix"
