@@ -89,6 +89,17 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
                 room = room.saturating_sub(old.bytes);
                 continue;
             }
+            if held {
+                // Ruca has it by now, and the file need not be readable for its copy to go.
+                step.sessions.push(Session {
+                    agent: old.agent.clone(),
+                    session: old.session.clone(),
+                    cwd: old.cwd.clone(),
+                    held,
+                    ..nothing(file, path, stamp, Some(vec![]))
+                });
+                continue;
+            }
         }
         let read = match parse::whole(file) {
             Ok(read) => read,
@@ -109,11 +120,14 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
                     row.title.clone_from(name);
                 }
                 let held = stored.contains(&(row.agent.clone(), row.session.clone()));
-                let said = if held { vec![] } else { said };
+                let (said, title) = match held {
+                    true => (vec![], String::new()),
+                    false => (said, whole_words(&row.title)),
+                };
                 Session {
                     held,
                     said: Some(said),
-                    ..session(row, path, stamp)
+                    ..session(Row { title, ..row }, path, stamp)
                 }
             }
             None => nothing(file, path, stamp, Some(vec![])),
@@ -144,6 +158,9 @@ fn sweep_most(store: &Store, roots: &[Root], percent: &AtomicU64, most: u64) -> 
     if step.write(&mut copy, &mut folders)?.is_none()
         || !older.is_empty() && !remove(&mut copy, &older)?
     {
+        return Ok(Swept::default());
+    }
+    if !copy.forget()? {
         return Ok(Swept::default());
     }
     swept.whole = true;
@@ -267,6 +284,14 @@ fn nothing(
         modified_ms: 0,
         about: String::new(),
         said,
+    }
+}
+
+/// A title without the word that was cut at its end: half a credential would not be recognized.
+fn whole_words(title: &str) -> String {
+    match title.strip_suffix("...") {
+        Some(cut) => format!("{}...", cut.rsplit_once(' ').map_or("", |(words, _)| words)),
+        None => title.into(),
     }
 }
 

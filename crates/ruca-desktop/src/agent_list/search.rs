@@ -236,10 +236,11 @@ impl Results {
             }
         }
         let next = self.next.clone().unwrap_or_default();
-        // What is older than the last of a kind with further pages comes with those.
-        let from = |more: bool, rows: &[Row]| match rows.last() {
-            Some(row) if more => row.updated_ms,
-            _ => 0,
+        // What is older than all of a kind with further pages comes with those. Not than its last
+        // row: that can be of a session that went on since it was copied.
+        let from = |more: bool, rows: &[Row]| {
+            let oldest = rows.iter().map(|row| row.updated_ms).min();
+            oldest.filter(|_| more).unwrap_or_default()
         };
         let from = from(next.cursor.is_some(), &self.stored)
             .max(from(!next.outside.is_empty(), &self.outside));
@@ -615,6 +616,15 @@ mod tests {
             results.stored.push(at("s", 6));
             results.merge();
             assert_eq!(shown(&results).join(" "), then);
+
+            // The last one of a page went on since it was copied.
+            results.stored.push(at("s", 20));
+            results.next = Some(Next {
+                cursor: Some("more".into()),
+                outside: vec![],
+            });
+            results.merge();
+            assert!(shown(&results).contains(&"s9".into()));
         }
         Ok(())
     }

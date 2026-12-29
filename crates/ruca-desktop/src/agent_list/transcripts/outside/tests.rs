@@ -272,6 +272,54 @@ fn the_copy_follows_the_files_and_leaves_ruca_s_own_sessions_out() -> io::Result
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn the_copy_of_an_imported_session_goes_when_its_file_cannot_be_read() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new()?;
+    let cwd = f.root.path().canonicalize()?;
+    let roots = [("claude", f.path("claude"))];
+    let file = claude(&roots[0].1, A, &cwd, "zebra");
+    f.sweep(&roots);
+    let chats = f.store.chats()?;
+    assert_eq!(chats.outside_messages()?, Some(2));
+    chats.import(&file, Some(Provider::Claude), None, &cwd)?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
+    assert_eq!(f.sweep(&roots), NEW);
+    assert_eq!(chats.outside_messages()?, Some(0));
+    assert_eq!(f.sweep(&roots), SAME);
+    Ok(())
+}
+
+#[test]
+fn half_a_credential_is_not_copied() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let roots = [("claude", f.path("claude"))];
+    // The title is cut in the first address, and what is copied of the message in the second.
+    let address = |name: &str| format!("https://user:{name}{}@example.com", "x".repeat(40));
+    let start = format!("{} {}", "word ".repeat(14), address("quagga"));
+    let mut said = format!("{start} {}", "word ".repeat(256 * 1024 / 5));
+    said.truncate(256 * 1024 - 20);
+    said += " ";
+    said += &address("zebra");
+    claude(&roots[0].1, A, Path::new("/work"), &said);
+    f.sweep(&roots);
+    let found = f.found("word");
+    assert!(
+        found[0].title.starts_with("word word"),
+        "{}",
+        found[0].title
+    );
+    let entries = fs::read_dir(f.path("profile").join("sessions"))?.flatten();
+    let disk: Vec<u8> = entries
+        .flat_map(|entry| fs::read(entry.path()).unwrap_or_default())
+        .collect();
+    let there = |half: &&str| disk.windows(half.len()).any(|part| part == half.as_bytes());
+    let halves: Vec<_> = ["quagga", "zebra"].into_iter().filter(there).collect();
+    assert!(halves.is_empty(), "{halves:?}");
+    Ok(())
+}
+
 #[test]
 fn damaged_packed_and_linked_files() -> io::Result<()> {
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};

@@ -112,7 +112,11 @@ struct Whole {
 impl Whole {
     fn add(&mut self, user: bool, said: &str) {
         let mut text = if user { typed(said) } else { said.to_owned() };
-        text.truncate(text.floor_char_boundary(MESSAGE));
+        if text.len() > MESSAGE {
+            // Between two words: half a credential would not be recognized as one.
+            let start = &text[..text.floor_char_boundary(MESSAGE)];
+            text.truncate(start.rfind(char::is_whitespace).unwrap_or_default());
+        }
         if text.trim().is_empty() {
             return;
         }

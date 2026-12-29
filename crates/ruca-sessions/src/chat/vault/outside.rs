@@ -6,6 +6,7 @@ use super::*;
 use crate::db_err;
 use ruca_workspace::redact;
 use std::collections::HashMap;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 const FILE: &str = "outside-search.sqlite3";
 /// Who brings sessions into the copy locks this.
@@ -14,6 +15,9 @@ const WORKING: &str = "outside-search.lock";
 pub const MOST_TEXT: u64 = 256 << 20;
 /// A message's row ID is its session's ID, its place in the session and who said it.
 const PLACES: u32 = 24;
+/// SQLite overwrites the words of so much text at once, which takes 7 seconds for a megabyte.
+/// Where more goes, it only marks them, and [`Outside::forget`] has to write the index anew.
+const LITTLE: u64 = 64 << 10;
 
 /// The file as the copy knows it.
 pub struct Known {
@@ -80,7 +84,7 @@ fn connect(store: &Store) -> io::Result<Option<Connection>> {
         Err(e) => return Err(e),
     }
     let db = crate::connect(&path, false)?;
-    // The text of a session that goes is overwritten at once. For its words see `forget`.
+    // The text of a session that goes is overwritten at once. For its words see `taken_out`.
     db.execute_batch(
         "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;
          PRAGMA secure_delete=ON;
@@ -109,6 +113,7 @@ pub(super) fn erase(store: &Store) -> io::Result<()> {
              DROP TABLE IF EXISTS said;
              DROP TABLE IF EXISTS files;
              DROP TABLE IF EXISTS folders;
+             PRAGMA user_version=0;
              COMMIT;
              VACUUM;",
         )
@@ -173,6 +178,7 @@ impl Chats {
                bytes INTEGER NOT NULL, messages INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS folders(cwd TEXT PRIMARY KEY, place TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS said USING fts5(text,tokenize='unicode61');
+             INSERT INTO said(said,rank) VALUES('secure-delete',1);
              INSERT OR IGNORE INTO consent VALUES(1,NULL);",
         )
         .map_err(db_err)?;
@@ -265,29 +271,43 @@ impl Outside {
     /// Takes out these files. False if the user does not want the copy any more.
     pub fn remove<'a>(&mut self, files: impl IntoIterator<Item = &'a Known>) -> io::Result<bool> {
         self.write(|tx| {
+            let mut size = 0;
             for file in files {
+                size += file.bytes;
+                taken_out(tx, size)?;
                 let (from, to) = (file.id << PLACES, (file.id + 1) << PLACES);
                 tx.execute("DELETE FROM said WHERE rowid>=? AND rowid<?", [from, to])?;
                 tx.execute("DELETE FROM files WHERE id=?", [file.id])?;
             }
-            Ok(())
+            let unused = "DELETE FROM folders WHERE cwd NOT IN (SELECT cwd FROM files)";
+            tx.execute(unused, []).map(|_| ())
         })
     }
 
-    /// Takes the words of what was removed off the disk as well, in short steps: SQLite only marks
-    /// them until it writes that part of its index anew. Overwriting each word at once took a
-    /// quarter of a second for a session.
+    /// Takes off the disk what is left of the words of all that went, in short steps, also after
+    /// Ruca was closed before the end of that. False if the user does not want the copy any more.
     pub fn forget(&mut self) -> io::Result<bool> {
+        if !marked(&self.db).map_err(db_err)? {
+            return Ok(true);
+        }
         // As SQLite's documentation has it: a negative number begins to write all of it anew, and
         // a step that changes less than two rows had nothing left to do.
         let mut pages = -500;
         loop {
-            let before = self.db.total_changes();
+            let mut done = false;
             let wanted = self.write(|tx| {
-                tx.execute("INSERT INTO said(said,rank) VALUES('merge',?)", [pages])
-                    .map(|_| ())
+                let before = tx.total_changes();
+                tx.execute("INSERT INTO said(said,rank) VALUES('merge',?)", [pages])?;
+                done = tx.total_changes() - before < 2;
+                if done {
+                    tx.execute_batch(
+                        "INSERT INTO said(said,rank) VALUES('secure-delete',1);
+                         PRAGMA user_version=0;",
+                    )?;
+                }
+                Ok(())
             })?;
-            if !wanted || self.db.total_changes() - before < 2 {
+            if !wanted || done {
                 return Ok(wanted);
             }
             pages = 500;
@@ -300,13 +320,14 @@ impl Outside {
         let mut sessions = sessions;
         for session in &mut sessions {
             for (_, text) in session.said.iter_mut().flatten() {
-                *text = redact::shown(text);
+                *text = composed(redact::shown(text));
             }
         }
         let mut sizes = vec![];
+        let mut gone = 0;
         let wanted = self.write(|tx| {
             for session in &sessions {
-                sizes.push(add(tx, session)?);
+                sizes.push(add(tx, session, &mut gone)?);
             }
             Ok(())
         })?;
@@ -407,14 +428,39 @@ impl Outside {
     }
 }
 
+/// Whether words of what went are still on the disk, which only [`Outside::forget`] takes off.
+fn marked(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Before text goes in this transaction, `size` with what went in it already: sees to its words.
+fn taken_out(tx: &Transaction<'_>, size: u64) -> rusqlite::Result<()> {
+    if size > LITTLE && !marked(tx)? {
+        tx.execute_batch(
+            "INSERT INTO said(said,rank) VALUES('secure-delete',0); PRAGMA user_version=1;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Hangul and accents in one character each, as they are typed. A name from a Mac's disk can have
+/// them in parts, which are other letters to SQLite.
+fn composed(text: String) -> String {
+    if is_nfc(&text) {
+        return text;
+    }
+    text.nfc().collect()
+}
+
 /// The user's words as FTS5 takes them, so that none of them is an operator. As long as the search
 /// of the chats takes them.
 fn phrase(query: &str) -> String {
-    let query: String = query.trim().chars().take(512).collect();
+    let query = composed(query.trim().chars().take(512).collect());
     format!("\"{}\"", query.replace('"', "\"\""))
 }
 
-fn add(tx: &Transaction<'_>, new: &Session) -> rusqlite::Result<u64> {
+/// `gone` counts the text that went.
+fn add(tx: &Transaction<'_>, new: &Session, gone: &mut u64) -> rusqlite::Result<u64> {
     tx.execute(
         "INSERT INTO files(path,size,modified,agent,session,cwd,held,updated_ms,modified_ms,about,
            bytes,messages) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,0)
@@ -448,6 +494,7 @@ fn add(tx: &Transaction<'_>, new: &Session) -> rusqlite::Result<u64> {
         .collect();
     // An agent mostly adds to its files: what is here already stays.
     let mut same = 0;
+    let mut kept = 0;
     let mut here = tx.prepare_cached("SELECT rowid,text FROM said WHERE rowid>=? AND rowid<?")?;
     let mut rows = here.query([base, base + (1 << PLACES)])?;
     while let Some(row) = rows.next()?
@@ -456,8 +503,11 @@ fn add(tx: &Transaction<'_>, new: &Session) -> rusqlite::Result<u64> {
         && row.get_ref(1)?.as_str()? == *text
     {
         same += 1;
+        kept += text.len() as u64;
     }
     drop(rows);
+    *gone += bytes - kept;
+    taken_out(tx, *gone)?;
     tx.execute(
         "DELETE FROM said WHERE rowid>=? AND rowid<?",
         [base + ((same as i64) << 1), base + (1 << PLACES)],

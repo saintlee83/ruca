@@ -130,18 +130,66 @@ fn a_file_that_changed_has_only_its_new_text() -> io::Result<()> {
     assert_eq!(copy.files()?["/agent/a.jsonl"].stamp, (1, 4));
     assert_eq!(sessions(&copy, "zebra", true), ["a"]);
 
+    // Of a little, nothing is left at once, and nothing waits for the index to be written anew.
+    assert!(!on_disk(&store, "third"));
+    copy.place([("/work", "/real")])?;
     let known = copy.files()?;
     assert!(copy.remove(known.values())?);
     assert!(copy.files()?.is_empty() && sessions(&copy, "first", true).is_empty());
-    assert!(
-        on_disk(&store, "zebra"),
-        "SQLite forgets its words by itself now"
-    );
-    assert!(copy.forget()?);
-    assert!(!on_disk(&store, "zebra"));
+    assert!(!marked(&copy.db).unwrap());
+    assert!(!on_disk(&store, "zebra") && !on_disk(&store, "/real"));
+    check(&copy);
+    Ok(())
+}
+
+fn check(copy: &Outside) {
     copy.db
         .execute_batch("INSERT INTO said(said) VALUES('integrity-check')")
         .unwrap();
+}
+
+#[test]
+fn the_words_of_much_text_go_too_when_ruca_was_closed_before_that() -> io::Result<()> {
+    let (_root, store, chats) = profile()?;
+    let long = |word: &str| format!("{word} {}", "word ".repeat(LITTLE as usize / 4));
+    let (zebra, quagga) = (long("zebra"), long("quagga"));
+    let mut open = copy(&chats);
+    open.add(vec![
+        session("a", 1, &[(true, &zebra)]),
+        session("b", 1, &[(true, &quagga)]),
+        session("c", 1, &[(true, "okapi")]),
+    ])?;
+    // One is deleted, and another is taken back or is Ruca's now.
+    open.remove([&open.files()?["/agent/a.jsonl"]])?;
+    open.add(vec![session("b", 2, &[])])?;
+    assert!(on_disk(&store, "zebra") && on_disk(&store, "quagga"));
+    drop(open);
+    // The next one goes on with it, and ends it.
+    let mut open = copy(&chats);
+    assert!(open.forget()?);
+    assert!(!on_disk(&store, "zebra") && !on_disk(&store, "quagga"));
+    assert!(!marked(&open.db).unwrap());
+    assert_eq!(sessions(&open, "okapi", true), ["c"]);
+    // From there on, little goes at once again.
+    open.remove(open.files()?.values())?;
+    assert!(!on_disk(&store, "okapi"));
+    check(&open);
+    Ok(())
+}
+
+#[test]
+fn hangul_is_found_in_whichever_form_it_was_written() -> io::Result<()> {
+    let (_root, _store, chats) = profile()?;
+    let mut copy = copy(&chats);
+    // As a Mac's disk has the name, and as it is typed.
+    let (parts, whole) = ("\u{1112}\u{116c}\u{110b}\u{1174}", "\u{d68c}\u{c758}");
+    copy.add(vec![
+        session("a", 1, &[(true, &format!("Read {parts}.md"))]),
+        session("b", 2, &[(true, &format!("Read {whole}.md"))]),
+    ])?;
+    for query in [parts, whole] {
+        assert_eq!(sessions(&copy, query, true), ["b", "a"]);
+    }
     Ok(())
 }
 

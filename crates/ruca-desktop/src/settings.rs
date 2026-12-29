@@ -1891,7 +1891,7 @@ impl Desktop {
             }
             quiet(
                 ui,
-                "For example those of Claude or Codex in a terminal, which are otherwise found by their titles only. Ruca then keeps a copy of what you and the agent said there in its data on this computer: the newest sessions, up to 256 MB of text, without tool output and without the credentials it recognizes. Turn this or the search off, or clear the search data, to delete the copy.",
+                "For example those of Claude or Codex in a terminal, which are otherwise found by their titles only. Ruca then keeps a copy of what you and the agent said there in its data on this computer: the newest sessions, up to 256 MB of text (about twice that on the disk), without tool output and without the credentials it recognizes. Turn this or the search off, or clear the search data, to delete the copy.",
             );
             let state = if index.on().is_none() {
                 "Checking…".into()

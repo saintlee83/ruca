@@ -2,7 +2,7 @@ use super::{
     super::{
         AgentList, NEWEST, PAGE, fixture,
         history_tests::{Panel, settle},
-        thousands,
+        rows, thousands,
     },
     *,
 };
@@ -260,11 +260,17 @@ fn an_answer_to_an_earlier_title_is_not_taken_for_the_later_one() -> io::Result<
     fixture(&store, temp.path(), Provider::Claude, "Apple", 1)?;
     let pear = fixture(&store, temp.path(), Provider::Claude, "Pear", 2)?;
     let ctx = Context::default();
-    let mut older = Older::default();
-    wait(|| {
-        older.update(&ctx, &store, "apple", &[]);
-        older.job.is_some()
+    // Started by hand, as one look can both start the job and take its answer.
+    let chats = store.chats()?;
+    let job = Job::start(&ctx, move || {
+        let every = json!({"unlimited": true});
+        Ok(rows(&chats.vault_titled(every, Some("apple"))?.0))
     });
+    let mut older = Older {
+        title: "apple".into(),
+        job: Some(job),
+        ..Default::default()
+    };
     // Its answer is there by now, and nobody takes it.
     std::thread::sleep(Duration::from_millis(300));
     older.update(&ctx, &store, "pear", &[]);
