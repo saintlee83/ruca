@@ -507,7 +507,11 @@ fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     git(&path, &["config", "ssh.variant", "simple"]);
     git(
         &path,
-        &["config", "core.sshCommand", "sh -c 'sleep 300' ssh"],
+        &[
+            "config",
+            "core.sshCommand",
+            "sh -c 'echo waiting-for-push >&2; sleep 300' ssh",
+        ],
     );
     fs::write(path.join("file"), "changed\n")?;
     git(&path, &["add", "file"]);
@@ -523,10 +527,17 @@ fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     let ctx = h.ctx.clone();
     let review = &mut h.state_mut().review;
     review.start(&ctx, target, &store, Op::CommitThen(vec![push]));
-    wait(&mut h, "the server", |h| h.query_by_label("Stop").is_some());
-    h.get_by_label("Waiting for the remote…");
-    click(&mut h, "Stop");
-    settle(&mut h);
+    // Stop can already be there for a slow commit or while Git waits for the
+    // login shell. Wait for the simulated remote itself on both pushes.
+    let stop_push = |h: &mut Window| {
+        wait(h, "the server", |h| {
+            h.query_by_label_contains("waiting-for-push").is_some()
+        });
+        h.get_by_label("Waiting for the remote…");
+        click(h, "Stop");
+        settle(h);
+    };
+    stop_push(&mut h);
     assert!(h.query_by_label("Stop").is_none());
     h.get_by_label("The commit succeeded locally.");
     h.get_by_label_contains("The push was stopped. main on origin is as it was");
@@ -534,9 +545,7 @@ fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "second");
     // The next one starts anew.
     h.get_by_label("Publish Branch").click();
-    wait(&mut h, "the server", |h| h.query_by_label("Stop").is_some());
-    click(&mut h, "Stop");
-    settle(&mut h);
+    stop_push(&mut h);
     Ok(())
 }
 
