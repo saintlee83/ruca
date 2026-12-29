@@ -129,6 +129,8 @@ const STAYS: &[(&str, &str)] = &[
     ("schedule_run_cancellations", "session"),
     // A terminal, not a turn of the chat.
     ("schedule_terminal_runs", "session"),
+    // In a database of its own: an agent's session that is not Ruca's.
+    ("files", "session"),
     // Empty once no turn runs, and kept up to date by its own triggers.
     ("chat_search_dirty", "turn"),
     // Go with their turn by a trigger, which an earlier Ruca fires too.

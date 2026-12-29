@@ -17,12 +17,14 @@ use std::{
 /// The newest messages looked through for the preview; many hold only tools.
 const MESSAGES: usize = 30;
 /// A message or part of more bytes is left out of the preview.
-const PART: usize = 1024 * 1024;
+pub(super) const PART: usize = 1024 * 1024;
 const TEXT: usize = 16 * 1024;
 /// The newest messages read for a chat. An answer has one for each of its steps.
 const CHAT: usize = 400;
 /// The most text of them.
 const TOTAL: usize = 16 * PART;
+/// The newest messages read for the search.
+const SEARCHED: usize = 10_000;
 
 /// One session of the database's list.
 pub(super) struct Stored {
@@ -209,6 +211,22 @@ impl Stored {
         let read = self.read(start, MESSAGES, parse::PREVIEW, TEXT);
         let said = read.map_err(io::Error::other)?;
         self.database.check()?;
+        Ok(said)
+    }
+
+    /// All texts of the conversation, up to what is searched of one.
+    pub(super) fn whole(&self) -> io::Result<Vec<(bool, String)>> {
+        let mut said = Vec::new();
+        let mut size = 0;
+        let read = self.each(false, SEARCHED, "'text'", |user, message| {
+            let text = opencode_text(&message, usize::MAX).unwrap_or_default();
+            size += text.len();
+            said.push((user, text));
+            size < parse::SAID
+        });
+        read.map_err(io::Error::other)?;
+        self.database.check()?;
+        said.reverse();
         Ok(said)
     }
 

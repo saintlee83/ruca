@@ -14,7 +14,7 @@ pub(in crate::agent_list) fn write(path: &Path, lines: &[Value]) {
     fs::write(path, text).unwrap();
 }
 
-fn age(path: &Path, seconds: u64) {
+pub(super) fn age(path: &Path, seconds: u64) {
     let at = SystemTime::now() - Duration::from_secs(seconds);
     fs::File::options()
         .write(true)

@@ -36,7 +36,7 @@ const SECOND: &str = "
         time_updated INTEGER NOT NULL);";
 
 /// OpenCode's database in the folder, as OpenCode opens it.
-fn store(folder: &Path) -> (PathBuf, Connection) {
+pub(super) fn store(folder: &Path) -> (PathBuf, Connection) {
     fs::create_dir_all(folder).unwrap();
     let path = folder.join("opencode.db");
     let store = Connection::open(&path).unwrap();
@@ -45,7 +45,7 @@ fn store(folder: &Path) -> (PathBuf, Connection) {
     (path, store)
 }
 
-fn session(store: &Connection, id: &str, title: &str, updated: i64) {
+pub(super) fn session(store: &Connection, id: &str, title: &str, updated: i64) {
     store
         .execute(
             "INSERT INTO session VALUES (?1, 'p', NULL, 's', ?4, ?2, '1', 1000, ?3, NULL)",
@@ -54,7 +54,7 @@ fn session(store: &Connection, id: &str, title: &str, updated: i64) {
         .unwrap();
 }
 
-fn message(store: &Connection, session: &str, at: i64, role: &str, parts: &[Value]) {
+pub(super) fn message(store: &Connection, session: &str, at: i64, role: &str, parts: &[Value]) {
     let id = format!("msg_{session}_{at}");
     let data = json!({"role": role}).to_string();
     store

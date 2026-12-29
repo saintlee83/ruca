@@ -1,8 +1,9 @@
 //! Conversations that agents wrote on their own, in any terminal, read from the agents' own
 //! history files. Read only, bounded, and never copied into a log or an API, nor into the profile
-//! unless the user asks for a chat that goes on with one.
+//! unless the user asks for a chat that goes on with one, or for the search of what was said.
 pub(crate) mod log;
 pub(crate) mod opencode;
+pub(super) mod outside;
 mod parse;
 mod places;
 pub(crate) mod resume;
@@ -24,7 +25,7 @@ use std::{
 };
 
 /// How often the files are looked at while the tab is open.
-const EVERY: Duration = Duration::from_secs(60);
+pub(super) const EVERY: Duration = Duration::from_secs(60);
 /// The longest one pass reads new files. The list shows what it found and the next pass goes on.
 const PASS: Duration = Duration::from_secs(2);
 /// How many of an agent's files are read, the newest first, until the user looks for a title.
@@ -33,7 +34,7 @@ const MAX_FILES: usize = 2000;
 const MAX_ENTRIES: usize = 100_000;
 
 /// An agent and the folder its history files are in.
-type Root = (&'static str, PathBuf);
+pub(super) type Root = (&'static str, PathBuf);
 
 struct File {
     agent: &'static str,
@@ -215,34 +216,15 @@ impl Scan {
 impl Cache {
     /// Every conversation under the roots, newest first, and whether files are left to read.
     fn scan(&mut self, roots: &[Root], pass: Duration) -> (Vec<Row>, bool) {
-        let mut files = Vec::new();
-        self.left = LeftOut::default();
-        for (agent, root) in roots {
-            let (found, all) = find(agent, root);
-            files.extend(found);
-            if !all {
-                self.left.unseen.push(agent);
-            }
-        }
-        let mut unread = Vec::new();
-        for (_, root) in roots
-            .iter()
-            .filter(|(agent, root)| *agent == "opencode" && root.is_file())
-        {
-            match opencode::sessions(root, self.limit) {
-                Ok((held, sessions)) => {
-                    // OpenCode leaves the files it took into the database behind, even those
-                    // of sessions archived since.
-                    files.retain(|file| {
-                        let id = file.path.file_stem().and_then(|id| id.to_str());
-                        file.agent != "opencode" || !id.is_some_and(|id| held.contains(id))
-                    });
-                    files.extend(sessions);
-                }
-                Err(_) => unread.push(root),
-            }
-        }
-        files.sort_by(|a, b| (b.modified, &a.path).cmp(&(a.modified, &b.path)));
+        let Gathered {
+            mut files,
+            unseen,
+            unread,
+        } = gather(roots, self.limit);
+        self.left = LeftOut {
+            older: vec![],
+            unseen,
+        };
         let mut counts: HashMap<&str, usize> = HashMap::new();
         files.retain(|file| {
             let count = counts.entry(file.agent).or_default();
@@ -289,13 +271,7 @@ impl Cache {
             .retain(|path, _| unread.iter().any(|database| path.starts_with(database)));
         self.files.extend(seen);
 
-        let names = roots
-            .iter()
-            .find(|(agent, _)| *agent == "codex")
-            .and_then(|(_, sessions)| {
-                parse::codex_names(&sessions.with_file_name("session_index.jsonl")).ok()
-            })
-            .unwrap_or_default();
+        let names = codex_names(roots);
         let mut rows: Vec<Row> = self
             .files
             .values()
@@ -327,6 +303,64 @@ impl Cache {
         }
         (rows, more)
     }
+}
+
+/// The agents' files, and what could not be looked at.
+struct Gathered {
+    /// The one written last comes first.
+    files: Vec<File>,
+    /// The agents whose folder has more entries than are looked at.
+    unseen: Vec<&'static str>,
+    /// The databases that could not be read.
+    unread: Vec<PathBuf>,
+}
+
+/// All files under the roots, and one more of a database's sessions than the `limit`.
+fn gather(roots: &[Root], limit: usize) -> Gathered {
+    let mut files = Vec::new();
+    let mut unseen = Vec::new();
+    for (agent, root) in roots {
+        let (found, all) = find(agent, root);
+        files.extend(found);
+        if !all {
+            unseen.push(*agent);
+        }
+    }
+    let mut unread = Vec::new();
+    for (_, root) in roots
+        .iter()
+        .filter(|(agent, root)| *agent == "opencode" && root.is_file())
+    {
+        match opencode::sessions(root, limit) {
+            Ok((held, sessions)) => {
+                // OpenCode leaves the files it took into the database behind, even those
+                // of sessions archived since.
+                files.retain(|file| {
+                    let id = file.path.file_stem().and_then(|id| id.to_str());
+                    file.agent != "opencode" || !id.is_some_and(|id| held.contains(id))
+                });
+                files.extend(sessions);
+            }
+            Err(_) => unread.push(root.clone()),
+        }
+    }
+    files.sort_by(|a, b| (b.modified, &a.path).cmp(&(a.modified, &b.path)));
+    Gathered {
+        files,
+        unseen,
+        unread,
+    }
+}
+
+/// The names Codex keeps beside its files, by the session.
+fn codex_names(roots: &[Root]) -> HashMap<String, String> {
+    roots
+        .iter()
+        .find(|(agent, _)| *agent == "codex")
+        .and_then(|(_, sessions)| {
+            parse::codex_names(&sessions.with_file_name("session_index.jsonl")).ok()
+        })
+        .unwrap_or_default()
 }
 
 /// The agent's history files, and whether all of its folder was looked at. A folder that cannot be

@@ -1,10 +1,13 @@
-//! Paged, owner-only search of the local vault. Every response belongs to
-//! one query, sort order, folder scope and set of providers.
-use super::{Job, PAGE, Row, View, row};
+//! Paged, owner-only search of the local vault, and of the copy of the sessions outside Ruca. Every
+//! response belongs to one query, sort order, folder scope and set of providers.
+use super::{Job, PAGE, Row, View, row, transcripts::outside};
 use eframe::egui::Context;
 use ruca_sessions::{
     Store,
-    chat::vault::runtime_search::{Filters, Request},
+    chat::vault::{
+        outside::Match,
+        runtime_search::{Filters, Request},
+    },
 };
 use std::{
     io,
@@ -15,15 +18,23 @@ use std::{
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(125);
 
 #[derive(Clone, Debug, PartialEq)]
-struct Query {
+pub(super) struct Query {
     text: String,
     folder: Option<PathBuf>,
     agents: Vec<String>,
     newest: bool,
+    /// The sessions outside Ruca are searched too.
+    outside: bool,
 }
 
 impl Query {
-    fn new(text: &str, workspace: &Path, everywhere: bool, view: &View) -> Option<Self> {
+    pub(super) fn new(
+        text: &str,
+        workspace: &Path,
+        everywhere: bool,
+        view: &View,
+        outside: bool,
+    ) -> Option<Self> {
         if view.empty() || !text.chars().any(char::is_alphanumeric) {
             // An empty filters.agents means *all* agents in the runtime.
             return None;
@@ -33,6 +44,7 @@ impl Query {
             folder: (!everywhere).then(|| workspace.to_owned()),
             agents: view.agents(),
             newest: view.newest,
+            outside,
         })
     }
 
@@ -97,6 +109,63 @@ impl Query {
     }
 }
 
+/// Where the next page begins. None for the first.
+#[derive(Clone, Default)]
+struct Next {
+    /// Of the store's sessions, if there are more.
+    cursor: Option<String>,
+    /// Of the others, all that are not shown yet.
+    outside: Vec<Match>,
+}
+
+impl Next {
+    fn any(&self) -> bool {
+        self.cursor.is_some() || !self.outside.is_empty()
+    }
+}
+
+/// A page of both kinds of sessions.
+struct Both {
+    /// None if the store has no more.
+    stored: Option<Page>,
+    outside: Vec<Row>,
+    next: Next,
+}
+
+impl Query {
+    fn both(&self, store: &Store, from: Option<Next>) -> io::Result<Both> {
+        let first = from.is_none();
+        let mut next = from.unwrap_or_default();
+        let stored = (first || next.cursor.is_some())
+            .then(|| self.page(store, next.cursor.take()))
+            .transpose()?;
+        if self.outside && (first || stored.as_ref().is_some_and(|page| page.restarted)) {
+            let folder = self.folder.as_deref();
+            let folder = folder.map(super::folder_scope).transpose()?;
+            next.outside = outside::find(
+                store,
+                &self.text,
+                &self.agents,
+                folder.as_deref(),
+                self.newest,
+            )?;
+        }
+        let mut rows = vec![];
+        // One that went since it was found takes no place.
+        while rows.len() < PAGE && !next.outside.is_empty() {
+            let some = (PAGE - rows.len()).min(next.outside.len());
+            let some: Vec<_> = next.outside.drain(..some).collect();
+            rows.extend(outside::rows(store, &some, &self.text)?);
+        }
+        next.cursor = stored.as_ref().and_then(|page| page.next.clone());
+        Ok(Both {
+            stored,
+            outside: rows,
+            next,
+        })
+    }
+}
+
 struct Page {
     rows: Vec<Row>,
     next: Option<String>,
@@ -109,9 +178,16 @@ struct Page {
 #[derive(Default)]
 pub struct Results {
     query: Option<Query>,
-    job: Option<Job<Page>>,
+    job: Option<Job<Both>>,
     requested: Option<Instant>,
-    next: Option<String>,
+    /// None before the first page.
+    next: Option<Next>,
+    /// How many pages were read.
+    pages: usize,
+    /// The matches of the store's sessions, and of the others.
+    stored: Vec<Row>,
+    outside: Vec<Row>,
+    /// Both in one order.
     pub rows: Vec<Row>,
     pub generation: Option<u64>,
     pub truncated: bool,
@@ -119,39 +195,69 @@ pub struct Results {
     pub incomplete: bool,
     pub restarted: bool,
     pub error: Option<String>,
-    /// The next answer takes the place of the rows.
-    replace: bool,
 }
 
 impl Results {
     /// Asks once more. The rows stay until the answer is there, so that nothing jumps.
     pub fn again(&mut self) {
-        *self = Self {
-            requested: self.query.as_ref().map(|_| Instant::now()),
-            query: self.query.take(),
-            rows: std::mem::take(&mut self.rows),
-            replace: true,
-            ..Default::default()
-        };
+        (self.job, self.next, self.pages, self.error) = (None, None, 0, None);
+        // Or the index would be looked at for the old answer, and that asks once more.
+        self.incomplete = false;
+        self.requested = self.query.as_ref().map(|_| Instant::now());
     }
 
     pub fn loading(&self) -> bool {
         self.job.is_some() || self.requested.is_some()
     }
     pub fn has_more(&self) -> bool {
-        self.next.is_some()
+        self.next.as_ref().is_some_and(Next::any)
     }
 
-    pub fn update(
+    /// Asks once more as other sessions can match now, unless the user went on to further pages.
+    pub(super) fn refresh(&mut self) {
+        if self.pages <= 1 && self.error.is_none() {
+            self.again();
+        }
+    }
+
+    /// Puts both kinds of matches in one order, in which a further page only adds.
+    fn merge(&mut self) {
+        self.rows.clear();
+        let (stored, outside) = (self.stored.iter(), self.outside.iter());
+        if !self.query.as_ref().is_some_and(|query| query.newest) {
+            // The scores of two indexes do not compare: the best of each, then the second ones.
+            let (mut stored, mut outside) = (stored, outside);
+            loop {
+                let pair = [stored.next(), outside.next()];
+                if pair.iter().all(Option::is_none) {
+                    return;
+                }
+                self.rows.extend(pair.into_iter().flatten().cloned());
+            }
+        }
+        let next = self.next.clone().unwrap_or_default();
+        // What is older than the last of a kind with further pages comes with those.
+        let from = |more: bool, rows: &[Row]| match rows.last() {
+            Some(row) if more => row.updated_ms,
+            _ => 0,
+        };
+        let from = from(next.cursor.is_some(), &self.stored)
+            .max(from(!next.outside.is_empty(), &self.outside));
+        let both = stored.chain(outside);
+        self.rows
+            .extend(both.filter(|row| row.updated_ms >= from).cloned());
+        self.rows
+            .sort_by_key(|row| std::cmp::Reverse(row.updated_ms));
+    }
+
+    /// `listed` are the sessions outside Ruca as the list has them.
+    pub(super) fn update(
         &mut self,
         ctx: &Context,
         store: &Store,
-        text: &str,
-        workspace: &Path,
-        everywhere: bool,
-        view: &View,
+        query: Option<Query>,
+        listed: &[Row],
     ) {
-        let query = Query::new(text, workspace, everywhere, view);
         if query != self.query {
             *self = Self {
                 requested: query.as_ref().map(|_| Instant::now()),
@@ -173,21 +279,40 @@ impl Results {
         };
         self.job = None;
         match result {
-            Ok(page) => {
-                if std::mem::take(&mut self.replace) || page.restarted {
-                    self.rows.clear();
+            Ok(both) => {
+                let restarted = both.stored.as_ref().is_some_and(|page| page.restarted);
+                if self.next.is_none() || restarted {
+                    self.stored.clear();
+                    self.outside.clear();
+                    self.pages = 0;
                 }
-                self.rows.extend(page.rows);
-                self.next = page.next;
-                self.generation = page.generation;
-                self.restarted = page.restarted;
-                self.truncated = page.truncated;
-                self.incomplete = page.incomplete;
+                self.pages += 1;
+                self.outside.extend(both.outside.into_iter().map(|found| {
+                    // The list knows its name and subagents of now.
+                    match listed.iter().find(|row| row.chat == found.chat) {
+                        Some(row) => Row {
+                            preview: found.preview,
+                            ..row.clone()
+                        },
+                        None => found,
+                    }
+                }));
+                self.next = Some(both.next);
+                self.restarted = restarted;
+                if let Some(page) = both.stored {
+                    self.stored.extend(page.rows);
+                    self.generation = page.generation;
+                    self.truncated = page.truncated;
+                    self.incomplete = page.incomplete;
+                }
+                self.merge();
                 self.error = None;
             }
             Err(err) => {
                 if err.kind() == io::ErrorKind::PermissionDenied {
                     self.rows.clear();
+                    self.stored.clear();
+                    self.outside.clear();
                     self.next = None;
                 }
                 self.error = Some(err.to_string());
@@ -199,10 +324,10 @@ impl Results {
         let Some(query) = self.query.clone().filter(|_| !self.loading()) else {
             return;
         };
-        let cursor = self.next.clone();
+        let from = self.next.clone();
         let store = store.clone();
         self.error = None;
-        self.job = Some(Job::start(ctx, move || query.page(&store, cursor)));
+        self.job = Some(Job::start(ctx, move || query.both(&store, from)));
     }
 }
 
@@ -240,7 +365,7 @@ mod tests {
         )?;
         let elsewhere = fixture(&store, &b, Provider::Codex, "needle elsewhere", 3)?;
         let mut view = View::default();
-        let relevant = Query::new("needle", &a, false, &view).unwrap();
+        let relevant = Query::new("needle", &a, false, &view, false).unwrap();
         assert!(
             matches!(relevant.page(&store,None), Err(err) if err.kind()==io::ErrorKind::PermissionDenied)
         );
@@ -256,23 +381,23 @@ mod tests {
         assert_eq!(ids(relevant)?, [first, second]);
         view.newest = true;
         assert_eq!(
-            ids(Query::new("needle", &a, false, &view).unwrap())?,
+            ids(Query::new("needle", &a, false, &view, false).unwrap())?,
             [second, first]
         );
         assert_eq!(
-            ids(Query::new("needle", &a, true, &view).unwrap())?,
+            ids(Query::new("needle", &a, true, &view, false).unwrap())?,
             [elsewhere, second, first]
         );
         view.disabled.insert("codex".into());
         assert_eq!(
-            ids(Query::new("needle", &a, true, &view).unwrap())?,
+            ids(Query::new("needle", &a, true, &view, false).unwrap())?,
             [first]
         );
         view.disabled = super::super::view::AGENTS
             .into_iter()
             .map(|(id, _)| id.into())
             .collect();
-        assert!(Query::new("needle", &a, true, &view).is_none());
+        assert!(Query::new("needle", &a, true, &view, false).is_none());
 
         let query = || serde_json::from_value(json!({"query":"needle", "limit":2})).unwrap();
         let remote = chats.runtime_search(query(), None)?;
@@ -324,7 +449,7 @@ mod tests {
             ..Default::default()
         };
         let search = |folder: &Path, view: &View| -> io::Result<Vec<ruca_sessions::Uuid>> {
-            Ok(Query::new("needle", folder, false, view)
+            Ok(Query::new("needle", folder, false, view, false)
                 .unwrap()
                 .page(&store, None)?
                 .rows
@@ -368,23 +493,25 @@ mod tests {
         store.chats()?.configure_vault_search(true)?;
         let (ctx, view) = (Context::default(), View::default());
         let mut results = Results::default();
-        let settle = |results: &mut Results| {
+        let settle = |results: &mut Results, before| {
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                results.update(&ctx, &store, "needle", temp.path(), true, &view);
+                let query = Query::new("needle", temp.path(), true, &view, false);
+                results.update(&ctx, &store, query, &[]);
                 if !results.loading() {
                     break;
                 }
-                assert_eq!(results.rows.len(), usize::from(results.replace));
+                assert_eq!(results.rows.len(), before);
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(4));
             }
             assert_eq!(results.rows.len(), 1);
         };
-        settle(&mut results);
+        settle(&mut results, 0);
+        results.incomplete = true;
         results.again();
-        settle(&mut results);
-        assert!(!results.replace);
+        assert!(!results.incomplete);
+        settle(&mut results, 1);
         Ok(())
     }
 
@@ -404,10 +531,10 @@ mod tests {
             work.join(".."),
             file,
         ] {
-            let query = Query::new("needle", &folder, false, &view).unwrap();
+            let query = Query::new("needle", &folder, false, &view, false).unwrap();
             assert!(query.page(&store, None).is_err(), "{folder:?}");
         }
-        let all = Query::new("needle", work, true, &view)
+        let all = Query::new("needle", work, true, &view, false)
             .unwrap()
             .page(&store, None)?;
         assert_eq!(all.rows.len(), 1);
@@ -429,7 +556,7 @@ mod tests {
             newest: true,
             ..Default::default()
         };
-        let query = Query::new("match", root, false, &view).unwrap();
+        let query = Query::new("match", root, false, &view, false).unwrap();
         let first = query.page(&store, None)?;
         assert_eq!(first.rows.len(), PAGE);
         let cursor = first.next.unwrap();
@@ -449,6 +576,46 @@ mod tests {
         assert!(refreshed.restarted);
         assert_eq!(refreshed.rows[0].chat, latest);
         assert_eq!(refreshed.rows.len(), PAGE);
+        Ok(())
+    }
+
+    #[test]
+    fn matches_of_both_kinds_keep_their_places_when_a_further_page_comes() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let at = |kind: &str, second: u64| Row {
+            session: format!("{kind}{second}"),
+            updated_ms: second,
+            ..row(ruca_sessions::Uuid::new_v4(), &json!({}))
+        };
+        let shown = |results: &Results| -> Vec<String> {
+            results.rows.iter().map(|row| row.session.clone()).collect()
+        };
+        for (newest, first, then) in [
+            // What is older than 7 waits for the store's next page.
+            (true, "s9 o8 s7", "s9 o8 s7 s6 o5"),
+            (false, "s9 o8 s7 o5", "s9 o8 s7 o5 s6"),
+        ] {
+            let view = View {
+                newest,
+                ..Default::default()
+            };
+            let mut results = Results {
+                query: Query::new("a", temp.path(), true, &view, true),
+                next: Some(Next {
+                    cursor: Some("more".into()),
+                    outside: vec![],
+                }),
+                stored: vec![at("s", 9), at("s", 7)],
+                outside: vec![at("o", 8), at("o", 5)],
+                ..Default::default()
+            };
+            results.merge();
+            assert_eq!(shown(&results).join(" "), first);
+            results.next = Some(Next::default());
+            results.stored.push(at("s", 6));
+            results.merge();
+            assert_eq!(shown(&results).join(" "), then);
+        }
         Ok(())
     }
 }
