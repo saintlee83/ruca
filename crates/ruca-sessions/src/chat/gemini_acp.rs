@@ -4,7 +4,7 @@
 use super::{
     Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker,
     codex_server::FRAME_LIMIT, context_usage, copilot, delegation, images, invalid, live, retries,
-    steps, stopped, usage, wire,
+    signed_out, steps, stopped, usage, wire,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::resources::turn_tree::TurnTree;
@@ -92,8 +92,8 @@ fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
         }
         // It then takes what is written to it for the code to sign in with.
         if line.starts_with(b"https://accounts.google.com/") {
-            return Err(invalid(
-                "Gemini CLI is not signed in. Run `gemini` in a terminal to sign in",
+            return Err(signed_out::error(
+                "Gemini CLI is not signed in and asked for a code",
             ));
         }
     }
@@ -748,10 +748,10 @@ fn failure(error: &Value) -> io::Error {
     let said = said.or(error["message"].as_str());
     let said = said.unwrap_or("Gemini ACP request failed");
     let inner = serde_json::from_str::<Value>(said).unwrap_or_default();
-    let mut said = inner["error"]["message"].as_str().unwrap_or(said);
+    let said = inner["error"]["message"].as_str().unwrap_or(said);
     // With no more than a key in its environment it opens a new session, but none that was saved.
     if error["code"] == -32000 && said.starts_with("Authentication required") {
-        said = "Gemini CLI needs a way to sign in. Run `gemini` in a terminal once and choose one";
+        return signed_out::error(said);
     }
     io::Error::other(said.chars().take(4096).collect::<String>())
 }
@@ -848,7 +848,7 @@ fn an_error_is_told_in_its_innermost_words() {
         json!({"code":-32603,"message":"Internal error","data":{"details":"No session"}});
     assert_eq!(said(internal), "No session");
     let no_way = json!({"code":-32000,"message":"Authentication required"});
-    assert!(said(no_way).contains("Run `gemini`"));
+    assert!(signed_out::is(&failure(&no_way)));
     assert_eq!(said(json!({"message":"x".repeat(9999)})).len(), 4096);
     assert_eq!(said(json!({"message":7})), "Gemini ACP request failed");
 }

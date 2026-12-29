@@ -2206,6 +2206,7 @@ impl Desktop {
         }
         // Orca's Continue in CLI from a chat, started once the tab is drawn.
         let mut resume = None;
+        let mut sign_in = None;
         let mut history = None;
         let mut file_action = None;
         let mut automation = None;
@@ -2331,6 +2332,7 @@ impl Desktop {
                 automation = chat.take_automation();
                 bot_card = chat.take_bot_card();
                 resume = chat.continue_cli.take();
+                sign_in = chat.sign_in.take();
                 history = chat.history.take();
             }
             Some(Tab::Chat) => {
@@ -2351,6 +2353,7 @@ impl Desktop {
                 file_action = chat.file_action.take();
                 automation = chat.take_automation();
                 bot_card = chat.take_bot_card();
+                sign_in = chat.sign_in.take();
                 resume = self
                     .chat_panes
                     .get_mut(&path)
@@ -2372,6 +2375,7 @@ impl Desktop {
                     details.as_ref(),
                 );
                 resume = chat.continue_cli.take();
+                sign_in = chat.sign_in.take();
                 opened = chat.take_open_tab();
                 history = chat.history.take();
                 // The tab keeps the chat's name as it changes.
@@ -2547,6 +2551,9 @@ impl Desktop {
             self.agent_search = search;
             self.agent_list.shown = crate::agent_list::PAGE;
             ui.ctx().request_repaint();
+        }
+        if let Some(sign_in) = sign_in {
+            self.start_with_variables(ui.ctx(), here.clone(), sign_in.argv, sign_in.variables);
         }
         if let Some(resume) = resume {
             self.continue_in_cli(ui.ctx(), here, index, resume);

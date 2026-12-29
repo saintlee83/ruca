@@ -683,6 +683,11 @@ impl Chats {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
             free => free?,
         };
+        // So does one whose agent would only say that it is not signed in.
+        let signed_out = self.signed_out_agents()?;
+        if !signed_out.is_empty() && signed_out.contains(&self.bot(job.bot)?.provider) {
+            return Ok(None);
+        }
         let schedule = job.id;
         let cadence = Cadence::stored(interval, expression, zone)?;
         let slot = match &cadence {
