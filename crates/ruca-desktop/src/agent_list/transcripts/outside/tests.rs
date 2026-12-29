@@ -370,6 +370,16 @@ fn damaged_packed_and_linked_files() -> io::Result<()> {
 }
 
 #[test]
+fn of_too_many_messages_in_files_the_newest_are_read_in_their_order() {
+    let paths = |ids: &[&str]| ids.iter().map(PathBuf::from).collect::<Vec<_>>();
+    // As a folder gives them, in no order.
+    let found = paths(&["msg_3", "msg_1", "msg_4", "msg_2"]);
+    let newest = |most| parse::newest(found.clone().into_iter(), most);
+    assert_eq!(newest(2), paths(&["msg_3", "msg_4"]));
+    assert_eq!(newest(9), paths(&["msg_1", "msg_2", "msg_3", "msg_4"]));
+}
+
+#[test]
 fn the_oldest_sessions_go_when_the_copy_is_full() -> io::Result<()> {
     let f = Fixture::new()?;
     let roots = [("claude", f.path("claude"))];

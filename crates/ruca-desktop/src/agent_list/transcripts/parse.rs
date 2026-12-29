@@ -11,7 +11,7 @@ use ruca_sessions::{Uuid, chat::import::opencode_text};
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     time::UNIX_EPOCH,
@@ -32,7 +32,7 @@ const LOG: u64 = 64 * 1024 * 1024;
 /// The most text of one session, the newest, and of one message.
 pub(super) const SAID: usize = 4 * 1024 * 1024;
 const MESSAGE: usize = 256 * 1024;
-/// The most messages in files of their own.
+/// The most messages in files of their own, the newest.
 const MESSAGES: usize = 10_000;
 
 /// How turns start that carry the agent's own context instead of what the user typed.
@@ -868,6 +868,18 @@ fn opencode(session: &mut Session, record: &Value, path: &Path) {
     }
 }
 
+/// The last `most` of the paths, in order: the IDs of messages and parts begin with their time.
+pub(super) fn newest(paths: impl Iterator<Item = PathBuf>, most: usize) -> Vec<PathBuf> {
+    let mut last = BTreeSet::new();
+    for path in paths {
+        last.insert(path);
+        if last.len() > most {
+            last.pop_first();
+        }
+    }
+    last.into_iter().collect()
+}
+
 /// What was said in a session that OpenCode keeps in files: storage/message/<session>/<message>.json,
 /// and its texts in storage/part/<message>.
 fn opencode_messages(session: &mut Session, path: &Path) {
@@ -882,10 +894,7 @@ fn opencode_messages(session: &mut Session, path: &Path) {
             return vec![];
         }
         let entries = folder.join(id).read_dir().into_iter().flatten().flatten();
-        let mut paths: Vec<_> = entries.map(|entry| entry.path()).take(MESSAGES).collect();
-        // The IDs of messages and parts begin with their time.
-        paths.sort();
-        paths
+        newest(entries.map(|entry| entry.path()), MESSAGES)
     };
     let read = |path: &Path| {
         let (file, meta) = open_regular(path).ok()?;
