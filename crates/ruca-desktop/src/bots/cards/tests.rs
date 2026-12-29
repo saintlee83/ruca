@@ -92,7 +92,7 @@ fn an_automation_made_in_a_bot_s_chat_opens_from_its_row() -> io::Result<()> {
     let chats = h.state().sessions.chats()?;
     let home = chats.open_bot_thread(one, "home")?;
     chats.save_prompt(one, "nightly", "Check it")?;
-    chats.create_schedule_with(&Default::default(), |chats| {
+    let id = chats.propose_bot_schedule(&Default::default(), |chats| {
         let id = chats.schedule(one, "nightly", 3600, false, false)?;
         chats.record_schedule_chat(id, home)?;
         Ok(id)
@@ -106,5 +106,14 @@ fn an_automation_made_in_a_bot_s_chat_opens_from_its_row() -> io::Result<()> {
     });
     pressed(&mut h, "Open automation");
     assert_eq!(h.state().page, crate::Page::Automations);
+    wait(&mut h, |h| h.query_by_label("Switch on").is_some());
+    h.get_by_label("Not switched on");
+    h.get_by_label("Check it");
+    h.get_by_label_contains("Review them in Bots");
+    assert!(!chats.schedule_by_id(id)?.enabled);
+    h.get_by_label("Switch on").scroll_to_me();
+    h.run_steps(4);
+    pressed(&mut h, "Switch on");
+    wait(&mut h, |_| chats.schedule_by_id(id).unwrap().enabled);
     Ok(())
 }

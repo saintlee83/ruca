@@ -132,8 +132,7 @@ impl Chats {
         self.replace_options(id, options, false)
     }
 
-    /// The same from the command line. An automation of a workspace, which is its user's, then goes
-    /// off. A bot looks after its own.
+    /// A command-line change waits for review, including one to a bot's automation.
     pub fn propose_schedule_options(&self, id: Uuid, options: &Options) -> io::Result<Schedule> {
         self.replace_options(id, options, true)
     }
@@ -143,8 +142,14 @@ impl Chats {
             .map_err(db_err)?;
         let job = self.schedule_by_id(id)?;
         if job.options != *options {
-            let proposed =
-                proposed && local::BotTarget::capture(&self.bot(job.bot)?)?.is_workspace_helper();
+            // Look around has no row on the Automations page to review or switch on.
+            if proposed
+                && self
+                    .look_schedule(job.bot)?
+                    .is_some_and(|look| look.id == id)
+            {
+                return Err(invalid("Change Look around in the bot's settings."));
+            }
             let enabled = job.enabled && !proposed;
             self.store_definition(id, job.bot, job.new_run.as_ref(), options, enabled)?;
             if proposed {
@@ -156,8 +161,8 @@ impl Chats {
         Ok(saved)
     }
 
-    /// A schedule is never visible to a scheduler without the options it is created with.
-    pub fn create_schedule_with(
+    /// Record the prompt, options, originating chat and proposal in one transaction.
+    pub fn propose_bot_schedule(
         &self,
         options: &Options,
         create: impl FnOnce(&Self) -> io::Result<Uuid>,
@@ -166,7 +171,8 @@ impl Chats {
             .map_err(db_err)?;
         let id = create(self)?;
         let job = self.schedule_by_id(id)?;
-        self.store_definition(id, job.bot, job.new_run.as_ref(), options, job.enabled)?;
+        self.store_definition(id, job.bot, job.new_run.as_ref(), options, false)?;
+        self.propose(id, true)?;
         tx.commit().map_err(db_err)?;
         Ok(id)
     }

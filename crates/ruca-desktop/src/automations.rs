@@ -127,8 +127,6 @@ struct Row {
     bot: Option<BotTarget>,
     /// The bot, or the helper of the workspace, as it was when this was read.
     target: BotTarget,
-    /// Its runs ask before they do what needs a permission, whatever the agent's settings say.
-    asks: bool,
     /// Its slots wait until the bot is resumed.
     bot_paused: bool,
     /// Its agent is not signed in, so nothing starts for now.
@@ -293,10 +291,6 @@ fn read(chats: &Chats) -> io::Result<Listing> {
         .iter()
         .map(BotTarget::capture)
         .collect::<io::Result<Vec<_>>>()?;
-    let ask: Vec<_> = (all.iter())
-        .filter(|b| b.settings.permission.as_deref() == Some("ask"))
-        .map(|b| b.id)
-        .collect();
     let signed_out = chats.signed_out_agents()?;
     let mut rows = Vec::new();
     for schedule in chats.schedules(None)? {
@@ -310,7 +304,6 @@ fn read(chats: &Chats) -> io::Result<Listing> {
             provider: bot.provider,
             bot: (!bot.is_workspace_helper()).then(|| bot.clone()),
             target: bot.clone(),
-            asks: ask.contains(&bot.id),
             bot_paused: paused.contains(&bot.id),
             signed_out: signed_out.contains(&bot.provider),
             runs,
@@ -724,6 +717,9 @@ impl Desktop {
                             }
                             if let Some(bot) = &row.bot {
                                 detail(ui, "Bot", bot.name.clone());
+                                if proposed.is_some() {
+                                    ui.weak("Runs also use this bot’s role, memory and skills. Review them in Bots.");
+                                }
                             }
                             let folder = match proposed {
                                 Some(_) => row.workspace.display().to_string(),
@@ -749,7 +745,7 @@ impl Desktop {
                             }
                             detail(ui, "Agent", format!("{:?}", row.provider));
                             if proposed.is_some() {
-                                let permissions = if row.asks {
+                                let permissions = if row.target.asks {
                                     "Ask for approval"
                                 } else {
                                     "The agent's own settings"
@@ -1687,7 +1683,6 @@ mod tests {
             provider: Provider::Codex,
             bot: None,
             target: target(),
-            asks: false,
             bot_paused: false,
             signed_out: false,
             runs: vec![run("running")],
@@ -1764,7 +1759,6 @@ mod tests {
             provider: Provider::Codex,
             bot: None,
             target: target(),
-            asks: false,
             bot_paused: false,
             signed_out: false,
             runs: vec![],

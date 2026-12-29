@@ -27,6 +27,7 @@ pub struct BotTarget {
     pub name: String,
     pub cwd: PathBuf,
     pub provider: Provider,
+    pub asks: bool,
     revision: String,
     workspace_helper: bool,
 }
@@ -38,6 +39,7 @@ impl BotTarget {
             name: bot.role.name.clone(),
             cwd: bot.cwd.clone(),
             provider: bot.provider,
+            asks: bot.settings.permission.as_deref() == Some("ask"),
             revision: bot.role.revision()?,
             workspace_helper: workspace_helper(&bot.role),
         })

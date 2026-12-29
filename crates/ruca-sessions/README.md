@@ -154,7 +154,7 @@ Local delegation is a one-step process. Circular delegation and child task re-de
 **Local Recurring Schedule**
 
 ```sh
-ruca-session bot schedule BOT_UUID --saved draft --every-seconds 3600 --start-now
+ruca-session bot schedule BOT_UUID --saved draft --every-seconds 3600
 ruca-session bot schedule BOT_UUID --saved draft --schedule weekdays --time 09:30 --timezone Asia/Seoul
 ruca-session bot schedule BOT_UUID --saved draft --rrule 'FREQ=WEEKLY;BYDAY=TU,TH;BYHOUR=10' --timezone Europe/Paris
 ruca-session bot schedule BOT_UUID --saved draft --schedule '15 9 1,15 * *' --timezone UTC
@@ -164,20 +164,23 @@ ruca-session scheduler status
 ruca-session scheduler resume
 ruca-session bot schedules --bot BOT_UUID
 ruca-session bot disable SCHEDULE_UUID
-ruca-session bot enable SCHEDULE_UUID
 ```
 
 `--schedule` accepts `hourly`, `daily`, `weekdays`, `weekly` preset, 5-field cron, or the original's `FREQ=HOURLY|DAILY|WEEKLY` RRULE. Weekly presets allow specifying from Sunday to Saturday using `--day 0..6`. Weekly RRULE uses `BYDAY` list. Cron accepts ranges, lists, intervals, and English month/day designations. When both date and day-of-week fields are restricted, it executes if either matches. Without `--timezone` the schedule follows the host's time zone: after a change of zone it runs at the same time of day there, once a day. Schedules registered before this keep the zone they were saved with.
 
-Daily and weekly RRULEs, and cron expressions with a fixed minute and hour, that fall into a summer time jump are executed later by the amount the clock has advanced. When the clock goes back over such a time, it is executed at the first occurrence. Hourly RRULEs and cron expressions with `*` in the minute or hour go by the clock: skipped times are omitted and repeated ones match twice. `enable` computes the first scheduled occurrence after the reactivated time.
+Daily and weekly RRULEs, and cron expressions with a fixed minute and hour, that fall into a summer time jump are executed later by the amount the clock has advanced. When the clock goes back over such a time, it is executed at the first occurrence. Hourly RRULEs and cron expressions with `*` in the minute or hour go by the clock: skipped times are omitted and repeated ones match twice. Switching on computes the first occurrence after approval.
 
-Schedules preserve the prompt from registration. Register a schedule with `--disabled` to enable it later. In the current terminal, `scheduler` checks for due schedules once a second. The `--once` option processes up to eight due schedules and up to eight queued event jobs, then exits. Closing the scheduler prevents new launches. Conversations already running continue.
+Schedules preserve the prompt from registration. Every `bot schedule` starts off. In Ruca, open **Automations**, select its name, review the prompt and commands, then choose **Switch on**. Old scripts can still pass `--disabled` or `--start-now`. Neither starts a run. A change with `bot schedule-options` also needs review. Resume paused time schedules in the window. The command `bot enable` is for event triggers only.
+
+In the current terminal, `scheduler` checks for due schedules once a second. The `--once` option processes up to eight due schedules and up to eight queued event jobs, then exits. Closing the scheduler prevents new launches. Conversations already running continue.
 
 `scheduler pause` stops all schedulers in the current profile from fetching new schedules and events. `scheduler status`'s `pausedSinceMs` is a paused timestamp, and when execution is enabled, it becomes `null`. Pausing persists even if the process is reopened. Previously fetched jobs are executed to completion. Events and expiring schedules that arrive during a pause are handled by the currently running scheduler after `scheduler resume`.
 
 When the scheduler is reopened, multiple past cycles are merged into the most recent one. Before a SQLite transaction begins, the cycle and conversation ID are recorded, ensuring that even if two schedulers exist, they do not redundantly execute the same cycle. If a previous operation is still in progress, the schedule stays due and nothing is printed for it. Once that operation has ended, the most recent cycle starts. Cycles of a previously terminated scheduler are not automatically retried before an operation is confirmed. `bot work` allows you to check the cycle, conversation, and status.
 
 **Local Event Trigger**
+
+A chat agent cannot register or enable an event trigger. Run `bot trigger` and `bot enable TRIGGER_UUID` yourself outside the chat.
 
 `bot trigger-options` displays the original Orca's Slack·GitHub·Linear·webhook·Gmail·Calendar event names. When a local producer submits an event via CLI, the host executes the workflow prompt preserved at registration time by the scheduler. Actual service subscriptions and credentials are managed by the producer.
 
