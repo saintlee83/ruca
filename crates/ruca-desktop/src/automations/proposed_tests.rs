@@ -81,6 +81,12 @@ fn all_that_would_run_is_read_before_the_switch() -> io::Result<()> {
     h.get_by_label_contains("The automation changed.");
     assert!(changed.proposed.is_some());
     h.get_by_label("Delete it");
+    // Nor once the page shows the new text, which may have come just before the click.
+    assert!(h.query_by_label("Switch on").is_none());
+    let notice = "It changed while you read it. Read it again from the start.";
+    assert_eq!(h.query_all_by_label(notice).count(), 2);
+    press(&mut h, "Read it again");
+    assert!(h.query_by_label(notice).is_none());
     press(&mut h, "Switch on");
     settled(&mut h);
     let on = now(&h);

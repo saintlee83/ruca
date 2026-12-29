@@ -203,6 +203,9 @@ pub(crate) struct Automations {
     search: String,
     /// The automation whose details show beside the list.
     selected: Option<Uuid>,
+    /// What the user began to read of one that waits to be switched on. The list is read again
+    /// meanwhile, and only this text may be switched on.
+    began: Option<(Schedule, BotTarget)>,
 }
 
 /// What one pass over the due automations did.
@@ -621,11 +624,22 @@ impl Desktop {
                 });
         } else {
             let mut detail_only = false;
-            if let Some(row) = page
+            let chosen = page
                 .selected
-                .and_then(|id| rows.iter().find(|r| r.schedule.id == id))
+                .and_then(|id| rows.iter().find(|r| r.schedule.id == id));
+            let waits = chosen.filter(|row| row.schedule.proposed.is_some());
+            (page.began).take_if(|(read, _)| waits.is_none_or(|row| row.schedule.id != read.id));
+            if let Some(row) = waits
+                && page.began.is_none()
             {
+                page.began = Some((row.schedule.clone(), row.target.clone()));
+            }
+            if let Some(row) = chosen {
                 let proposed = row.schedule.proposed;
+                let changed = page.began.as_ref().is_some_and(|(read, target)| {
+                    !read.same_definition(&row.schedule) || *target != row.target
+                });
+                const CHANGED: &str = "It changed while you read it. Read it again from the start.";
                 let name = reveal(&row.schedule.name);
                 let draw = |ui: &mut Ui| {
                     ui.horizontal(|ui| {
@@ -673,6 +687,9 @@ impl Desktop {
                                 ui.weak(
                                     "Nothing runs before you switch it on. Read all of it first: the switch is at the end.",
                                 );
+                                if changed {
+                                    ui.colored_label(p.status_warning, CHANGED);
+                                }
                                 ui.add_space(8.0);
                             }
                             detail(ui, "Schedule", cadence(&row.schedule));
@@ -737,7 +754,18 @@ impl Desktop {
                             ui.add_space(8.0);
                             ui.label(RichText::new("Prompt").size(11.5).color(p.muted_foreground));
                             ui.label(RichText::new(reveal(&row.schedule.prompt)).size(12.5));
-                            if proposed.is_some() {
+                            if changed {
+                                ui.add_space(12.0);
+                                ui.colored_label(p.status_warning, CHANGED);
+                                if ui.button("Read it again").clicked() {
+                                    page.began = None;
+                                    let start = egui::Rect::from_min_size(
+                                        ui.min_rect().min,
+                                        egui::Vec2::ZERO,
+                                    );
+                                    ui.scroll_to_rect(start, Some(egui::Align::TOP));
+                                }
+                            } else if proposed.is_some() {
                                 ui.add_space(12.0);
                                 if controls::primary_button(ui, true, "Switch on").clicked() {
                                     let read = (row.schedule.clone(), row.target.clone());
