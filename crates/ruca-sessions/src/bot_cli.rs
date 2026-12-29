@@ -558,7 +558,16 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             if chats.event_trigger(schedule)?.is_none() {
                 let job = chats.schedule_by_id(schedule)?;
                 not_a_workspace_s(&chats, job.bot)?;
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, SWITCH_ON));
+                if job.enabled {
+                    eprintln!("This schedule is already on.");
+                    return Ok(());
+                }
+                let where_to = if job.proposed.is_some() {
+                    SWITCH_ON
+                } else {
+                    "In Ruca, open Automations, right-click the paused schedule and choose Resume."
+                };
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, where_to));
             }
             owner_event_command()?;
             chats.set_schedule_enabled(schedule, true)?

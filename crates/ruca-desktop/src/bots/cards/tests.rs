@@ -107,8 +107,8 @@ fn an_automation_made_in_a_bot_s_chat_opens_from_its_row() -> io::Result<()> {
     pressed(&mut h, "Open automation");
     assert_eq!(h.state().page, crate::Page::Automations);
     wait(&mut h, |h| h.query_by_label("Switch on").is_some());
-    h.get_by_label("Not switched on");
-    h.get_by_label("Check it");
+    assert!(h.query_all_by_label("Not switched on").next().is_some());
+    assert!(h.query_all_by_label("Check it").next().is_some());
     h.get_by_label_contains("Review them in Bots");
     assert!(!chats.schedule_by_id(id)?.enabled);
     h.get_by_label("Switch on").scroll_to_me();

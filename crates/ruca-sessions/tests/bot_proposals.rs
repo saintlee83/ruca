@@ -77,8 +77,9 @@ fn a_bot_waits_for_the_window_after_creation_and_after_a_change() -> io::Result<
         chats.switch_on_proposed(&changed, &target())?;
         run(false, &change, true);
         assert!(get().enabled);
+        run(false, &["enable", &id], true);
         run(false, &["disable", &id], true);
-        run(true, &["enable", &id], false);
+        assert!(run(true, &["enable", &id], false).contains("Resume"));
         assert!(!get().enabled);
     }
     // Event triggers have no approval screen. Only the owner can register or resume one.
