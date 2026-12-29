@@ -10,6 +10,7 @@ use ruca_sessions::{
     },
 };
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -139,16 +140,24 @@ impl Query {
         let stored = (first || next.cursor.is_some())
             .then(|| self.page(store, next.cursor.take()))
             .transpose()?;
-        if self.outside && (first || stored.as_ref().is_some_and(|page| page.restarted)) {
+        let first = first || stored.as_ref().is_some_and(|page| page.restarted);
+        if self.outside && (first || !next.outside.is_empty()) {
             let folder = self.folder.as_deref();
             let folder = folder.map(super::folder_scope).transpose()?;
-            next.outside = outside::find(
+            let found = outside::find(
                 store,
                 &self.text,
                 &self.agents,
                 folder.as_deref(),
                 self.newest,
             )?;
+            // A session can have changed, moved or gone since the page before.
+            let left = std::mem::replace(&mut next.outside, found);
+            if !first {
+                let left: HashSet<_> = left.iter().map(|m| (&m.agent, &m.session)).collect();
+                next.outside
+                    .retain(|m| left.contains(&(&m.agent, &m.session)));
+            }
         }
         let mut rows = vec![];
         // One that went since it was found takes no place.
@@ -577,6 +586,52 @@ mod tests {
         assert!(refreshed.restarted);
         assert_eq!(refreshed.rows[0].chat, latest);
         assert_eq!(refreshed.rows.len(), PAGE);
+        Ok(())
+    }
+
+    #[test]
+    fn a_further_page_goes_by_what_the_sessions_outside_are_by_then() -> io::Result<()> {
+        use ruca_sessions::chat::vault::outside::Session;
+        let temp = tempfile::tempdir()?;
+        let root = ruca_workspace::canonical_path(temp.path())?;
+        let [work, other] = ["work", "other"].map(|name| root.join(name));
+        fs::create_dir(&work)?;
+        fs::create_dir(&other)?;
+        let store = Store::at(&root.join("profile"))?;
+        let chats = store.chats()?;
+        chats.configure_vault_search(true)?;
+        chats.search_outside(true)?;
+        let mut copy = chats.outside()?.unwrap();
+        let session = |n: usize, cwd: &Path, said: &str| Session {
+            path: format!("/agent/{n}"),
+            stamp: (1, 1),
+            agent: "claude".into(),
+            session: format!("s{n}"),
+            cwd: cwd.to_str().unwrap().into(),
+            held: false,
+            updated_ms: n as u64,
+            modified_ms: n as u64,
+            about: json!({"title": "A", "updated": n, "log": root}).to_string(),
+            said: Some(vec![(true, said.into())]),
+        };
+        let all = (0..PAGE + 4).map(|n| session(n, &work, "needle"));
+        copy.add(all.collect())?;
+        let view = View {
+            newest: true,
+            ..Default::default()
+        };
+        let query = Query::new("needle", &work, false, &view, true).unwrap();
+        let first = query.both(&store, None)?;
+        assert_eq!(first.outside.len(), PAGE);
+        copy.add(vec![
+            session(3, &other, "needle"),
+            session(2, &work, "nothing"),
+            session(PAGE + 9, &work, "needle"),
+        ])?;
+        let then = query.both(&store, Some(first.next))?;
+        let ids: Vec<_> = then.outside.iter().map(|row| &row.session).collect();
+        assert_eq!(ids, ["s1", "s0"]);
+        assert!(!then.next.any());
         Ok(())
     }
 
