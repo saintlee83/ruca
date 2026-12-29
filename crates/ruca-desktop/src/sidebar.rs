@@ -496,15 +496,15 @@ pub(crate) struct Listing {
     /// What the `orca.yaml` of a Git project said.
     pub(crate) hooks: Option<Result<Hooks, String>>,
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
-    /// The open pull requests of the project's GitHub repository and when they were read.
-    /// A project without one, or one that could not be asked, has none.
+    /// The open pull requests of the project's GitHub repository and when they were read. They stay
+    /// while GitHub does not answer. A project without one, or one that may not be read, has none.
     pub(crate) pulls: std::sync::Arc<Reviews>,
     with_history: bool,
     pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<Reviews>>,
-    /// Kept when the worktrees change, so that GitHub is not asked again about the others.
-    answers: ruca_workspace::github::sidebar::Answers,
+    /// How many readings in a row GitHub did not answer, or not in full.
+    silent: usize,
     /// Why the project's worktrees could not be read, when they could not.
     pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
@@ -3577,7 +3577,7 @@ impl Desktop {
                 let project = &self.projects[index];
                 self.sidebar_extras(ui, p, fill, project, &mut archive_change);
                 self.missing_rows(ui, p, fill, project, &mut forget);
-                self.unasked_pulls(ui, project);
+                self.missed_pulls(ui, project);
             }
         }
         if self.settings.view.group != Group::Project
@@ -3590,7 +3590,7 @@ impl Desktop {
             for project in &self.projects {
                 if !excluded.iter().any(|path| Path::new(path) == project.path) {
                     self.missing_rows(ui, p, fill, project, &mut forget);
-                    self.unasked_pulls(ui, project);
+                    self.missed_pulls(ui, project);
                     // Its workspaces can be missing here, and no header says why.
                     let text = format!("The disk of {} does not answer", project.name);
                     if self.readings.silent(&project.path).is_some()

@@ -6,6 +6,7 @@ mod instance;
 mod stack_api;
 pub(crate) use stack_api::ReviewStackApi;
 pub mod issues;
+mod limit;
 pub mod lookup;
 pub mod manage;
 pub(crate) mod merged;
@@ -282,6 +283,9 @@ fn request(
             io::ErrorKind::Other
         };
         let status = response.status().as_u16();
+        if matches!(status, 403 | 429) {
+            limit::note(&url, token, response.headers());
+        }
         return Err(io::Error::new(
             kind,
             HttpFailure::new(status, said(response, token), token),

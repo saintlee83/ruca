@@ -3911,6 +3911,9 @@ impl Desktop {
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
         }
+        if github_refresh::take_signed_in(ctx) {
+            self.recheck_kept_pulls();
+        }
         if let Some(path) = github_refresh::take_merged(ctx) {
             self.refresh_after_pull(ctx, &path);
         }

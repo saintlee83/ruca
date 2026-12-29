@@ -165,7 +165,14 @@ pub(super) fn graph_response(
     variables: Value,
     token: Option<&str>,
 ) -> io::Result<Value> {
-    read_json(graph_request(base, query, operation, variables, token)?)
+    let reply = graph_request(base, query, operation, variables, token)?;
+    let headers = reply.headers().clone();
+    let reply: Value = read_json(reply)?;
+    // GitHub refuses this one with the status 200.
+    if reply["errors"][0]["type"] == "RATE_LIMITED" {
+        super::limit::note(base, token, &headers);
+    }
+    Ok(reply)
 }
 
 pub(super) fn graph_request(

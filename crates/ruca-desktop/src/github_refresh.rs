@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 const ID: &str = "github-window-presence";
 const MERGED: &str = "github-merged-project";
+const SIGN_IN: &str = "github-sign-in-chosen";
 const MIN_AGE: f64 = 15.;
 
 #[derive(Clone, Copy, Default)]
@@ -33,6 +34,16 @@ pub(crate) fn merged(ctx: &Context, project: &Path) {
 
 pub(crate) fn take_merged(ctx: &Context) -> Option<PathBuf> {
     ctx.data_mut(|d| d.remove_temp(Id::new(MERGED)))
+}
+
+/// Another sign-in was chosen, for what the sidebar keeps. Safe to call from a worker.
+pub(crate) fn signed_in(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(SIGN_IN), true));
+}
+
+pub(crate) fn take_signed_in(ctx: &Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp(Id::new(SIGN_IN)))
+        .unwrap_or(false)
 }
 
 #[derive(Default)]

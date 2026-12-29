@@ -2,7 +2,8 @@
 //! slow host cannot hold up workspace navigation, links or folder filters.
 //! Each project is read on its own, so that a disk which does not answer holds up no other.
 use super::{
-    Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, controls, egui,
+    Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, ProjectRow, PullLink, Workspace,
+    controls, egui,
 };
 use crate::refused_folder::explain;
 use ruca_workspace::reach;
@@ -14,7 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const READERS: usize = 2;
@@ -26,6 +27,13 @@ const MOST: usize = 16;
 const PATIENCE: Duration = Duration::from_secs(3);
 /// When it is asked again after it did not.
 const AGAIN: Duration = Duration::from_secs(15);
+
+/// When GitHub is asked again after one, two and more readings that it did not answer.
+const SILENT: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
 
 struct Reading {
     job: Job<Listing>,
@@ -172,42 +180,106 @@ fn read(store: &ruca_workspace::Store, project: &Project) -> io::Result<Listing>
 impl Desktop {
     pub(crate) fn refresh_stale_pull_badges(&mut self) {
         for row in self.listings.values_mut() {
-            if row.pulls_at.is_some_and(|at| at.elapsed() >= PULLS_FRESH) {
+            // One that GitHub did not answer about has times of its own.
+            if row.pulls.silence().is_none()
+                && row.pulls_at.is_some_and(|at| at.elapsed() >= PULLS_FRESH)
+            {
                 row.pulls_at = None;
             }
         }
     }
 
+    /// Whether the cards say anything of pull requests.
+    fn cards_have_pulls(&self) -> bool {
+        self.settings.cards.pulls || self.settings.view.group == super::Group::PullRequest
+    }
+
     /// Says below a project's workspaces that some of them can have a pull request that is not on
-    /// their card.
-    pub(super) fn unasked_pulls(&self, ui: &mut egui::Ui, project: &Project) {
-        let settings = &self.settings;
-        if !settings.cards.pulls && settings.view.group != super::Group::PullRequest {
-            return;
-        }
+    /// their card, or that what is there can be old.
+    pub(super) fn missed_pulls(&self, ui: &mut egui::Ui, project: &Project) {
         let row = self.listings.get(&project.path);
-        // A fork and its upstream are asked about the same branches.
-        let unasked = row.and_then(|row| row.pulls.each().map(|pulls| pulls.unasked).max());
-        let unasked = unasked.unwrap_or(0);
-        if unasked == 0 {
+        let Some(row) = row.filter(|_| self.cards_have_pulls()) else {
             return;
-        }
-        let branches = if unasked == 1 { "branch" } else { "branches" };
+        };
         // What was not done goes first, as a narrow sidebar cuts the end off.
-        let text = format!(
-            "PRs not looked up for {unasked} {branches} of {}",
-            project.name
-        );
+        let (text, why) = if let Some(silence) = row.pulls.silence() {
+            let next = match silence.until.filter(|at| *at > SystemTime::now()) {
+                Some(at) => format!(
+                    "GitHub takes no more requests until {}. Ruca asks again then.",
+                    clock(at)
+                ),
+                None => "Ruca tries again by itself while you use its window.".into(),
+            };
+            (
+                format!(
+                    "No answer from GitHub since {} for {}",
+                    clock(silence.since),
+                    project.name
+                ),
+                format!(
+                    "The cards keep what GitHub said of pull requests before, which can have changed. {next}"
+                ),
+            )
+        } else {
+            // A fork and its upstream are asked about the same branches.
+            let unasked = row.pulls.each().map(|pulls| pulls.unasked).max();
+            let unasked = unasked.unwrap_or(0);
+            if unasked == 0 {
+                return;
+            }
+            let branches = if unasked == 1 { "branch" } else { "branches" };
+            (
+                format!(
+                    "PRs not looked up for {unasked} {branches} of {}",
+                    project.name
+                ),
+                "Ruca asks GitHub about a limited number of branches, and stops when GitHub \
+                refuses. Checks finds the pull request of the workspace that is open."
+                    .into(),
+            )
+        };
         controls::strip(ui, 26.0, 0.0, |ui| {
             ui.add_space(26.0);
             let text = egui::RichText::new(text).size(12.0).weak();
-            let why = "Ruca asks GitHub about a limited number of branches, and stops when GitHub \
-                refuses. Checks finds the pull request of the workspace that is open.";
             let label = ui.add(egui::Label::new(text).truncate());
             ui.ctx()
-                .accesskit_node_builder(label.id, |node| node.set_description(why));
+                .accesskit_node_builder(label.id, |node| node.set_description(&*why));
             label.on_hover_text(why);
         });
+    }
+
+    /// The projects whose pull requests are in view somewhere, or in use as those of the open one.
+    fn pulls_in_view(&self) -> Vec<PathBuf> {
+        let mut shown: Vec<_> = self.project.iter().map(|p| p.path.clone()).collect();
+        let everything = self.cleanup.picks();
+        if everything || self.cards_have_pulls() && self.project_sidebar_visible() {
+            let (rows, excluded) = self.list_rows();
+            let by_project = self.settings.view.group == super::Group::Project;
+            shown.extend(
+                self.projects
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, project)| {
+                        let row =
+                            |row: &ProjectRow| matches!(row, ProjectRow::Project(of) if *of == at);
+                        let seen = match by_project {
+                            true => rows.iter().any(row) && !self.collapsed.contains(&project.path),
+                            false => !excluded.iter().any(|path| Path::new(path) == project.path),
+                        };
+                        (everything || seen).then(|| project.path.clone())
+                    }),
+            );
+        }
+        shown
+    }
+
+    /// Another sign-in may be chosen now, for which nothing that was kept counts.
+    pub(crate) fn recheck_kept_pulls(&mut self) {
+        for row in self.listings.values_mut() {
+            if row.pulls.silence().is_some() {
+                (row.pulls_job, row.pulls_at) = (None, None);
+            }
+        }
     }
 
     /// The open pull requests Source Control can offer to open for this checkout.
@@ -250,7 +322,7 @@ impl Desktop {
             if project == path || row.workspaces.iter().any(|w| w.path == path) {
                 row.pulls_job = None;
                 row.pulls_at = None;
-                row.answers = Default::default();
+                Arc::make_mut(&mut row.pulls).answers = Default::default();
             }
         }
         self.checks.restart(ctx);
@@ -337,12 +409,17 @@ impl Desktop {
                     self.rows_stale |= self.readings.away.remove(&path).is_some()
                         && self.project.as_ref().is_some_and(|p| p.path == path);
                     if let Some(previous) = self.listings.remove(&path) {
-                        row.answers = previous.answers;
-                        if previous.workspaces == row.workspaces {
-                            row.pulls = previous.pulls;
+                        let silent = previous.pulls.silence().is_some();
+                        let same = previous.workspaces == row.workspaces;
+                        // They go by branch and commit, so they hold for other worktrees too.
+                        row.pulls = previous.pulls;
+                        row.silent = previous.silent;
+                        if same {
                             row.pulls_job = previous.pulls_job;
-                            row.pulls_at =
-                                previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
+                        }
+                        if same || silent {
+                            row.pulls_at = (previous.pulls_at)
+                                .filter(|at| silent || at.elapsed() < PULLS_FRESH);
                             row.with_history = previous.with_history;
                         }
                     }
@@ -394,10 +471,12 @@ impl Desktop {
             if let Some(result) = row.pulls_job.as_ref().and_then(Job::poll) {
                 row.pulls_job = None;
                 row.pulls_at = Some(Instant::now());
-                if let Ok(reviews) = &result {
-                    row.answers = reviews.answers.clone();
-                }
+                // It has what GitHub did not say anything about. An error is an answer.
                 row.pulls = result.unwrap_or_default().into();
+                row.silent = match row.pulls.silence() {
+                    Some(_) => row.silent + 1,
+                    None => 0,
+                };
             } else if row.pulls_job.is_some() && self.readings.silent(path).is_none() {
                 capacity = capacity.saturating_sub(1);
             }
@@ -405,6 +484,17 @@ impl Desktop {
         if capacity == 0 {
             return;
         }
+        let used = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        let silent = self
+            .listings
+            .values()
+            .any(|row| row.pulls.silence().is_some());
+        let in_view = if silent && used {
+            self.pulls_in_view()
+        } else {
+            vec![]
+        };
+        let mut next: Option<Duration> = None;
         let grouped = self.settings.view.group == super::Group::PullRequest;
         let picks = self.cleanup.picks();
         let current = self.project.as_ref();
@@ -422,8 +512,19 @@ impl Desktop {
                 || self.readings.away.contains_key(&project.path)
                 || row.pulls_job.is_some()
                 || row.failed.is_some()
-                || (row.pulls_at.is_some() && (!history || row.with_history))
             {
+                continue;
+            }
+            let known = !history || row.with_history;
+            if let Some(wait) = row.asks_again().filter(|_| known) {
+                if !in_view.contains(&project.path) {
+                    continue;
+                }
+                if !wait.is_zero() {
+                    next = Some(next.map_or(wait, |next| next.min(wait)));
+                    continue;
+                }
+            } else if row.pulls_at.is_some() && known {
                 continue;
             }
             row.with_history = history;
@@ -445,7 +546,7 @@ impl Desktop {
                 .collect();
             linked.sort_unstable();
             linked.dedup();
-            let (sessions, before) = (self.sessions.clone(), row.answers.clone());
+            let (sessions, before) = (self.sessions.clone(), row.pulls.clone());
             row.pulls_job = Some(Job::start(ctx, move || {
                 let reviews = ruca_workspace::github::sidebar::reviews(
                     &project, history, &branches, &linked, &before,
@@ -466,7 +567,34 @@ impl Desktop {
                 break;
             }
         }
+        if let Some(wait) = next {
+            ctx.request_repaint_after(wait);
+        }
     }
+}
+
+impl Listing {
+    /// How long until GitHub is asked again after it did not answer. None if it did, or if the
+    /// cards are to be read anyway.
+    fn asks_again(&self) -> Option<Duration> {
+        let silence = self.pulls.silence()?;
+        let wait = SILENT[self.silent.clamp(1, SILENT.len()) - 1];
+        let wait = wait.saturating_sub(self.pulls_at?.elapsed());
+        // While a limit runs nothing is sent, but another sign-in or remote is seen.
+        let until = silence.until.map(|at| at.duration_since(SystemTime::now()));
+        Some(until.map_or(wait, |left| wait.min(left.unwrap_or_default())))
+    }
+}
+
+/// The time of day, with the date if it is another day.
+fn clock(at: SystemTime) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    let Ok(at) = jiff::Timestamp::try_from(at).map(|at| at.to_zoned(zone.clone())) else {
+        return "an unknown time".into();
+    };
+    let today = at.date() == jiff::Timestamp::now().to_zoned(zone).date();
+    let format = if today { "%H:%M" } else { "%b %-d, %H:%M" };
+    at.strftime(format).to_string()
 }
 
 #[cfg(test)]
@@ -600,7 +728,7 @@ mod tests {
         };
         let told = |app: &Desktop| {
             let row = &app.listings[&other.path];
-            (row.answers.repo.clone(), row.pulls.unasked)
+            (row.pulls.answers.repo.clone(), row.pulls.unasked)
         };
         let mut reviews = Reviews {
             unasked: 1,
@@ -615,12 +743,155 @@ mod tests {
         app.listings_stale = true;
         until(&mut app, &|app| app.readings.idle());
         assert_eq!(app.listings[&other.path].workspaces.len(), 1);
-        assert_eq!(told(&app), ("acme/app".into(), 0));
-        // Without a connection nothing new is known.
-        answer(&mut app, Err(io::Error::other("offline")));
-        assert_eq!(told(&app), ("acme/app".into(), 0));
+        assert_eq!(told(&app), ("acme/app".into(), 1));
+        assert!(app.listings[&other.path].pulls_at.is_none());
+        // While GitHub does not answer, other worktrees are no reason to ask before its time.
+        let mut kept = Reviews::clone(&app.listings[&other.path].pulls);
+        kept.silence = Some(silence(None));
+        for silent in 1..=2 {
+            answer(&mut app, Ok(kept.clone()));
+            let shown = app.listings.get_mut(&other.path).unwrap();
+            assert_eq!(shown.silent, silent);
+            shown.workspaces.push(row(Path::new("gone")));
+            app.listings_stale = true;
+            until(&mut app, &|app| app.readings.idle());
+            let shown = &app.listings[&other.path];
+            assert_eq!((shown.workspaces.len(), shown.silent), (1, silent));
+            assert!(shown.pulls_at.is_some());
+        }
+        app.recheck_kept_pulls();
+        assert!(app.listings[&other.path].pulls_at.is_none());
+        assert_eq!(told(&app), ("acme/app".into(), 1));
+        // Something changed in Ruca, so what was said of single branches is over.
         app.refresh_after_pull(&ctx, &other.path);
+        assert_eq!(told(&app), (String::new(), 1));
+        // An error is an answer, such as that the repository is gone.
+        answer(&mut app, Err(io::Error::other("gone")));
         assert_eq!(told(&app), (String::new(), 0));
+        assert_eq!(app.listings[&other.path].silent, 0);
+        Ok(())
+    }
+
+    fn silence(until: Option<SystemTime>) -> ruca_workspace::github::sidebar::Silence {
+        ruca_workspace::github::sidebar::Silence {
+            since: SystemTime::now(),
+            until,
+        }
+    }
+
+    fn silent_listing(silent: usize, until: Option<SystemTime>) -> Listing {
+        Listing {
+            pulls: ruca_workspace::github::sidebar::Reviews {
+                silence: Some(silence(until)),
+                ..Default::default()
+            }
+            .into(),
+            pulls_at: Some(Instant::now()),
+            silent,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn github_is_asked_again_after_one_two_and_then_every_five_minutes() {
+        let wait = |silent, until: Option<SystemTime>| {
+            let wait = silent_listing(silent, until).asks_again().unwrap();
+            (wait.as_secs_f32() / 60.0).round() as u64
+        };
+        assert_eq!([1, 2, 3, 9].map(|n| wait(n, None)), [1, 2, 5, 5]);
+        // Or once a rate limit is over. Until then nothing is sent, whatever the time.
+        let (now, minutes) = (SystemTime::now(), |n: u64| Duration::from_secs(n * 60));
+        assert_eq!(wait(3, Some(now + minutes(2))), 2);
+        assert_eq!(wait(3, Some(now + minutes(40))), 5);
+        assert_eq!(wait(3, Some(now - minutes(1))), 0);
+        assert!(Listing::default().asks_again().is_none());
+    }
+
+    #[test]
+    fn a_silent_github_is_said_once_and_asked_again_while_the_window_is_used() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = super::super::force_delete::tests::window(root.path())?;
+        crate::job::calm::settle(&mut h);
+        let path = h.state().project.clone().unwrap().path;
+        let row = |h: &mut super::super::force_delete::tests::Window, until| {
+            let row = h.state_mut().listings.get_mut(&path).unwrap();
+            let silent = silent_listing(1, until);
+            (row.pulls, row.pulls_at, row.silent) = (silent.pulls, silent.pulls_at, 1);
+            // The other line would say less.
+            Arc::make_mut(&mut row.pulls).unasked = 3;
+        };
+        let limit = SystemTime::now() + Duration::from_secs(1800);
+        let lines = |h: &super::super::force_delete::tests::Window| {
+            h.query_all_by_label_contains("No answer from GitHub")
+                .count()
+        };
+        for until in [None, Some(limit)] {
+            row(&mut h, until);
+            h.run_steps(2);
+            assert_eq!(lines(&h), 1);
+            let since = h.state().listings[&path].pulls.silence().unwrap().since;
+            let text = format!("No answer from GitHub since {} for repo", clock(since));
+            h.get_by_label(&text);
+            assert!(h.query_by_label_contains("not looked up").is_none());
+        }
+        // Its time has come, but the user is elsewhere.
+        row(&mut h, None);
+        let shown = h.state_mut().listings.get_mut(&path).unwrap();
+        shown.pulls_at = Some(Instant::now() - Duration::from_secs(61));
+        h.input_mut().focused = false;
+        h.run_steps(3);
+        assert!(h.state().listings[&path].pulls_job.is_none());
+        assert_eq!(lines(&h), 1);
+        // The project has no remote, which is an answer: nothing that was kept is left.
+        h.input_mut().focused = true;
+        for chosen in [false, true] {
+            if chosen {
+                // Its time has not come, but the sign-in can be another one.
+                row(&mut h, None);
+                h.run_steps(3);
+                assert_eq!(lines(&h), 1);
+                crate::github_refresh::signed_in(&h.ctx);
+            }
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while h.state().listings[&path].pulls.silence().is_some() {
+                assert!(Instant::now() < deadline);
+                h.step();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.run_steps(2);
+            assert_eq!(lines(&h), 0);
+            assert_eq!(h.state().listings[&path].silent, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_projects_in_view_are_asked_about_again() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, other) = app(root.path())?;
+        let open = app.project.clone().unwrap().path;
+        let seen = |app: &Desktop| {
+            let shown = app.pulls_in_view();
+            assert!(shown.contains(&open));
+            shown.contains(&other.path)
+        };
+        app.sidebar_open = true;
+        assert!(seen(&app));
+        app.collapsed.insert(other.path.clone());
+        assert!(!seen(&app));
+        // It has no heading of its own there.
+        app.settings.view.group = super::super::Group::PullRequest;
+        assert!(seen(&app));
+        app.settings.hidden_projects = vec![other.path.to_string_lossy().into_owned()];
+        assert!(!seen(&app));
+        app.settings.hidden_projects.clear();
+        app.sidebar_open = false;
+        assert!(!seen(&app));
+        app.sidebar_open = true;
+        app.settings.view.group = super::super::Group::None;
+        app.settings.cards.pulls = false;
+        assert!(!seen(&app));
         Ok(())
     }
 
