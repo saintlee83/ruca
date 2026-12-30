@@ -443,7 +443,7 @@ fn render(html: &str) -> io::Result<Vec<u8>> {
         .map_err(|_| io::Error::other("Could not write the PDF document."))
 }
 
-pub(super) fn write(html: &str, to: super::Target) -> io::Result<()> {
+pub(super) fn write(html: &str, mut to: super::Target) -> io::Result<()> {
     let bytes = render(html)?;
     // Leave an earlier export intact if generation or writing fails.
     let mut temp = tempfile::NamedTempFile::new_in(to.folder())?;

@@ -8203,13 +8203,20 @@ mod tests {
         app.settings_pane = settings::Pane::Shortcuts;
         harness.run_steps(3);
         // Listed with no keys, only a way to add some; a new profile has no board to toggle.
-        for title in [
-            "Open tasks",
-            "Send review notes to agent",
-            "Switch input source / language (native)",
-        ] {
+        for title in ["Open tasks", "Send review notes to agent"] {
             harness.get_by_label(title);
             harness.get_by_label(&format!("Add shortcut for {title}"));
+        }
+        let input = "Switch input source / language (native)";
+        harness.get_by_label(input);
+        assert_eq!(
+            harness
+                .query_by_label(&format!("Add shortcut for {input}"))
+                .is_some(),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        if !cfg!(any(windows, target_os = "macos")) {
+            harness.get_by_label_contains("Use your system keyboard settings");
         }
         assert!(harness.query_by_label("Toggle workspace board").is_none());
         harness.state_mut().settings.workspace_board = true;
@@ -8309,16 +8316,18 @@ mod tests {
         harness.get_by_label(&format!("Double-tap {once}"));
         harness.input_mut().events.push(egui::Event::PointerGone);
         harness.run_steps(1);
-        // Shift with a key: Switch input source takes it, Open tasks does not.
-        click(
-            &mut harness,
-            "Add shortcut for Switch input source / language (native)",
-        );
-        harness.key_press_modifiers(shift, Key::Space);
-        harness.run_steps(2);
-        let space = egui::KeyboardShortcut::new(shift, Key::Space);
-        harness.get_by_label(&harness.ctx.format_shortcut(&space));
-        assert_eq!(harness.state().error, None);
+        // Only platforms with native switching can assign Shift+Space here.
+        if cfg!(any(windows, target_os = "macos")) {
+            click(
+                &mut harness,
+                "Add shortcut for Switch input source / language (native)",
+            );
+            harness.key_press_modifiers(shift, Key::Space);
+            harness.run_steps(2);
+            let space = egui::KeyboardShortcut::new(shift, Key::Space);
+            harness.get_by_label(&harness.ctx.format_shortcut(&space));
+            assert_eq!(harness.state().error, None);
+        }
         click(&mut harness, "Add another shortcut for Open tasks");
         harness.key_press_modifiers(shift, Key::Space);
         harness.run_steps(2);

@@ -71,7 +71,7 @@ impl Target {
         self.path.parent().expect("a checked PDF destination")
     }
 
-    pub fn publish(&self, temp: tempfile::TempPath) -> io::Result<()> {
+    pub fn publish(&mut self, temp: tempfile::TempPath) -> io::Result<()> {
         // A successful printer callback alone cannot guarantee a complete
         // file, especially if the volume ran out of space while printing.
         let mut file = fs::File::open(&temp)?;
@@ -91,7 +91,10 @@ impl Target {
         {
             return Err(changed());
         }
-        let saved = if self.previous.is_some() {
+        // Keep the original handle for the whole comparison. Windows can
+        // refuse to replace an open destination, even on this same volume.
+        let replace = self.previous.take().is_some();
+        let saved = if replace {
             temp.persist(&self.path)
         } else {
             temp.persist_noclobber(&self.path)
@@ -115,21 +118,30 @@ mod tests {
             Ok(file)
         };
         let complete = b"%PDF-1.7\n%%EOF\n";
-        let empty = Target::capture(&path, &source)?;
+        let mut empty = Target::capture(&path, &source)?;
         fs::write(&path, b"another file")?;
         assert!(empty.publish(staged(complete)?).is_err());
-        let before = Target::capture(&path, &source)?;
+        let mut before = Target::capture(&path, &source)?;
         fs::write(&path, b"changed")?;
         assert!(before.publish(staged(complete)?).is_err());
-        let held = Target::capture(&path, &source)?;
-        fs::remove_file(&path)?;
+        drop(before);
+        let mut held = Target::capture(&path, &source)?;
+        // Deleting an open file can reserve its name on Windows. Move it
+        // aside to model another editor replacing it while rendering.
+        let moved = dir.path().join("previous.pdf");
+        fs::rename(&path, &moved)?;
         fs::write(&path, b"updated")?;
         assert!(held.publish(staged(complete)?).is_err());
-        let ready = Target::capture(&path, &source)?;
+        drop(held);
+        assert_eq!(fs::read(&moved)?, b"changed");
+        let mut ready = Target::capture(&path, &source)?;
         assert!(ready.publish(staged(b"%PDF-1.7\nbroken")?).is_err());
         assert_eq!(fs::read(&path)?, b"updated");
         ready.publish(staged(complete)?)?;
         assert_eq!(fs::read(&path)?, complete);
+        let fresh = dir.path().join("second.pdf");
+        Target::capture(&fresh, &source)?.publish(staged(complete)?)?;
+        assert_eq!(fs::read(fresh)?, complete);
         Ok(())
     }
 }
