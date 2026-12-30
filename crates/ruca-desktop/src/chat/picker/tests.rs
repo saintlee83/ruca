@@ -759,8 +759,15 @@ fn a_gemini_bot_skill_is_reviewed_then_inserted_without_sending() -> io::Result<
     });
     assert_eq!(h.state().composer(), typed);
     assert!(h.state().pending.is_none());
-    h.get_by_label("Insert into this draft").click();
+    // The dialog changes height when the file replaces the loading indicator.
+    // Activate the reviewed button by identity after that layout has settled.
+    h.run_steps(3);
+    h.get_by_label_contains("Cite a source.");
+    let insert = h.get_by_label("Insert into this draft");
+    assert!(!insert.accesskit_node().is_disabled());
+    insert.click_accesskit();
     h.run_steps(4);
+    assert!(h.state().picker.review.is_none());
     assert!(h.state().composer().contains("Cite a source."));
     assert!(!h.state().composer().contains(typed));
     assert!(h.state().pending.is_none());
