@@ -58,6 +58,30 @@ impl CliTurns {
     pub fn record(&mut self, record: Value) {
         match self.agent {
             Provider::Claude => self.claude(record),
+            Provider::Codex if record["type"] == "event_msg" => {
+                self.talk.codex(&record);
+                if let Some(last) = self.talk.turns.back_mut().filter(|t| t.ended) {
+                    last.stop = if last.over {
+                        Stop::Done
+                    } else {
+                        Stop::Interrupted
+                    };
+                }
+            }
+            Provider::Gemini => {
+                let at = time(&record["timestamp"]).unwrap_or_default();
+                if let Some(said) = text(&record["content"]) {
+                    match record["type"].as_str() {
+                        Some("user") => self.talk.prompt(said, at),
+                        Some("gemini") => {
+                            let turn = self.talk.turn(at);
+                            add(&mut turn.answer, said, RESULT_LIMIT);
+                            turn.over = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Provider::Copilot => self.talk.copilot(&record),
             Provider::OpenCode => self.talk.opencode(&record),
             _ => {}
@@ -262,6 +286,11 @@ impl Talk {
                         "kind":kind(&call["name"]),"rawInput":input(&call["arguments"])});
                     copilot::tool(&mut turn.steps, &started, at);
                 }
+            }
+            Some("tool.execution_start") if data["mcpToolName"].is_string() => {
+                let began = json!({"toolCallId":data["toolCallId"],"title":data["toolName"],
+                    "rawInput":input(&data["arguments"]),"_meta":{"github.com/copilot":data}});
+                copilot::tool(&mut self.turn(at).steps, &began, at);
             }
             Some("tool.execution_complete") => {
                 let failed = data["success"] == false;

@@ -342,6 +342,28 @@ fn a_session_of_copilot_has_its_steps_without_those_of_its_subagents() {
 }
 
 #[test]
+fn a_copilot_tool_keeps_its_server_and_the_arguments_from_the_opening_message() {
+    let turns = of(
+        Provider::Copilot,
+        &[
+            json!({"type":"user.message","data":{"content":"Find a match"}}),
+            json!({"type":"assistant.message","data":{"toolRequests":[
+                {"toolCallId":"1","name":"my__tools-find_issues","arguments":{"query":"term"}}
+            ]}}),
+            json!({"type":"tool.execution_start","data":{"toolCallId":"1","toolName":"my__tools-find_issues",
+                "mcpServerName":"My server","mcpConfigServerName":"my__tools","mcpToolName":"find_issues"}}),
+            json!({"type":"tool.execution_complete","data":{"toolCallId":"1","success":true,
+                "result":{"content":"seen"}}}),
+        ],
+    ).turns(false);
+    assert_eq!(turns[0].steps.len(), 1);
+    let step = &turns[0].steps[0];
+    assert_eq!(step.mcp(), Some(("my__tools", "find_issues")));
+    assert_eq!(step.target, "term");
+    assert_eq!(step.output.as_deref(), Some("seen"));
+}
+
+#[test]
 fn a_session_of_opencode_has_its_steps_and_errors() {
     let message = |role: &str, at: u64, more: Value| {
         let mut message = json!({"role":role,"time":{"created":at}});

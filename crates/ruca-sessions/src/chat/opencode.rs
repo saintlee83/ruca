@@ -157,6 +157,56 @@ fn api(agent: &Agent, cwd: &Path, request: &[&str], limit: usize) -> io::Result<
     Ok(serde_json::from_slice(&bytes).ok())
 }
 
+/// OpenCode 2 copies the session through its last message if no next one is
+/// named. Check the returned boundary in either case before trusting the copy.
+pub(super) fn fork(
+    agent: &Agent,
+    cwd: &Path,
+    session: &str,
+    last: &str,
+    next: Option<&str>,
+    version: copilot::Version,
+) -> io::Result<String> {
+    use serde_json::json;
+    let expected = next.unwrap_or(last);
+    if expected.len() > 512
+        || !expected.starts_with("msg_")
+        || !expected
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err(invalid("Invalid OpenCode message ID"));
+    }
+    let before = next.is_some();
+    let kind = if before { "before" } else { "through" };
+    // 2.0.4 changed the request, but kept the response's boundary.
+    let body = match (version < (2, 0, 4), before) {
+        (true, true) => json!({"boundary":{"type":"before","messageID":expected}}),
+        (true, false) => json!({"boundary":{"type":"through"}}),
+        (false, true) => json!({"before":expected}),
+        (false, false) => json!({}),
+    };
+    let param = format!("sessionID={session}");
+    let body = body.to_string();
+    let request = ["session.fork", "--param", &param, "--data", &body];
+    let result = api(agent, cwd, &request, 256 * 1024)?
+        .ok_or_else(|| invalid("OpenCode did not return a session from session.fork"))?;
+    let data = &result["data"];
+    let fork = &data["fork"];
+    let boundary = &fork["boundary"];
+    if fork["sessionID"] != session || boundary["type"] != kind || boundary["messageID"] != expected
+    {
+        return Err(invalid(
+            "OpenCode did not confirm the requested session and message boundary",
+        ));
+    }
+    data["id"]
+        .as_str()
+        .filter(|id| session_id(id) && *id != session)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("OpenCode did not identify a new session"))
+}
+
 /// A model with its provider, which may offer it with another window than others do.
 pub(super) fn named(model: &Value) -> Option<String> {
     let (provider, id) = (model["providerID"].as_str()?, model["id"].as_str()?);

@@ -53,7 +53,7 @@ impl Talk {
         }
     }
 
-    fn codex(&mut self, record: &Value) {
+    pub(super) fn codex(&mut self, record: &Value) {
         let last = self.turns.back().map_or(0, |turn| turn.until);
         let at = time(&record["timestamp"]).unwrap_or(last);
         let told = &record["payload"];

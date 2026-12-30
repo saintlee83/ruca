@@ -90,6 +90,36 @@ fn a_place_in_opencode_s_database_is_found_and_nothing_written_there() -> io::Re
 }
 
 #[test]
+fn opencode_two_uses_sequence_order_and_ignores_the_unmigrated_copy() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("opencode.db");
+    let db = rusqlite::Connection::open(&home).unwrap();
+    db.execute_batch(
+        "CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER);
+         INSERT INTO message VALUES('msg_old','ses_1',1000);
+         CREATE TABLE session_v2(id TEXT PRIMARY KEY);
+         INSERT INTO session_v2 VALUES('ses_1');
+         CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,seq INTEGER,type TEXT);
+         INSERT INTO session_message VALUES
+             ('msg_a','ses_1',1000,3,'assistant'),
+             ('msg_z','ses_1',1000,2,'user'),
+             ('msg_system','ses_1',500,1,'system'),
+             ('msg_other','ses_2',1300,1,'user');"
+    ).unwrap();
+    drop(db);
+    assert_eq!(
+        last(Provider::OpenCode, &home, "ses_1", None, 900),
+        Before::Start
+    );
+    assert_eq!(
+        last(Provider::OpenCode, &home, "ses_1", None, 1500),
+        at("ses_1", "msg_a")
+    );
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn each_program_s_own_variables_say_where_its_sessions_are() {
     let cwd = Path::new("work");
     let of = |agent, set: &[(&str, &str)]| {

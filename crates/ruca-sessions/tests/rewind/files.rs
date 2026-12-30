@@ -332,3 +332,42 @@ fn after_two_late_snapshots_messages_go_without_one_for_a_while() -> io::Result<
         },
     )
 }
+
+#[test]
+fn additional_files_require_individual_review_for_rewind_and_undo() -> io::Result<()> {
+    alone(
+        "files::additional_files_require_individual_review_for_rewind_and_undo",
+        |chat| {
+            repository(chat)?;
+            let chats = chat.chats()?;
+            let path = chat.dir.join("draft.txt");
+            fs::write(&path, "before")?;
+            let added = chats.review_extra_file(chat.id, &path)?;
+            assert!(chats.extra_rewind_files(chat.id)?.is_empty());
+            chats.add_extra_file(chat.id, &added)?;
+            let turn = chat.send("one")?;
+            fs::write(&path, "after")?;
+            let shown = chat.review(&turn)?;
+            let mut found = files(chat, &turn)?;
+            assert!(!found.all_confirmed());
+            let mut filtered = found.clone();
+            filtered.plan.files.clear();
+            assert!(!filtered.all_confirmed());
+            assert!(chats.rewind_with_files(&shown, &found).is_err());
+            assert_eq!(fs::read_to_string(&path)?, "after");
+            found.confirm_file("draft.txt", true);
+            assert!(found.all_confirmed());
+            chats.rewind_with_files(&shown, &found)?;
+            assert_eq!(fs::read_to_string(&path)?, "before");
+            let undo = chats.rewind_undo(chat.id)?.unwrap();
+            let mut pending = chats.review_undo_files(&undo)?;
+            assert!(chats.undo_rewind(&undo, Some(&pending)).is_err());
+            pending.confirm_file("draft.txt", true);
+            chats.undo_rewind(&undo, Some(&pending))?;
+            assert_eq!(fs::read_to_string(path)?, "after");
+            chats.remove_extra_file(chat.id, "draft.txt")?;
+            assert!(chats.extra_rewind_files(chat.id)?.is_empty());
+            Ok(())
+        },
+    )
+}
