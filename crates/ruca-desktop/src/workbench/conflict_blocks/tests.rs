@@ -518,14 +518,19 @@ fn what_is_settled_saves_itself_with_the_setting_for_it() {
     let mut h = window(root.path(), &repo);
     h.state_mut().settings.autosave = true;
     h.state_mut().settings.autosave_delay_ms = 200;
-    let read = || fs::read_to_string(repo.join("file")).unwrap();
     let saved = |h: &mut Window, text: &str| {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while read() != text {
-            assert!(std::time::Instant::now() < until, "{}", read());
+        loop {
+            match fs::read_to_string(repo.join("file")) {
+                Ok(actual) if actual == text => break,
+                Err(error) if !conflicts::locked(&error) => panic!("{error}"),
+                result => assert!(std::time::Instant::now() < until, "{result:?}"),
+            }
             h.run_steps(2);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        // The save can be visible on disk before the new review has arrived.
+        crate::job::calm::settle(h);
     };
     wait(&mut h, "Conflict 2 of 2");
     h.get_all_by_label("Accept Current").next().unwrap().click();
@@ -534,7 +539,8 @@ fn what_is_settled_saves_itself_with_the_setting_for_it() {
     wait(&mut h, "Conflict 1 of 1");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     saved(&mut h, &two);
-    for _ in 0..2 {
+    for left in ["Conflict 2 of 2", "Conflict 1 of 1"] {
+        wait(&mut h, left);
         h.get_all_by_label("Accept Incoming")
             .next()
             .unwrap()

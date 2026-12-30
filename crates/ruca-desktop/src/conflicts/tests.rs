@@ -612,8 +612,8 @@ fn bytes_that_are_not_shown_are_not_deleted_once_they_changed() {
     let root = tempfile::tempdir().unwrap();
     let repo = repository(root.path(), &[("picture", b"12", Some(b"\0old\xff"))]);
     let store = Store::new(root.path().join("state"));
-    let shown = Shown::read(&repo, "picture", unmerged(&repo).unwrap().get("picture"));
-    let shown = shown.unwrap().0;
+    let look = Look::with_wait(&repo, None, |_| panic!("binary files are not locked")).unwrap();
+    let shown = look.shown.unwrap();
     fs::write(repo.join("picture"), b"\0newer\xff").unwrap();
     let refused = run(&store, &repo, &shown, Resolution::KeepDeletion);
     let refused = refused.unwrap_err().to_string();
@@ -757,6 +757,75 @@ fn a_line_that_is_left_from_between_the_sides_is_no_end_of_a_conflict() {
     wait(&mut h, "Save and mark as resolved");
     write(&mut h, &title.repeat(2));
     h.get_by_label_contains("cannot be sure where");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_conflict_is_read_again_from_the_replacement_after_a_save() {
+    let root = tempfile::tempdir().unwrap();
+    // No conflict in the index yet. The document reader itself meets the lock.
+    let repo = repository(root.path(), &[("file", b"", Some(MARKERS))]);
+    let path = repo.join("file");
+    assert!(unmerged(&repo).unwrap().is_empty());
+    let held = fs::File::open(&path).unwrap();
+    held.try_lock().unwrap();
+    assert!(locked(&fs::read(&path).unwrap_err()));
+    let mut held = Some(held);
+    let saved = "both sides\n";
+    let view = Look::with_wait(&repo, Some("file".into()), |_| {
+        // Release only after the first read actually met the lock.
+        drop(held.take().unwrap());
+        let replacement = repo.join("replacement");
+        fs::write(&replacement, saved).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let sides = [b'1', b'2', b'3'].map(|side| (side, "new side\n"));
+        set_sides(&repo, "file", &sides);
+    })
+    .unwrap();
+    assert!(held.is_none());
+    assert_eq!(view.now["file"].code, "UU");
+    assert_eq!(view.now, unmerged(&repo).unwrap());
+    let shown = view.shown.unwrap();
+    assert_eq!(shown.conflict.as_ref(), view.now.get("file"));
+    assert_eq!(shown.text.as_deref().unwrap(), saved);
+    assert_eq!(shown.stamp.unwrap().0, saved.len() as u64);
+    assert!(shown.rule.is_some() && !shown.marked);
+    assert_eq!(&*view.document.unwrap().text, saved);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lock_that_stays_hides_the_conflict_actions_after_a_bounded_wait() {
+    for (stages, choice) in [
+        (&b"123"[..], Resolution::MarkResolved),
+        (b"12", Resolution::KeepDeletion),
+        (b"13", Resolution::KeepDeletion),
+        (b"1", Resolution::KeepDeletion),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::new(root.path().join("state"));
+        let text = b"already edited\n";
+        let repo = repository(root.path(), &[("file", stages, Some(text))]);
+        let before = unmerged(&repo).unwrap();
+        let held = fs::File::open(repo.join("file")).unwrap();
+        held.try_lock().unwrap();
+        let mut delays = vec![];
+        let view = Look::with_wait(&repo, None, |delay| delays.push(delay)).unwrap();
+        assert_eq!(delays, [10, 20, 40, 80].map(Duration::from_millis));
+        assert!(view.document.is_none());
+        let shown = view.shown.unwrap();
+        assert!(shown.locked && shown.marked && shown.text.is_err());
+        assert!(shown.choices().next().is_none());
+        assert_eq!(
+            run(&store, &repo, &shown, choice).unwrap_err().to_string(),
+            CHANGED
+        );
+        drop(held);
+        assert_eq!(fs::read(repo.join("file")).unwrap(), text);
+        let current = Look::take(&repo, None).unwrap();
+        assert_eq!(current.now, before);
+        assert!(current.document.is_some());
+    }
 }
 
 #[test]
