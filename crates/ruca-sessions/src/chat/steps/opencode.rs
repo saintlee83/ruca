@@ -12,7 +12,16 @@ pub(super) fn opencode(part: &Value) -> Vec<Step> {
         Some(name) if !name.trim().is_empty() => call(name, part).into_iter().collect(),
         _ => vec![],
     };
-    let time = &part["state"]["time"];
+    let state = &part["state"];
+    let meta = &state["metadata"];
+    // OpenCode 2 names the server of a tool with an MCP App view.
+    let app = meta["metadata"]["mcpApp"]["server"]
+        .as_str()
+        .or_else(|| meta["mcpApp"]["server"].as_str());
+    if let (Some(server), [step]) = (app, found.as_mut_slice()) {
+        identify(step, &[server.to_owned()]);
+    }
+    let time = &state["time"];
     if let (Some(start), Some(end)) = (time["start"].as_u64(), time["end"].as_u64())
         && start <= end
     {
@@ -25,6 +34,40 @@ pub(super) fn opencode(part: &Value) -> Vec<Step> {
         }
     }
     found
+}
+
+/// OpenCode folds punctuation in server and tool names to underscores. Only a
+/// single known server prefix identifies the tool. Never guess at a separator.
+pub(in crate::chat) fn identify(step: &mut Step, servers: &[String]) {
+    if step.server.is_some()
+        || step.edit.is_some()
+        || step.agent.is_some()
+        || !step.action.contains('_')
+        || step.action.ends_with('…')
+    {
+        return;
+    }
+    let mut choices = servers.iter().filter_map(|server| {
+        let prefix: String = server
+            .encode_utf16()
+            .map(|unit| {
+                let byte = u8::try_from(unit).unwrap_or(b'_');
+                if byte.is_ascii_alphanumeric() || byte == b'-' {
+                    char::from(byte)
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let tool = step.action.strip_prefix(&prefix)?.strip_prefix('_')?;
+        (!tool.is_empty()).then_some((server, tool))
+    });
+    if let Some((server, tool)) = choices.next()
+        && choices.next().is_none()
+    {
+        let tool = tool.to_owned();
+        step.name_mcp(server, &tool);
+    }
 }
 
 /// A part's own id. The model's server makes up the one of the call, and some give each call the

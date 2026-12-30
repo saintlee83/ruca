@@ -6,6 +6,8 @@ use super::{
 };
 use jiff::{SignedDuration, Span, Timestamp, Zoned, civil, tz::TimeZone};
 use serde_json::Value;
+
+mod structured;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -81,6 +83,8 @@ pub(super) struct Detector {
     failed: bool,
     /// OpenCode's error, whose type, wait and provider's answer tell a limit.
     open_code: Option<Value>,
+    /// Gemini only gives a typed error on the failing result.
+    gemini: Option<Value>,
 }
 
 impl Detector {
@@ -88,6 +92,10 @@ impl Detector {
         let kind = e["type"].as_str().unwrap_or("");
         match (provider, kind) {
             (Provider::Codex, "turn.failed") => self.failed = true,
+            (Provider::Gemini, "result") if e["status"] == "error" => {
+                self.failed = true;
+                self.gemini = Some(e["error"].clone());
+            }
             (Provider::OpenCode, "error") => {
                 self.failed = true;
                 self.open_code = Some(e["error"].clone());
@@ -135,6 +143,9 @@ impl Detector {
         let line = limit_line(provider, text);
         let ms = now.timestamp().as_millisecond() as u64;
         let known = |at: &u64| *at > ms && *at - ms <= MAX_WAIT_MS;
+        if provider == Provider::Gemini {
+            return structured::limit(provider, self.gemini.as_ref()?, ms);
+        }
         if provider == Provider::OpenCode {
             return open_code_limit(self.open_code.as_ref()?, ms, known);
         }
@@ -186,6 +197,14 @@ fn console_reset(body: &str) -> Option<u64> {
     let value = value.strip_prefix(':')?.trim_start().strip_prefix('"')?;
     let at: Timestamp = value.split('"').next()?.parse().ok()?;
     u64::try_from(at.as_millisecond()).ok()
+}
+
+/// Only a failed prompt response can carry a quota. In particular, a server
+/// may say the same words as an answer, tool result or replayed notification.
+pub(super) fn prompt_error(chats: &Chats, provider: Provider, sid: Uuid, error: &Value) {
+    if let Some(reset) = structured::limit(provider, error, now()) {
+        let _ = save(&chats.db, sid, reset);
+    }
 }
 
 fn save(db: &Connection, sid: Uuid, resets: Option<u64>) -> io::Result<()> {

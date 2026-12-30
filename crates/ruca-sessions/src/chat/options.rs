@@ -13,8 +13,8 @@ pub struct Options {
     #[serde(skip)]
     pub fast: bool,
     pub goal: Option<String>,
-    /// What the agent may do without asking, as Orca's modes: `ask`, `accept-edits` or
-    /// `full-access`. None leaves it to the agent's own settings.
+    /// What the agent may do without asking. See [`permissions`] for each provider.
+    /// None leaves it to the agent's own settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
 }
@@ -27,7 +27,7 @@ pub const PERMISSIONS: [&str; 3] = ["ask", "accept-edits", "full-access"];
 /// so neither can stand in for one.
 pub fn permissions(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::Copilot => &["ask", "full-access"],
+        Provider::Copilot => &["ask", "assisted", "full-access"],
         _ => &PERMISSIONS,
     }
 }
@@ -235,7 +235,7 @@ impl Chats {
     }
 
     /// Sets what the agent may do without asking in this conversation, one of
-    /// [`PERMISSIONS`], or none for the agent's own settings. Takes effect on the next turn.
+    /// [`permissions`], or none for the agent's own settings. Takes effect on the next turn.
     pub fn set_permission(&self, id: Uuid, permission: Option<&str>) -> io::Result<()> {
         let info = self.info(id)?;
         self.check_manual(id)?;

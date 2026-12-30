@@ -48,7 +48,7 @@ def named(values):
 
 def options():
     found = [{"id": "allow_all", "category": "permissions", "type": "select",
-              "currentValue": allow, "options": []},
+              "currentValue": allow, "options": named(["off", "auto", "on"])},
              {"id": "model", "category": "model", "type": "select", "currentValue": model,
               "options": [{"group": "all", "name": "All", "options": named(MODELS)}]}]
     if model == "deep":
@@ -168,7 +168,22 @@ while True:
         if asking(text):
             emit(id=request["id"], result={"stopReason": "end_turn"})
             continue
+        if text == "quota":
+            emit(id=request["id"], error={"code": -32603, "message": "No credit",
+                                          "data": {"errorType": "quota"}})
+            continue
+        if text == "changes permissions":
+            allow = "on"
+            update(sessionUpdate="config_option_update", configOptions=options())
+            continue
         say(f"{opened} {allow}")
+        if text == "measure":
+            update(sessionUpdate="usage_update", used=4000, size=128000)
+            update(sessionUpdate="usage_update", used=8000, size=64000,
+                   _meta={"github.com/copilot": {"agentId": "another"}})
+            update(sessionUpdate="usage_update", used=-1, size=0)
+            emit(method="session/update", params={"sessionId": "other",
+                 "update": {"sessionUpdate": "usage_update", "used": 1, "size": 100}})
         update(sessionUpdate="tool_call", toolCallId="t", title="Look", kind="read",
                status="pending", rawInput={"path": "src/a.rs"})
         if text == "wait":

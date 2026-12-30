@@ -5,6 +5,7 @@ use super::{
     Chats, Command, Conversation, Provider, RESULT_LIMIT, Stdio, Uuid,
     asks::acp::Asker,
     codex_server::FRAME_LIMIT,
+    context_usage::Tracker,
     db_err,
     edits::{Edit, Kind, Outcome},
     images::Message,
@@ -238,8 +239,17 @@ impl<W: Write, R: BufRead> Peer<W, R> {
         &mut self,
         method: &str,
         params: Value,
-        mut notify: impl FnMut(&Value) -> io::Result<()>,
+        notify: impl FnMut(&Value) -> io::Result<()>,
     ) -> io::Result<Value> {
+        self.ask(method, params, notify)?.map_err(|e| failure(&e))
+    }
+
+    fn ask(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut notify: impl FnMut(&Value) -> io::Result<()>,
+    ) -> io::Result<Result<Value, Value>> {
         self.last += 1;
         self.send(&json!({"jsonrpc":"2.0","id":self.last,"method":method,"params":params}))?;
         loop {
@@ -258,11 +268,12 @@ impl<W: Write, R: BufRead> Peer<W, R> {
                 (Some(_), None) => {}
                 (None, id) if id.and_then(Value::as_u64) == Some(self.last) => {
                     if let Some(error) = frame.get("error") {
-                        return Err(failure(error));
+                        return Ok(Err(error.clone()));
                     }
                     return frame
                         .get("result")
                         .cloned()
+                        .map(Ok)
                         .ok_or_else(|| invalid("Copilot sent an answer without a result"));
                 }
                 (None, _) => return Err(invalid("Copilot answered an unknown request")),
@@ -408,7 +419,8 @@ fn prepare<W: Write, R: BufRead>(
     chosen: &Options,
     version: Version,
 ) -> io::Result<Option<&'static str>> {
-    let full_access = chosen.permission.as_deref() == Some("full-access");
+    let permission = chosen.permission.as_deref();
+    let full_access = permission == Some("full-access");
     let wanted = chosen.model.as_deref();
     if let Some(model) = wanted
         && !models(opened).iter().any(|(id, _)| id == model)
@@ -466,8 +478,22 @@ fn prepare<W: Write, R: BufRead>(
         options = peer.set(session, id, effort)?;
     }
     let permissions = select(&options, "permissions");
+    // Assisted is the CLI's own model review. It is never inferred from a tool's
+    // display kind, or upgraded to full access if the organization disallows it.
+    let assisted = permission == Some("assisted");
+    if assisted && !permissions.is_some_and(|option| offers(option, "auto")) {
+        return Err(invalid(
+            "Copilot does not offer Assisted here. Choose Ask for approval, then send the message again",
+        ));
+    }
     if version >= ENFORCES || permissions.is_some() {
-        let allowed = if full_access { "on" } else { "off" };
+        let allowed = if full_access {
+            "on"
+        } else if assisted {
+            "auto"
+        } else {
+            "off"
+        };
         let id = permissions.and_then(|option| option["id"].as_str());
         options = peer.set(session, id.unwrap_or("allow_all"), allowed)?;
         still_runs(&options, wanted)?;
@@ -519,6 +545,15 @@ pub(super) fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> boo
         }
     };
     let step = &mut kept[at];
+    // Copilot can name the tool in a later update. Neither its title nor
+    // arguments supplied by the model identify an MCP server.
+    let meta = &update["_meta"]["github.com/copilot"];
+    let server = meta["mcpConfigServerName"]
+        .as_str()
+        .or_else(|| meta["mcpServerName"].as_str());
+    if let (Some(server), Some(tool)) = (server, meta["mcpToolName"].as_str()) {
+        step.name_mcp(server, tool);
+    }
     // The command says what runs, which a title in the model's words that came first does not.
     let command = step.ended_ms.is_none() && update["rawInput"]["command"].is_string();
     if step.target.is_empty() || command {
@@ -743,6 +778,7 @@ impl Chats {
         let mut taken: Vec<steps::Step> = Vec::new();
         let mut apart = false;
         let mut live = live::Writer::new(&self.store, sid, Provider::Copilot);
+        let mut context = Tracker::new(&self.db, chat.id);
         let prompt = json!({"sessionId":session,"prompt":blocks});
         if !full_access && self.asks_enabled(sid)? {
             let input = std::mem::replace(&mut peer.input, Box::new(io::sink()));
@@ -751,7 +787,7 @@ impl Chats {
             let asker = Asker::start(store, turn, Provider::Copilot, session, input);
             peer.asker = Some(asker);
         }
-        let outcome = peer.request("session/prompt", prompt, |event| {
+        let outcome = peer.ask("session/prompt", prompt, |event| {
             if event["sessionId"] != session {
                 return Ok(());
             }
@@ -790,11 +826,13 @@ impl Chats {
                         self.store_steps(sid, &mut taken)?;
                     }
                 }
-                "config_option_update" if enforced == Some("off") => {
+                "usage_update" => context.observe(Provider::Copilot, update),
+                "config_option_update" if !full_access => {
                     let now = select(&update["configOptions"], "permissions");
-                    if now.is_some_and(|option| option["currentValue"] != "off") {
+                    if now.is_some_and(|option| option["currentValue"] != enforced.unwrap_or("off"))
+                    {
                         return Err(invalid(
-                            "Copilot stopped asking for approval during the turn, so it was ended",
+                            "Copilot changed its permissions during the turn, so it was ended",
                         ));
                     }
                 }
@@ -804,7 +842,11 @@ impl Chats {
         });
         // Also what it had not finished when it broke off: nothing tells where a message ends.
         store(&answer)?;
-        let result = outcome?;
+        let result = outcome?.map_err(|error| {
+            super::limits::prompt_error(self, Provider::Copilot, sid, &error);
+            failure(&error)
+        })?;
+        context.finish(Provider::Copilot);
         save(&mut saved)?;
         match result["stopReason"].as_str() {
             Some("end_turn") => Ok(()),

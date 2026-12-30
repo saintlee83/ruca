@@ -2,7 +2,7 @@
 //! response of the main thread says what the model read; the totals of a turn count that
 //! context once for each model call, so they are never used here.
 //!
-//! Claude's stream gives both numbers, and so does Gemini's protocol. Codex keeps them in its
+//! Claude's stream gives both numbers, as do ACP usage updates from Gemini or Copilot. Codex keeps them in its
 //! session file, which `codex_rollout` follows. OpenCode gives each step's tokens, and its API or
 //! commands the model that answered and that model's window. A Gemini turn without the protocol
 //! ends with totals only.
@@ -56,7 +56,11 @@ impl<'a> Tracker<'a> {
         match provider {
             // A subagent fills a window of its own.
             Provider::Claude if !e["parent_tool_use_id"].is_string() => {}
-            Provider::Gemini if e["sessionUpdate"] == "usage_update" => {
+            Provider::Gemini | Provider::Copilot if e["sessionUpdate"] == "usage_update" => {
+                if !e["agentId"].is_null() || !e["_meta"]["github.com/copilot"]["agentId"].is_null()
+                {
+                    return;
+                }
                 if let (Some(used), Some(window)) = (count(&e["used"]), count(&e["size"])) {
                     self.measured(ContextUsage { used, window }, None);
                 }
@@ -160,7 +164,11 @@ impl<'a> Tracker<'a> {
         if let (Some(used), Some((model, window))) = (self.step, found) {
             self.measured(ContextUsage { used, window }, Some(&model));
         }
-        if matches!(provider, Provider::Codex | Provider::OpenCode) && !self.measured {
+        if matches!(
+            provider,
+            Provider::Codex | Provider::OpenCode | Provider::Copilot
+        ) && !self.measured
+        {
             let _ = forget(self.db, &self.chat);
         }
     }

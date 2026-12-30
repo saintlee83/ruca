@@ -89,6 +89,28 @@ fn each_mode_is_written_and_confirmed_before_a_prompt() {
 }
 
 #[test]
+fn assisted_requires_an_offer_and_an_exact_reply_from_the_running_copilot() {
+    let choice = Options {
+        permission: Some("assisted".to_owned()),
+        ..Options::default()
+    };
+    let opened = json!({"configOptions":options("off")});
+    let mut offered = options("off");
+    offered[1]["options"] = json!([{"value":"off"},{"value":"auto"},{"value":"on"}]);
+    // The last config is the one after choosing the model.
+    let mut missing = peer(&[answer(1, options("off"))]);
+    let refused = prepare(&mut missing, SESSION, &opened, &choice, ENFORCES).unwrap_err();
+    assert!(refused.to_string().contains("does not offer Assisted"));
+    assert_eq!(sent(&missing).len(), 1);
+    for reply in ["off", "on", "auto"] {
+        let mut peer = peer(&[answer(1, offered.clone()), answer(2, options(reply))]);
+        let result = prepare(&mut peer, SESSION, &opened, &choice, ENFORCES);
+        assert_eq!(sent(&peer)[1]["params"]["value"], "auto");
+        assert_eq!(result.is_ok(), reply == "auto");
+    }
+}
+
+#[test]
 fn an_older_copilot_asks_and_cannot_have_full_access() {
     let opened = json!({"models":{"currentModelId":"gpt"}});
     let done = json!({"jsonrpc":"2.0","id":1,"result":{}});

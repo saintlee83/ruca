@@ -93,6 +93,26 @@ fn a_conversation_goes_on_in_the_same_session_in_the_mode_chosen() {
     let turn = settled(&chats, chat);
     assert_eq!(turn.answer, "loaded on\n\nsecond no", "{turn:?}");
 
+    chats.set_permission(chat, Some("assisted")).unwrap();
+    send("measure");
+    let turn = settled(&chats, chat);
+    // Requests the agent did not approve itself still need a decision.
+    assert_eq!(turn.answer, "loaded auto\n\nmeasure no", "{turn:?}");
+    let usage = chats.context_usage(chat).unwrap().unwrap();
+    assert_eq!((usage.used, usage.window), (4000, 128000));
+    send("unmeasured");
+    assert_eq!(settled(&chats, chat).state, "completed");
+    assert_eq!(chats.context_usage(chat).unwrap(), None);
+    send("quota");
+    assert_eq!(settled(&chats, chat).state, "failed");
+    let limit = chats.usage_limit(chat).unwrap().unwrap();
+    assert!(limit.resumable && limit.resets_ms.is_none());
+    assert!(chats.schedule_after_limit(&limit, true).is_err());
+    send("changes permissions");
+    let failed = settled(&chats, chat);
+    assert_eq!(failed.state, "failed");
+    assert!(failed.error.unwrap().contains("changed its permissions"));
+
     send("wait");
     let waiting = root.join("work/waiting");
     until("the turn runs", || {
