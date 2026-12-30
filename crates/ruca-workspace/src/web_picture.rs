@@ -1,4 +1,4 @@
-//! One picture or JSON schema from the web, only after the reader asks for it.
+//! One picture, web page header or JSON file from the web, only after the reader asks for it.
 //!
 //! The request tells nothing about the reader but the address it comes from: no cookie, no
 //! sign-in, no referrer. It goes to public addresses only, and what was checked is what is
@@ -9,7 +9,7 @@ use reqwest::{
     StatusCode, Url,
     blocking::Client,
     dns::{Addrs, Name, Resolve, Resolving},
-    header::{ACCEPT, LOCATION},
+    header::{ACCEPT, CONTENT_TYPE, LOCATION},
     redirect::Policy,
 };
 use std::{
@@ -171,10 +171,41 @@ impl Schema {
     }
 }
 
+/// A small public JSON document requested by the user. Never follow redirects or use credentials.
+pub fn public_json(address: &str) -> io::Result<Vec<u8>> {
+    request(
+        address,
+        Rules {
+            time: Duration::from_secs(10),
+            ..WEB
+        },
+        Kind::Json,
+    )
+}
+
+/// At most the start of the HTML at an ordinary public HTTPS URL, in memory only.
+/// Never send cookies or follow a redirect, load linked resources or render the page.
+pub fn page_head(address: &str) -> io::Result<Vec<u8>> {
+    let url = Url::parse(address).map_err(|_| invalid("Invalid page address."))?;
+    if url.port().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Err(invalid("This address cannot be previewed."));
+    }
+    request(
+        address,
+        Rules {
+            time: Duration::from_secs(6),
+            ..WEB
+        },
+        Kind::Page,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Image,
     Schema,
+    Json,
+    Page,
 }
 
 fn fetch_by(address: &str, rules: Rules) -> io::Result<Vec<u8>> {
@@ -185,6 +216,12 @@ fn request(address: &str, rules: Rules, kind: Kind) -> io::Result<Vec<u8>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let until = Instant::now() + rules.time;
     let (accept, limit, too_large) = match kind {
+        Kind::Page => ("text/html", 64 * 1024, ""),
+        Kind::Json => (
+            "application/json",
+            2 * 1024 * 1024,
+            "The catalog exceeds 2 MiB.",
+        ),
         Kind::Schema => (
             "application/schema+json,application/json",
             2 * 1024 * 1024,
@@ -224,6 +261,7 @@ fn request(address: &str, rules: Rules, kind: Kind) -> io::Result<Vec<u8>> {
             match kind {
                 Kind::Image => {}
                 Kind::Schema => return Err(invalid("The schema moved to another address.")),
+                _ => return Err(invalid("The address redirects elsewhere.")),
             }
             let next = answer.headers().get(LOCATION);
             let next = next.and_then(|next| next.to_str().ok());
@@ -247,8 +285,20 @@ fn request(address: &str, rules: Rules, kind: Kind) -> io::Result<Vec<u8>> {
                 status.as_u16()
             )));
         }
+        if kind == Kind::Page {
+            let media = answer
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .unwrap_or_default()
+                .trim();
+            if !media.eq_ignore_ascii_case("text/html") {
+                return Err(invalid("This is not an HTML page."));
+            }
+        }
         let large = || invalid(too_large);
-        if answer.content_length().is_some_and(|size| size > limit) {
+        if kind != Kind::Page && answer.content_length().is_some_and(|size| size > limit) {
             return Err(large());
         }
         let mut data = Vec::new();
@@ -263,6 +313,10 @@ fn request(address: &str, rules: Rules, kind: Kind) -> io::Result<Vec<u8>> {
                 return Ok(data);
             }
             data.extend_from_slice(&part[..read]);
+            if kind == Kind::Page && data.len() as u64 >= limit {
+                data.truncate(limit as usize);
+                return Ok(data);
+            }
             if data.len() as u64 > limit {
                 return Err(large());
             }
