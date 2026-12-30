@@ -459,3 +459,35 @@ fn recycled_account_labels_and_managed_chats_cannot_approve_a_new_batch() -> io:
     assert_eq!(chats.queue_list(managed)?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn a_batch_request_cannot_leave_a_paired_file_copy_or_mark_a_draft() -> io::Result<()> {
+    let (_temp, chats, chat) = fixture()?;
+    let request = Uuid::new_v4();
+    let id = chats.attachment_start(chat, "upload.txt", 4, None)?.id;
+    chats.attachment_append(chat, id, 0, b"text")?;
+    chats.attachment_commit_from_peer(chat, id, None)?;
+    reserve(&chats, chat, request)?;
+    let refused = chats
+        .queue_once_with_files(chat, request, "Again".into(), &[], &[id])
+        .unwrap_err();
+    assert!(refused.to_string().contains("queued batch"), "{refused}");
+    let folder = chats
+        .store
+        .root
+        .join(crate::chat::files::DIRECTORY)
+        .join(chat.to_string())
+        .join(id.to_string());
+    assert!(!folder.exists());
+    let drafts: bool = chats
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_unsent_files WHERE id=?)",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    assert!(!drafts);
+    assert_eq!(chats.verified_attachment(chat, id, 4)?.1, b"text");
+    Ok(())
+}

@@ -5,6 +5,7 @@ pub const CONTEXT: &str = "ruca.agentChat.commands.v1";
 pub const CLOSE: &str = "ruca.agentChat.closeTurn.v1";
 pub const TITLE: &str = "ruca.agentChat.title.v1";
 pub const QUEUE_DELIVERY: &str = "ruca.agentChat.queueDelivery.v1";
+pub const FILES: &str = "ruca.agentChat.fileCopies.v1";
 pub const QUEUE_BATCH: &str = "ruca.agentChat.queueSendAll.v1";
 pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
 pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
@@ -225,12 +226,16 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] request_id:Uuid,
         #[arg(long)] prompt:String,
         #[arg(long="image")] #[serde(default)] images:Vec<Uuid>,
+        /// An attachment ID from chat-upload for this conversation. Repeat in display order.
+        #[arg(long="file",visible_alias="attach-file")] #[serde(default,skip_serializing_if="Vec::is_empty")] files:Vec<Uuid>,
     }
     /// Queue once and request immediate delivery. Reuse the UUID on retry.
     Send => "agentSession.send" {
         #[arg(long)] request_id:Uuid,
         #[arg(long)] prompt:String,
         #[arg(long="image")] #[serde(default)] images:Vec<Uuid>,
+        /// An attachment ID from chat-upload for this conversation. Repeat in display order.
+        #[arg(long="file",visible_alias="attach-file")] #[serde(default,skip_serializing_if="Vec::is_empty")] files:Vec<Uuid>,
     }
     /// Acquire, renew or release a 45-second edit hold on this queued revision.
     Hold => "agentSession.queuedMessageEditHold" {
@@ -275,6 +280,12 @@ crate::rpc_commands::rpc_commands! {
     /// Stop this exact turn. Never cancels a newer one.
     Cancel => "agentSession.cancel" {turn:u64}
 }
+impl Command {
+    pub fn has_files(&self) -> bool {
+        matches!(self, Self::Enqueue{files,..}|Self::Send{files,..} if !files.is_empty())
+    }
+}
+
 fn queue_page() -> u16 {
     3
 }
@@ -289,6 +300,37 @@ mod tests {
     struct Cli {
         #[command(flatten)]
         chat: Request,
+    }
+
+    #[test]
+    fn paired_file_choices_keep_their_order_and_omit_empty_fields() {
+        let chat = Uuid::new_v4().to_string();
+        let request = Uuid::new_v4().to_string();
+        let one = Uuid::new_v4().to_string();
+        let two = Uuid::new_v4().to_string();
+        for action in ["send", "enqueue"] {
+            let args = [
+                "chat",
+                &chat,
+                action,
+                "--request-id",
+                &request,
+                "--prompt",
+                "review",
+            ];
+            let plain = Cli::try_parse_from(args).unwrap();
+            assert!(!plain.chat.command.has_files());
+            assert!(plain.chat.into_rpc().1.unwrap().get("files").is_none());
+            let chosen =
+                Cli::try_parse_from(args.into_iter().chain(["--file", &one, "--file", &two]))
+                    .unwrap();
+            assert!(chosen.chat.command.has_files());
+            assert_eq!(
+                chosen.chat.into_rpc().1.unwrap()["files"],
+                json!([one, two])
+            );
+            assert!(Cli::try_parse_from(args.into_iter().chain(["--file", "file.txt"])).is_err());
+        }
     }
 
     #[test]

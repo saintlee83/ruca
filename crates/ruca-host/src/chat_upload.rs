@@ -142,7 +142,7 @@ impl Session {
                 let hash = pending.commit_hash(requested)?;
                 let item = pending
                     .chats
-                    .attachment_commit_verified(pending.chat, id, hash)
+                    .attachment_commit_from_peer(pending.chat, id, hash)
                     .map_err(fault)?;
                 pending.finished = true;
                 let path = format!(

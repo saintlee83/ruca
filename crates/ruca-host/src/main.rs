@@ -5513,6 +5513,7 @@ async fn serve_with_token(
     let agent_chats = agent_chat::Grants::open(
         &store,
         args.agent_chats,
+        &args.sessions.receive_chat_attachments,
         credentials,
         [&edits, &uploads, &creates, &transfers],
     )?;

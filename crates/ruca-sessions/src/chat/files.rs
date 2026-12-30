@@ -2,6 +2,11 @@
 //! stands on the disk, and the message ends with a line for the agent that says where. The agent
 //! opens the copy with its own tools, in later turns too, so it stays as long as the attachment.
 
+mod paired;
+mod publication;
+pub(super) use publication::Publication;
+use publication::Staged;
+
 use super::{Chats, Command, Provider, Uuid, attachments, db_err, invalid, now};
 use crate::private;
 use rusqlite::{Transaction, TransactionBehavior, params};
@@ -10,8 +15,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
-    fs,
-    io::{self, Write},
+    fs, io,
     path::Path,
 };
 
@@ -214,19 +218,56 @@ impl Chats {
         for id in ids {
             self.attachment_drafted(chat, *id)?;
         }
-        let files = ids.iter().map(|id| self.lay_file(chat, *id));
+        // This explicit local command has always refreshed a stored copy.
+        // It never serves remote requests or unattended runs.
+        self.tidy_files();
+        let files = ids.iter().map(|id| {
+            let (item, bytes) = self.verified_attachment(chat, *id, attachments::MAX_BYTES)?;
+            self.stage_copy(chat, *id, &item.name, &bytes)?
+                .restore_local()
+        });
         Ok(text.to_owned() + &notes(&files.collect::<io::Result<Vec<_>>>()?))
     }
 
-    /// The copy is there whole or not at all, and takes the place of one laid before.
+    /// A new upload never replaces another file that took the same name.
     pub(super) fn lay(&self, chat: Uuid, id: Uuid) -> io::Result<Attached> {
-        let root = &self.store.root;
-        let folder = nameable(root, chat)?;
         let (item, bytes) = self.verified_attachment(chat, id, attachments::MAX_BYTES)?;
-        // Other programs store under names of their own.
-        let name = name(&item.name);
+        let staged = self.stage_copy(chat, id, &item.name, &bytes)?;
+        let label = staged.file.clone();
+        Publication::publish(vec![staged])?.keep();
+        Ok(label)
+    }
+
+    /// The exact note is known before opening an output file.
+    fn copy_label(&self, chat: Uuid, id: Uuid, given: &str, length: u64) -> io::Result<Attached> {
+        let folder = nameable(&self.store.root, chat)?;
+        let name = name(given);
+        let kind = Path::new(&name).extension().and_then(|e| e.to_str());
+        let kind = kind.filter(|e| e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let kind = kind.map_or("file".to_owned(), str::to_ascii_uppercase);
+        let separator = std::path::MAIN_SEPARATOR;
+        Ok(Attached {
+            about: format!("{kind}, {}", size(length)),
+            path: format!("{folder}{separator}{id}{separator}{name}"),
+            name,
+            id,
+        })
+    }
+
+    pub(super) fn stage_copy(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        given: &str,
+        bytes: &[u8],
+    ) -> io::Result<Staged> {
+        let root = &self.store.root;
+        let file = self.copy_label(chat, id, given, bytes.len() as u64)?;
         let of_chat = root.join(DIRECTORY).join(chat.to_string());
         let place = of_chat.join(id.to_string());
+        let new = place
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
         let make = || {
             private::directory(&root.join(DIRECTORY))?;
             private::directory(&of_chat)?;
@@ -237,20 +278,7 @@ impl Chats {
             Err(error) if error.kind() == io::ErrorKind::NotFound => make()?,
             made => made?,
         }
-        // Only the user can read it from the start.
-        let mut copy = tempfile::NamedTempFile::new_in(&place)?;
-        copy.write_all(&bytes)?;
-        copy.persist(place.join(&name))?;
-        let kind = Path::new(&name).extension().and_then(|e| e.to_str());
-        let kind = kind.filter(|e| e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
-        let kind = kind.map_or("file".to_owned(), str::to_ascii_uppercase);
-        let separator = std::path::MAIN_SEPARATOR;
-        Ok(Attached {
-            about: format!("{kind}, {}", size(item.size)),
-            path: format!("{folder}{separator}{id}{separator}{name}"),
-            name,
-            id,
-        })
+        Staged::new(file, place, new, bytes)
     }
 
     /// Says whether it is gone. What a draft took in is not, nor what is about to be sent.
@@ -318,7 +346,8 @@ impl Chats {
         }
         let own = |chat: &fs::DirEntry| chat.file_type().is_ok_and(|kind| kind.is_dir());
         let chats: Vec<_> = list(&root).filter(own).collect();
-        // Listed before the attachments are: a copy is laid only after its attachment is stored.
+        // A scheduled turn can stage files before its transaction commits.
+        // A second window can already see those names on disk.
         let copies: Vec<_> = chats.iter().flat_map(|chat| list(&chat.path())).collect();
         if copies.is_empty() && chats.is_empty() {
             return;
@@ -355,7 +384,22 @@ impl Chats {
                 stored => stored.is_some(),
             };
             if !kept && !forks.contains(id) {
-                let _ = fs::remove_dir_all(copy.path());
+                // Wait for any publisher that created this directory, then
+                // recheck ownership under the same lock. If the database is
+                // busy or unreadable a later pass can try again.
+                let Ok(tx) = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+                else {
+                    return;
+                };
+                let absent = tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM chat_attachments WHERE id=?1
+                     UNION ALL SELECT 1 FROM chat_fork_files WHERE from_id=?1)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                );
+                if absent == Ok(true) {
+                    let _ = fs::remove_dir_all(copy.path());
+                }
             }
         }
         for chat in chats {

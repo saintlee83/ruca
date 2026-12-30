@@ -425,6 +425,27 @@ impl Chats {
         id: Uuid,
         expected: Option<&str>,
     ) -> io::Result<Attachment> {
+        self.commit_attachment(chat, id, expected, false)
+    }
+
+    /// Record that this upload, rather than a local draft or an agent's
+    /// output, came through a paired chat's upload grant.
+    pub fn attachment_commit_from_peer(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        expected: Option<&str>,
+    ) -> io::Result<Attachment> {
+        self.commit_attachment(chat, id, expected, true)
+    }
+
+    fn commit_attachment(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        expected: Option<&str>,
+        paired: bool,
+    ) -> io::Result<Attachment> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let old = get(&tx, chat, id)?;
@@ -461,6 +482,18 @@ impl Chats {
             params![sha, now(), id.to_string()],
         )
         .map_err(db_err)?;
+        if paired {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS paired_file_uploads(id TEXT PRIMARY KEY);
+                 CREATE TRIGGER IF NOT EXISTS paired_file_upload_gone AFTER DELETE ON chat_attachments
+                 BEGIN DELETE FROM paired_file_uploads WHERE id=OLD.id; END;",
+            ).map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO paired_file_uploads(id) VALUES(?)",
+                [id.to_string()],
+            )
+            .map_err(db_err)?;
+        }
         let item = get(&tx, chat, id)?;
         tx.commit().map_err(db_err)?;
         Ok(item)

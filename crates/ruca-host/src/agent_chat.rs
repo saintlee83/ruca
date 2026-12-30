@@ -89,6 +89,7 @@ pub(super) struct Grants {
     ids: BTreeSet<Uuid>,
     searches: BTreeMap<Uuid, find::Target>,
     control: Vec<Uuid>,
+    copies: BTreeSet<Uuid>,
     clears: BTreeMap<Uuid, String>,
     approvals: BTreeMap<Uuid, ApprovalTarget>,
     questions: BTreeMap<Uuid, Vec<u8>>,
@@ -160,6 +161,7 @@ impl Grants {
     pub(super) fn open(
         store: &Store,
         o: ChatOptions,
+        receives: &[Uuid],
         credentials: &[Option<&Path>],
         writes: [&Shares; 4],
     ) -> Result<Option<Self>> {
@@ -294,6 +296,12 @@ impl Grants {
             scopes,
             ids,
             searches,
+            copies: o
+                .control_agent_chat
+                .iter()
+                .copied()
+                .filter(|id| receives.contains(id))
+                .collect(),
             control: o.control_agent_chat,
             clears,
             approvals,
@@ -432,6 +440,9 @@ impl Grants {
             caps.push(json!(ruca_remote::agent_chat::QUEUE_DELIVERY));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_BATCH));
             caps.push(json!(ruca_remote::agent_chat::TITLE));
+            if !self.copies.is_empty() {
+                caps.push(json!(ruca_remote::agent_chat::FILES));
+            }
         }
         caps
     }
@@ -720,6 +731,9 @@ impl Grants {
         } else {
             serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?
         };
+        if cmd.has_files() && !self.copies.contains(&id) {
+            return Err(DENIED);
+        }
         let control = self.control.contains(&id) || self.opened().any(|other| *other == id);
         let read = matches!(
             cmd,
@@ -898,6 +912,9 @@ fn execute(
             };
             let mut row = json!({"sessionId":id,"title":label,"titleRevision":title.revision,
                 "canRename":control&&title.editable,"provider":info.provider,"createdMs":info.created_ms,"latest":latest,"writable":control});
+            if grants.copies.contains(&id) {
+                row["canAttachFiles"] = true.into();
+            }
             if control {
                 let offer = offers.current(chats, id)?;
                 if offer.is_object() && row["latest"]["turn"] == offer["turn"] {
@@ -1043,13 +1060,15 @@ fn execute(
             request_id,
             prompt,
             images,
-        } => json!({"id":chats.queue_once(id,request_id,prompt,&images)?}),
+            files,
+        } => json!({"id":chats.queue_once_with_files(id,request_id,prompt,&images,&files)?}),
         Send {
             request_id,
             prompt,
             images,
+            files,
         } => {
-            let item = chats.queue_once(id, request_id, prompt, &images)?;
+            let item = chats.queue_once_with_files(id, request_id, prompt, &images, &files)?;
             let (turn, paused) = match chats.queue_send(id, item, 1, worker.ok_or_else(invalid)?) {
                 Ok(n) => (Some(n), false),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {

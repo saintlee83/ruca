@@ -1,6 +1,9 @@
 #[cfg(unix)]
 #[path = "agent_chat/batch.rs"]
 mod batch;
+#[cfg(unix)]
+#[path = "agent_chat/files.rs"]
+mod files;
 #[path = "agent_chat/find.rs"]
 mod find;
 #[path = "agent_chat/questions.rs"]

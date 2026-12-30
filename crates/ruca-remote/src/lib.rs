@@ -3966,6 +3966,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 agent_accounts::CAPABILITY,
                 "Host has not shared named provider accounts",
             )),
+            RuntimeRequest::Chat(request) if request.command.has_files() => Some((
+                agent_chat::FILES,
+                "This host has not enabled file copies for a controlled chat",
+            )),
             RuntimeRequest::Chat(request)
                 if matches!(request.command, agent_chat::Command::Find { .. }) =>
             {

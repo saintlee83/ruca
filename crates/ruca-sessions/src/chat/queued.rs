@@ -87,8 +87,9 @@ impl Chats {
         permission: &str,
         prompts: Vec<String>,
     ) -> io::Result<Uuid> {
-        if !super::options::PERMISSIONS.contains(&permission) {
-            return Err(invalid("Choose ask, accept-edits or full-access"));
+        let known = super::options::permissions(provider);
+        if !known.contains(&permission) {
+            return Err(invalid(&format!("Choose {}", known.join(" or "))));
         }
         if !(1..=128).contains(&prompts.len()) {
             return Err(invalid("Choose between 1 and 128 queued prompts"));
@@ -178,13 +179,38 @@ impl Chats {
         prompt: String,
         images: &[Uuid],
     ) -> io::Result<Uuid> {
+        self.queue_once_with_files(chat, request, prompt, images, &[])
+    }
+
+    /// The receipt describes the exact uploaded IDs in order, independently
+    /// of the host profile's path. A retry reads it before laying any copy.
+    pub fn queue_once_with_files(
+        &self,
+        chat: Uuid,
+        request: Uuid,
+        prompt: String,
+        images: &[Uuid],
+        files: &[Uuid],
+    ) -> io::Result<Uuid> {
         use ring::digest;
-        validate(&prompt)?;
+        if files.is_empty() {
+            validate(&prompt)?;
+        } else if files.len() > files::MAX
+            || prompt.len() > PROMPT_LIMIT
+            || files.iter().any(|id| images.contains(id))
+        {
+            return Err(invalid("Choose up to 16 files separate from any images"));
+        }
         self.check_manual(chat)?;
         if self.info(chat)?.imported.is_some() {
             return Err(invalid("Imported chats are read-only"));
         }
-        let fingerprint = digest::digest(&digest::SHA256, &serde_json::to_vec(&(&prompt, images))?);
+        let body = if files.is_empty() {
+            serde_json::to_vec(&(&prompt, images))?
+        } else {
+            serde_json::to_vec(&(&prompt, images, files))?
+        };
+        let fingerprint = digest::digest(&digest::SHA256, &body);
         self.db.execute_batch("CREATE TABLE IF NOT EXISTS paired_queue_receipts(
             chat TEXT NOT NULL, request TEXT NOT NULL, item TEXT NOT NULL, fingerprint BLOB NOT NULL,
             PRIMARY KEY(chat,request))").map_err(db_err)?;
@@ -217,6 +243,7 @@ impl Chats {
         if batch::request_used(&self.db, request)? {
             return Err(invalid("Request ID belongs to a queued batch"));
         }
+        let (prompt, chosen) = self.paired_message(chat, prompt, files)?;
         let id = self.insert_queued(chat, prompt, images)?.id;
         tx.execute(
             "INSERT INTO paired_queue_receipts(chat,request,item,fingerprint) VALUES(?,?,?,?)",
@@ -228,7 +255,7 @@ impl Chats {
             ],
         )
         .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
+        self.publish_paired_files(chat, chosen)?.commit(tx)?;
         Ok(id)
     }
 
