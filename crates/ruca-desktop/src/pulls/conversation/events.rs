@@ -65,7 +65,9 @@ fn window(panel: bool) -> Harness<'static, Conversation> {
     let marks = marks::marks(&ui.ctx, path, &header().revision);
     let timeline = Arc::new(Timeline { events, cut: false });
     marks.lock().unwrap().known.timeline = Some(timeline);
-    ui.run_steps(3);
+    // The failed read adds a notice above the filters. Let it settle before
+    // measuring the rows or sending a pointer click to the Humans button.
+    crate::job::calm::settle(&mut ui);
     ui
 }
 
