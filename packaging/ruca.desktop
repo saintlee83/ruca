@@ -10,4 +10,4 @@ Terminal=false
 Categories=Development;IDE;
 Keywords=IDE;editor;terminal;git;worktree;agent;AI;coding;
 StartupWMClass=ruca
-MimeType=x-scheme-handler/ruca;
+MimeType=x-scheme-handler/ruca;text/markdown;text/csv;text/tab-separated-values;
