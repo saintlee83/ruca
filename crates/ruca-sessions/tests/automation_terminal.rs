@@ -27,10 +27,13 @@ const PROMPT: &str = "- Audit \"it\" $(touch made) `touch made`; it's fine\n두 
 
 /// `say-SESSION` holds a word to report with the hooks' script, or `exit N`, and `dialog` shows
 /// something that takes no paste. What is typed lands in `typed-SESSION`.
+/// Publish the argument list as a unit so even a fast reader sees all the words.
 const CLAUDE: &str = r#"#!/bin/sh
 echo started >>"$TEST_ROOT/starts"
 echo "$PPID" >"$TEST_ROOT/worker-$RUCA_TERMINAL_HANDLE"
-for arg in "$@"; do printf '%s\0' "$arg"; done >"$TEST_ROOT/args"
+args=$TEST_ROOT/args-$RUCA_TERMINAL_HANDLE.next
+for arg in "$@"; do printf '%s\0' "$arg"; done >"$args"
+/bin/mv -f "$args" "$TEST_ROOT/args"
 say=$TEST_ROOT/say-$RUCA_TERMINAL_HANDLE
 stty raw -echo
 cat </dev/tty >"$TEST_ROOT/typed-$RUCA_TERMINAL_HANDLE" 2>/dev/null &
@@ -64,7 +67,9 @@ sleep 60
 /// Says which one it is, and at once that it is done, as its plugin does.
 const OPENCODE: &str = r#"#!/bin/sh
 umask 077
-{ printf '%s\0' "${0##*/}"; for arg in "$@"; do printf '%s\0' "$arg"; done; } >"$TEST_ROOT/args"
+args=$TEST_ROOT/args-$RUCA_TERMINAL_HANDLE.next
+{ printf '%s\0' "${0##*/}"; for arg in "$@"; do printf '%s\0' "$arg"; done; } >"$args"
+/bin/mv -f "$args" "$TEST_ROOT/args"
 printf 'done %s opencode\n' "$$" >"$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE/agent-report"
 sleep 60
 "#;
