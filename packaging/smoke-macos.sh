@@ -11,10 +11,16 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-mkdir "$tmp/mount" "$tmp/zip" "$tmp/work"
+mkdir "$tmp/mount" "$tmp/zip" "$tmp/work" "$tmp/in-place"
 hdiutil attach -readonly -noautoopen -nobrowse -mountpoint "$tmp/mount" "$dmg"
 mounted=1
 pkgutil --expand-full "$prefix.pkg" "$tmp/pkg"
+# Exercise the desktop's non-elevated path and compare the resulting bundle too.
+# Use an intermediate file here so sh checks both tar exit statuses.
+/usr/bin/tar -tf - <"$prefix.pkg" >"$tmp/package-files"
+test "$(LC_ALL=C sort "$tmp/package-files")" = "$(printf '%s\n' Bom PackageInfo Payload)"
+/usr/bin/tar -xOf - Payload <"$prefix.pkg" >"$tmp/payload"
+/usr/bin/tar -xf - --no-same-owner -C "$tmp/in-place" Applications/ruca.app <"$tmp/payload"
 ditto -xk "$prefix.zip" "$tmp/zip"
 app='ruca.app'
 reference="$tmp/mount/$app/Contents/MacOS"
@@ -31,7 +37,7 @@ import sys, xml.etree.ElementTree as ET
 
 assert ET.parse(sys.argv[1]).getroot().get("identifier") == "app.ruca.desktop.pkg"
 PYMETA
-for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
+for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications" "$tmp/in-place/Applications"; do
     codesign --verify --deep --strict "$directory/$app"
     for file in ruca.icns Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt \
         THIRD-PARTY-LICENSES.txt; do

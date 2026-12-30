@@ -421,17 +421,39 @@ impl Update {
         self.store(body, &path, download)?;
         Ok(path)
     }
+    fn copy_verified(&self, body: impl Read, out: &mut impl Write) -> Result<()> {
+        let (size, hash) = copy_hash(&mut body.take(self.artifact.size + 1), out)?;
+        ensure!(
+            size == self.artifact.size && hash.eq_ignore_ascii_case(&self.artifact.sha256),
+            "Installer checksum or size mismatch"
+        );
+        Ok(())
+    }
+
+    /// Give a local extractor the verified bytes on an anonymous file descriptor.
+    /// The extractor never reopens the user-visible staging path.
+    #[cfg(target_os = "macos")]
+    pub fn verified_snapshot(&self, source: &Path) -> Result<File> {
+        use std::{io::Seek, os::unix::fs::MetadataExt};
+        let file = File::open(source)?;
+        ensure!(file.metadata()?.is_file(), "Expected a regular installer");
+        let mut snapshot = tempfile::tempfile()?;
+        ensure!(
+            snapshot.metadata()?.nlink() == 0,
+            "Cannot obtain an anonymous installer copy"
+        );
+        self.copy_verified(file, &mut snapshot)?;
+        snapshot.rewind()?;
+        Ok(snapshot)
+    }
+
     /// Gives what `body` holds the name `path` once it is what the publisher signed. Until then it
     /// has a hidden name beside it, and nothing of it stays if it is not.
     fn store(&self, body: impl Read, path: &Path, download: &Download) -> Result<()> {
         let directory = path.parent().context("Expected a folder")?;
         let saved = download.start(directory).and_then(|file| {
             let mut out = Arriving(file, download);
-            let (size, hash) = copy_hash(&mut body.take(self.artifact.size + 1), &mut out)?;
-            ensure!(
-                size == self.artifact.size && hash.eq_ignore_ascii_case(&self.artifact.sha256),
-                "Installer checksum or size mismatch"
-            );
+            self.copy_verified(body, &mut out)?;
             out.0.sync_all()?;
             download.finish(path)
         });

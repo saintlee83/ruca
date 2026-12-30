@@ -146,6 +146,17 @@ impl Ready {
     pub(super) fn explain(&self) -> String {
         let file = &self.update.artifact().file;
         let target = self.program.display();
+        if file.ends_with(".pkg") {
+            let target = self
+                .program
+                .ancestors()
+                .nth(3)
+                .unwrap_or(&self.program)
+                .display();
+            return format!(
+                "Verified package {file}\n\nRuca will replace only the app bundle at {target} with your current permissions and restart. Package scripts are never run and the system installer receipt stays unchanged. For a full system installation, save the verified installer instead."
+            );
+        }
         if file.ends_with(".msi") {
             return format!(
                 "Verified installer {file}\n\nWindows Installer will update {target} for this user only. Close running Ruca sessions first. A signed Windows PowerShell process will wait for Ruca to exit, verify the file again and reopen Ruca after Windows confirms the update."

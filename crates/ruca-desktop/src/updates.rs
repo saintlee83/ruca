@@ -406,6 +406,10 @@ mod tests {
     pub(super) fn offered(folder: &Path) -> io::Result<Update> {
         let package = folder.join("ruca-test.zip");
         fs::write(&package, "installer")?;
+        offer_file(folder, &package)
+    }
+
+    pub(super) fn offer_file(folder: &Path, package: &Path) -> io::Result<Update> {
         let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let secret = Ed25519KeyPair::from_pkcs8(secret.as_ref()).unwrap();
         let key = folder.join("publisher.pub");
@@ -414,7 +418,7 @@ mod tests {
             version: ruca_update::Version::new(99, 0, 0),
             artifacts: [(
                 ruca_update::target(),
-                ruca_update::describe(&package).map_err(io::Error::other)?,
+                ruca_update::describe(package).map_err(io::Error::other)?,
             )]
             .into(),
         };
