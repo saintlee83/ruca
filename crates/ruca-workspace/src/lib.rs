@@ -14,9 +14,9 @@ pub mod diagnostics;
 mod environments;
 pub mod file_import;
 pub mod file_metadata;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod file_snapshots;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 #[path = "file_snapshots/absent.rs"]
 pub mod file_snapshots;
 pub mod folders;

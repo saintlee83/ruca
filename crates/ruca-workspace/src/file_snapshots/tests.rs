@@ -1231,3 +1231,73 @@ fn an_object_that_another_account_could_replace_is_not_borrowed() {
     fs::set_permissions(f.at(".git"), fs::Permissions::from_mode(0o770)).unwrap();
     assert!(!alone());
 }
+
+#[test]
+fn specific_ignored_files_need_a_live_selection_and_safe_contents() -> io::Result<()> {
+    let f = Fixture::new();
+    f.write(".gitignore", "out/\n");
+    f.write("out/note.txt", "before");
+    f.write("out/other.txt", "other");
+    f.write("out/key.txt", "password = example");
+    let name = Uuid::new_v4();
+    let mut snapshots = f.open()?;
+    assert!(
+        snapshots
+            .review_file(&f.at("out/key.txt").canonicalize()?)
+            .is_err()
+    );
+    let file = snapshots.review_file(&f.at("out/note.txt").canonicalize()?)?;
+    assert!(file.module.is_none());
+    snapshots.include(std::slice::from_ref(&file))?;
+    snapshots.take(name)?;
+    f.write("out/note.txt", "after");
+    f.write("out/other.txt", "leave me");
+    snapshots.include(&[])?;
+    assert!(snapshots.plan(name)?.files.is_empty());
+    snapshots.include(&[file])?;
+    let plan = snapshots.plan(name)?;
+    assert_eq!(plan.additional_changes().count(), 1);
+    let undo = Uuid::new_v4();
+    snapshots.restore(name, &plan, Some(undo))?.finish();
+    assert_eq!(fs::read(f.at("out/note.txt"))?, b"before");
+    assert_eq!(fs::read(f.at("out/other.txt"))?, b"leave me");
+    let plan = snapshots.plan(undo)?;
+    assert_eq!(plan.additional_changes().count(), 1);
+    snapshots.restore(undo, &plan, None)?.finish();
+    assert_eq!(fs::read(f.at("out/note.txt"))?, b"after");
+    f.write("out/note.txt", "token=hidden");
+    assert!(snapshots.plan(name).is_err());
+    assert!(snapshots.take(Uuid::new_v4()).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_selected_file_only_crosses_its_registered_submodule() -> io::Result<()> {
+    let f = Fixture::new();
+    for folder in ["module", "other"] {
+        f.write(&format!("{folder}/note.txt"), "before");
+        git_in(&f.at(folder), &["init", "-q"]);
+        git_in(&f.at(folder), &["add", "note.txt"]);
+        git_in(&f.at(folder), &["commit", "-qm", "initial"]);
+    }
+    f.git(&["add", "module"]);
+    let mut snapshots = f.open()?;
+    assert!(
+        snapshots
+            .review_file(&f.at("other/note.txt").canonicalize()?)
+            .is_err()
+    );
+    let file = snapshots.review_file(&f.at("module/note.txt").canonicalize()?)?;
+    assert_eq!(file.module.as_deref(), Some("module"));
+    snapshots.include(&[file])?;
+    let name = Uuid::new_v4();
+    snapshots.take(name)?;
+    f.write("module/note.txt", "after");
+    let plan = snapshots.plan(name)?;
+    assert_eq!(plan.additional_changes().count(), 1);
+    snapshots.restore(name, &plan, None)?.finish();
+    assert_eq!(fs::read(f.at("module/note.txt"))?, b"before");
+    f.git(&["rm", "--cached", "-qf", "module"]);
+    assert!(snapshots.plan(name).is_err());
+    Ok(())
+}

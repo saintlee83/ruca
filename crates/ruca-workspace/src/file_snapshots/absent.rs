@@ -1,5 +1,4 @@
-//! Windows has no file snapshots. By default a folder at the top of a drive lets every account of
-//! the computer change what is in it, and Ruca does not look at those rules yet.
+//! Chat-only rewind for platforms without a snapshot backend.
 use std::{
     collections::BTreeSet,
     convert::Infallible,
@@ -10,7 +9,7 @@ use std::{
 use uuid::Uuid;
 
 mod listed;
-pub use listed::{Changed, Does, Listed};
+pub use listed::{Additional, Changed, Does, Listed};
 
 /// In the profile, with a folder for each workspace.
 pub const FOLDER: &str = "rewind-files";
@@ -34,8 +33,16 @@ pub struct Restored(Infallible);
 impl Snapshots {
     pub fn open(_: &Path, _: &Path, _: Instant) -> io::Result<Self> {
         Err(crate::invalid(
-            "Rewind restores files only on macOS and Linux. The chat can still go back alone.",
+            "File rewind is unavailable on this platform. The chat can still go back alone.",
         ))
+    }
+
+    pub fn review_file(&self, _: &Path) -> io::Result<Additional> {
+        match self.never {}
+    }
+
+    pub fn include(&mut self, _: &[Additional]) -> io::Result<()> {
+        match self.never {}
     }
 
     pub fn take(&self, _: Uuid) -> io::Result<()> {
@@ -56,6 +63,14 @@ impl Snapshots {
 }
 
 impl Plan {
+    pub fn additional_changes(&self) -> impl Iterator<Item = &Listed> {
+        std::iter::empty()
+    }
+
+    pub fn requires_confirmation(&self) -> impl Iterator<Item = &str> {
+        std::iter::empty()
+    }
+
     pub fn put_back(&self) -> usize {
         match self.never {}
     }
