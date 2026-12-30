@@ -473,6 +473,17 @@ fn picking_the_same_peer_refreshes_the_one_use_address_and_restoring_never_renew
     assert!(restored.named(None, &token)[0].address.is_none());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_verbatim_chat_path_matches_only_its_catalog_workspace() {
+    let stored = Path::new(r"\\?\C:\work\프로젝트");
+    let listed = Path::new(r"C:\work\프로젝트");
+    assert!(same_workspace(stored, listed));
+    assert!(same_workspace(listed, stored));
+    assert!(!same_workspace(stored, Path::new(r"D:\work\프로젝트")));
+    assert!(!same_workspace(stored, Path::new(r"C:\other\프로젝트")));
+}
+
 #[test]
 fn composing_and_a_large_paste_keep_a_proposed_draft_out() -> io::Result<()> {
     use eframe::egui::{Event, ImeEvent};

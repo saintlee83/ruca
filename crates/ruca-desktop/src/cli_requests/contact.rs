@@ -482,6 +482,41 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_workspace_blocks_insertion_before_the_tab_refreshes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, path) = owned(root.path())?;
+        let id = target(&mut h, &path)?;
+        let command = proposal(&h, &path, id);
+        request(&mut h, command).unwrap();
+        let app = h.state_mut();
+        let review = app
+            .instance
+            .as_mut()
+            .unwrap()
+            .commands
+            .contacts
+            .review
+            .take()
+            .unwrap();
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let db = rusqlite::Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3"))
+            .map_err(io::Error::other)?;
+        let stored = serde_json::to_vec(other.canonicalize()?.as_os_str())?;
+        assert_eq!(
+            db.execute(
+                "UPDATE chats SET cwd=? WHERE id=?",
+                rusqlite::params![stored, id.to_string()]
+            )
+            .map_err(io::Error::other)?,
+            1
+        );
+        assert_eq!(app.insert_contact(review).unwrap_err(), STALE);
+        assert!(app.conversations[&id].composer().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn a_queue_added_elsewhere_blocks_both_arrival_and_final_insertion() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut h, path) = owned(root.path())?;
