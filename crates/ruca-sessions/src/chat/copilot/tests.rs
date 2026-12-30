@@ -65,7 +65,7 @@ fn each_mode_is_written_and_confirmed_before_a_prompt() {
         let opened = json!({"configOptions":options(other)});
         let mut good = peer(&[answer(1, options(other)), answer(2, options(wanted))]);
         let enforced = prepare(&mut good, SESSION, &opened, &mode(full), ENFORCES).unwrap();
-        assert_eq!(enforced, Some(wanted));
+        assert_eq!(enforced.unwrap().value, wanted);
         let writes: Vec<_> = sent(&good)
             .iter()
             .map(|r| {
@@ -108,6 +108,59 @@ fn assisted_requires_an_offer_and_an_exact_reply_from_the_running_copilot() {
         assert_eq!(sent(&peer)[1]["params"]["value"], "auto");
         assert_eq!(result.is_ok(), reply == "auto");
     }
+}
+
+#[test]
+fn the_permission_id_survives_category_free_updates_and_missing_settings_stop_the_turn() {
+    for (chosen, value) in [("ask", "off"), ("assisted", "auto")] {
+        for id in [ALLOW_ALL, "review_policy"] {
+            let mut initial = options("off");
+            initial[1]["id"] = id.into();
+            if id == ALLOW_ALL {
+                initial[1].as_object_mut().unwrap().remove("category");
+            }
+            let opened = json!({"configOptions":initial});
+            let mut offered = options("off");
+            offered[1] = json!({"id":id,"type":"select","currentValue":"off",
+                                "options":[{"value":"off"},{"value":"auto"},{"value":"on"}]});
+            let current = |now: &str| json!([{"id":id,"type":"select","currentValue":now}]);
+            let choice = Options {
+                permission: Some(chosen.to_owned()),
+                ..Options::default()
+            };
+            let mut cli = peer(&[answer(1, offered.clone()), answer(2, current(value))]);
+            let permission = prepare(&mut cli, SESSION, &opened, &choice, ENFORCES)
+                .unwrap()
+                .unwrap();
+            assert_eq!(sent(&cli)[1]["params"]["configId"], id);
+            assert_eq!(permission.id, id);
+            assert_eq!(permission.value, value);
+            still_allowed(&current(value), Some(&permission)).unwrap();
+            for changed in [
+                current("on"),
+                json!([]),
+                json!([{"id":id,"type":"select"}]),
+                json!([{"id":"another","category":"permissions","type":"select","currentValue":value}]),
+                json!([{"id":id,"type":"select","currentValue":value},
+                       {"id":id,"type":"select","currentValue":"on"}]),
+            ] {
+                assert!(
+                    still_allowed(&changed, Some(&permission)).is_err(),
+                    "{changed}"
+                );
+            }
+            let mut missing = peer(&[answer(1, offered), answer(2, json!([]))]);
+            assert!(prepare(&mut missing, SESSION, &opened, &choice, ENFORCES).is_err());
+        }
+    }
+    assert!(still_allowed(&json!([]), None).is_ok());
+    assert!(
+        still_allowed(
+            &json!([{"id":"allow_all","type":"select","currentValue":"on"}]),
+            None
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -171,7 +224,7 @@ fn a_model_the_session_leaves_for_another_ends_the_turn() {
         ];
         prepare(&mut peer(&answers), SESSION, &opened, &chosen, ENFORCES)
     };
-    assert_eq!(run("b").unwrap(), Some("off"));
+    assert_eq!(run("b").unwrap().unwrap().value, "off");
     assert!(
         run("a")
             .unwrap_err()
@@ -287,6 +340,40 @@ fn tool_calls_become_steps_with_their_result_and_files() {
     assert_eq!(
         edits,
         [("Edited", "one.rs", true), ("Edited", "two.rs", true)]
+    );
+}
+
+#[test]
+fn an_mcp_call_keeps_its_label_input_and_result_beside_its_file_changes() {
+    let mut steps = vec![];
+    tool(
+        &mut steps,
+        &json!({"toolCallId":"edit","title":"Update issues","kind":"other",
+        "status":"pending","rawInput":{"query":"open issues"}}),
+        1,
+    );
+    let completed = json!({"toolCallId":"edit","status":"completed",
+    "_meta":{"github.com/copilot":{"mcpConfigServerName":"my__tools","mcpToolName":"update_issues"}},
+    "rawOutput":{"content":"updated"},"content":[
+        {"type":"diff","path":"/r/one.rs","newText":"x"},
+        {"type":"diff","path":"/r/two.rs","newText":"y"}
+    ]});
+    // Repeated completion reports must not duplicate the change rows.
+    for _ in 0..2 {
+        tool(&mut steps, &completed, 7);
+    }
+    assert_eq!(steps.len(), 3);
+    let call = &steps[0];
+    assert_eq!(call.mcp(), Some(("my__tools", "update_issues")));
+    assert_eq!(call.told(), ("open issues", false));
+    assert_eq!(call.output.as_deref(), Some("updated"));
+    assert_eq!((call.started_ms, call.ended_ms), (Some(1), Some(7)));
+    assert_eq!(steps[1].file(), Some("/r/one.rs"));
+    assert_eq!(steps[2].file(), Some("/r/two.rs"));
+    assert!(
+        steps[1..]
+            .iter()
+            .all(|step| step.edit.as_ref().is_some_and(|edit| edit.landed))
     );
 }
 

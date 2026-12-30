@@ -11,7 +11,11 @@ fn instant(value: &Value) -> Option<u64> {
 /// A protobuf RetryInfo delay, rounded up so a fraction is never lost.
 fn wait(value: &Value) -> Option<u64> {
     let text = value.as_str()?.strip_suffix('s')?;
-    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let (whole, part) = match text.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (text, ""),
+    };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || part.len() > 9
@@ -140,7 +144,21 @@ mod tests {
         );
         assert_eq!(known(json!({"code":-32000,"details":[quota,retry]})), None);
         assert_eq!(known(json!({"details":[retry]})), None);
-        for bad in ["", "1m", "-1s", "4.5.4s", "18446744073709551615s"] {
+        let invalid =
+            json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"1.s"});
+        assert_eq!(known(json!({"details":[quota,invalid]})), Some(None));
+        assert_eq!(wait(&json!("1s")), Some(1000));
+        assert_eq!(wait(&json!("1.000000001s")), Some(2000));
+        for bad in [
+            "",
+            "1m",
+            "-1s",
+            "1.s",
+            ".9s",
+            "4.5.4s",
+            "1.1234567890s",
+            "18446744073709551615s",
+        ] {
             assert_eq!(wait(&json!(bad)), None);
         }
     }
