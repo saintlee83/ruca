@@ -8,6 +8,7 @@ use crate::{
     unsaved_files::{FloatingDraft, Keeper},
 };
 use cap_std::fs::Dir;
+use std::time::Instant;
 
 #[derive(Default)]
 pub(crate) struct Floating {
@@ -202,11 +203,26 @@ impl Floating {
             self.current = i;
             return Ok(());
         }
-        file.doc = keeper.restore_floating(&file.folder, &file.root, file.doc)?;
+        file.doc = keeper.restore_floating(&file.folder, &file.root, file.doc, &mut file.draft)?;
         file.preview &= !file.doc.dirty();
         self.files.push(file);
         self.current = self.files.len() - 1;
         Ok(())
+    }
+
+    /// Include background tabs and request the earliest pending repaint.
+    pub(crate) fn sync_drafts(
+        &mut self,
+        keeper: &mut Keeper,
+        now: Instant,
+        exiting: bool,
+    ) -> Option<Instant> {
+        self.files
+            .iter_mut()
+            .filter_map(|file| {
+                keeper.keep_floating(&file.folder, &mut file.doc, &mut file.draft, now, exiting)
+            })
+            .min()
     }
 
     /// Do not let a shortcut aimed at this document save or close a tab underneath it.
@@ -458,9 +474,6 @@ impl Floating {
         if save && self.close.is_none() && self.files[self.current].doc.dirty() {
             self.files[self.current].save();
         }
-        for file in &mut self.files {
-            keeper.keep_floating(&file.folder, &mut file.doc, &mut file.draft);
-        }
         if (!visible || close) && self.close.is_none() {
             if self.files[self.current].doc.dirty() {
                 self.close = Some(self.current);
@@ -526,7 +539,13 @@ mod tests {
             let mut keeper = Keeper::new(&profile);
             let mut file = File::open(&path)?;
             file.doc.text.push_str("내 초안\n");
-            keeper.keep_floating(&file.folder, &mut file.doc, &mut file.draft);
+            keeper.keep_floating(
+                &file.folder,
+                &mut file.doc,
+                &mut file.draft,
+                Instant::now(),
+                true,
+            );
         }
         fs::write(&path, "# Another edit\n")?;
         let mut keeper = Keeper::new(&profile);
@@ -538,6 +557,50 @@ mod tests {
         assert!(!file.save());
         assert_eq!(fs::read_to_string(path)?, "# Another edit\n");
         assert!(file.doc.text.contains("내 초안"));
+        Ok(())
+    }
+
+    #[test]
+    fn exit_flushes_pending_and_last_frame_edits_even_without_an_active_workspace() -> io::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(tmp.path())?;
+        let app = h.state_mut();
+        app.leave_files();
+        let profile = app.store.profile_dir().to_owned();
+        let paths = [tmp.path().join("plan.md"), tmp.path().join("table.csv")];
+        for path in &paths {
+            fs::write(path, "original")?;
+            app.floating
+                .open(File::open(path)?, &mut app.unsaved_files)?;
+        }
+        app.floating.files[0].doc.text = "draft".into();
+        let now = Instant::now();
+        assert!(
+            app.floating
+                .sync_drafts(&mut app.unsaved_files, now, false)
+                .is_some()
+        );
+        // No later frame sees these changes. The exit callback still must.
+        app.floating.files[0].doc.text.push_str(" updated");
+        app.floating.files[1].doc.text = "last,edit".into();
+        app.finish_unsaved_files();
+        drop(h);
+
+        let mut keeper = Keeper::new(&profile);
+        let mut restored = Floating::default();
+        for (path, expected) in paths.iter().zip(["draft updated", "last,edit"]) {
+            restored.open(File::open(path)?, &mut keeper)?;
+            let file = &restored.files[restored.current];
+            assert_eq!(file.doc.text, expected);
+            assert!(file.doc.dirty());
+            assert_eq!(fs::read_to_string(path)?, "original");
+        }
+        // Opening a recovered draft alone does not schedule another write.
+        assert_eq!(
+            restored.sync_drafts(&mut keeper, Instant::now(), false),
+            None
+        );
         Ok(())
     }
 
