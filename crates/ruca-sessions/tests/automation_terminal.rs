@@ -785,37 +785,17 @@ fn starts_at_once_each_get_the_room_of_a_finished_run() -> io::Result<()> {
 #[test]
 fn a_terminal_is_refused_where_nobody_would_hear_that_the_agent_is_done() -> io::Result<()> {
     let f = fixture()?;
-    let refused = |provider, options| f.save(provider, options).unwrap_err().to_string();
-    for provider in [Provider::Gemini, Provider::Copilot] {
-        assert!(refused(provider, terminal()).contains("only with"));
-    }
-    let role = Role {
-        name: "Inspector".into(),
-        purpose: "Inspect".into(),
-        watches: None,
-        does: None,
-        reports: None,
-    };
-    let bot = f.chats.register_bot(&f.project, Provider::Claude, role)?;
-    let bot = BotTarget::capture(&f.chats.bot(bot)?)?;
-    let personal = f.chats.save_schedule(
-        Save::Create { enabled: true },
-        Target::Bot(&bot),
-        "Audit",
-        "Audit",
-        Timing::Interval(3600),
-        Some(terminal()),
-    );
-    assert!(personal.is_err());
     let unavailable = |provider| agent_report::unavailable(&f.root.join("profile"), provider);
     for provider in [Provider::Gemini, Provider::Copilot] {
-        assert!(unavailable(provider).is_some());
+        assert!(unavailable(provider).is_none());
     }
     // Turned off after it was saved: the run says so and no agent starts.
     let job = f.save(Provider::Claude, terminal())?;
     agent_report::set_script(&f.root.join("profile"), false)?;
     assert!(unavailable(Provider::Codex).is_none());
     assert!(unavailable(Provider::OpenCode).is_some());
+    assert!(unavailable(Provider::Gemini).is_some());
+    assert!(unavailable(Provider::Copilot).is_some());
     assert!(!f.dispatch(&job));
     let run = f.latest(&job);
     assert_eq!((run.state.as_str(), run.session), ("failed", None));
@@ -1322,6 +1302,102 @@ fn a_profile_of_an_earlier_ruca_gets_the_tables_and_keeps_its_automations() -> i
     let left: u32 =
         f.db.query_row("SELECT count(*) FROM schedule_terminals", [], |r| r.get(0))
             .unwrap();
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
+fn gemini_and_copilot_report_terminal_runs_through_their_hooks() -> io::Result<()> {
+    for (provider, name, flag) in [
+        (Provider::Gemini, "gemini", "--prompt-interactive"),
+        (Provider::Copilot, "copilot", "-i"),
+    ] {
+        let mut f = fixture()?;
+        let bin = f.root.join("bin");
+        f.path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+        let program = CLAUDE
+            .replace("status.sh\" claude", &format!("status.sh\" {name}"))
+            .replace(
+                "*) json='{}'",
+                "*) json='{\"notification_type\":\"permission_prompt\"}'",
+            );
+        fs::write(bin.join(name), program)?;
+        program::executable(bin.join(name))?;
+        let job = f.save(provider, reuse())?;
+        assert!(f.dispatch(&job), "{:?}", f.latest(&job).error);
+        let first = f.latest(&job).session.unwrap();
+        wait("arguments", || f.root.join("args").exists());
+        let args = fs::read_to_string(f.root.join("args"))?;
+        assert_eq!(args, format!("{flag}\0 {PROMPT}\0"));
+        f.say(&job, "working");
+        f.until(&job, "running");
+        f.say(&job, "waiting");
+        assert_eq!(f.until(&job, "waiting").session, Some(first));
+        assert!(!f.root.join("made").exists());
+        f.say(&job, "done");
+        f.until(&job, "completed");
+        assert!(f.dispatch(&job));
+        wait("a pasted prompt", || f.typed(first).ends_with(&pasted()));
+        assert_eq!(f.finish(&job), first);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bot_lends_only_the_reviewed_role_to_its_terminal() -> io::Result<()> {
+    let f = fixture()?;
+    let role = Role {
+        name: "Inspector".into(),
+        purpose: "Inspect this repository".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let id = f
+        .chats
+        .register_bot(&f.project, Provider::Claude, role.clone())?;
+    f.chats.edit_memory(id, None, Some("Private notes"), None)?;
+    let save = |action: Save<'_>, prompt: &str| {
+        let bot = BotTarget::capture(&f.chats.bot(id)?)?;
+        f.chats.save_schedule(
+            action,
+            Target::Bot(&bot),
+            "Audit",
+            prompt,
+            Timing::Interval(3600),
+            Some(terminal()),
+        )
+    };
+    let create = || Save::Create { enabled: true };
+    assert!(save(create(), "api_key=private").is_err());
+    let job = save(create(), "Check the build")?;
+    let _ = f.finished(&job);
+    let args = fs::read_to_string(f.root.join("args"))?;
+    assert!(args.contains("Inspect this repository"));
+    assert!(args.contains("Check the build"));
+    assert!(!args.contains("Private notes"));
+    let changed = Role {
+        purpose: "Read the report".into(),
+        ..role.clone()
+    };
+    f.chats.update_bot_role(id, &role.revision()?, changed)?;
+    assert!(!f.dispatch(&job));
+    assert!(f.latest(&job).error.unwrap().contains("bot role changed"));
+    let edited = save(Save::Edit(&job), "Check the build")?;
+    assert_ne!(f.finished(&edited), Uuid::nil());
+    assert!(fs::read_to_string(f.root.join("args"))?.contains("Read the report"));
+    let confirmed =
+        f.db.query_row("SELECT count(*) FROM schedule_terminal_roles", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap();
+    assert_eq!(confirmed, 1);
+    f.chats.delete_reviewed_schedule(&edited)?;
+    let left =
+        f.db.query_row("SELECT count(*) FROM schedule_terminal_roles", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap();
     assert_eq!(left, 0);
     Ok(())
 }

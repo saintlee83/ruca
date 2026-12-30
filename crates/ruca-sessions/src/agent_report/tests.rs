@@ -197,6 +197,7 @@ fn copilot_waits_only_when_it_asks_the_user() -> io::Result<()> {
     let error = |recoverable| format!(r#"{{"error":{{}},"recoverable":{recoverable}}}"#);
     assert_eq!(said(State::Done, &error(true)), State::Working);
     assert_eq!(said(State::Done, &error(false)), State::Done);
+    assert!(reports.current().unwrap().failed);
     agent.kill();
     Ok(())
 }

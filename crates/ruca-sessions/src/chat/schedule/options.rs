@@ -188,9 +188,8 @@ impl Chats {
     ) -> io::Result<()> {
         let bot = local::BotTarget::capture(&self.bot(bot)?)?;
         options.validate(bot.provider)?;
-        if options.terminal && !bot.is_workspace_helper() {
-            // The bot's role and memory are of its conversations.
-            return Err(invalid("A bot's automations run in a chat."));
+        if options.terminal && !copies::stored(&self.db, "schedule", &id.to_string())?.is_empty() {
+            return Err(invalid("Run an automation with attachments in Chat."));
         }
         if options.reuse_session && new_run.is_some() {
             return Err(invalid(

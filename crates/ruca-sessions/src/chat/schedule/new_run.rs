@@ -137,6 +137,7 @@ impl Chats {
                 params![job.id.to_string(), slot, chat.to_string()],
             )
             .map_err(db_err)?;
+        self.review_run_copies(job, chat)?;
         self.store_run_options(
             job,
             chat,

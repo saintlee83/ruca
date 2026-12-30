@@ -16,6 +16,7 @@ pub use completion::CompletionReader;
 pub mod config;
 pub mod context_usage;
 mod continuation;
+pub mod copies;
 mod copilot;
 mod database;
 pub use continuation::InterruptedTurn;
@@ -1029,9 +1030,11 @@ impl Chats {
             ));
         }
         let n = db.last_insert_rowid() as u64;
-        if let Some(run) = run {
-            self.record_run_turn(run, id, n)?;
-        }
+        let copies = if let Some(run) = run {
+            self.record_run_turn(run, id, n)?
+        } else {
+            files::Publication::default()
+        };
         if interactive {
             self.enable_turn_approvals(id, sid)?;
         }
@@ -1058,7 +1061,7 @@ impl Chats {
             } else {
                 None
             };
-            tx.commit().map_err(db_err)?;
+            copies.commit(tx)?;
             if lease.is_some() {
                 *self.scheduler_run.borrow_mut() = lease;
             }
@@ -1455,7 +1458,7 @@ impl Chats {
                 let chosen = (approval, options.model.as_deref());
                 let resumed = previous.as_deref();
                 if let Some(opened) =
-                    self.gemini_open(turn, resumed, &prompt, chosen, (&agent, &cmd))?
+                    self.gemini_open(turn, resumed, &prompt, chosen, (&agent, &cmd), tools.acp()?)?
                 {
                     return self.gemini_turn(turn, opened, prompt, retold);
                 }
@@ -1480,7 +1483,10 @@ impl Chats {
         let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
         let (permission, model) = (options.permission.as_deref(), options.model.as_deref());
         // Full access asks nobody, so nobody has to be there.
-        let serves = asks || plain && permission == Some("full-access");
+        let skills = (provider == Provider::Codex)
+            .then_some(tools.skills.as_deref())
+            .flatten();
+        let serves = asks || plain && (permission == Some("full-access") || skills.is_some());
         let served = if serves && provider == Provider::Codex {
             codex_server::open(
                 self,
@@ -1489,10 +1495,16 @@ impl Chats {
                 &codex_tools,
                 previous.as_deref(),
                 (permission, model),
+                (skills, asks),
             )?
         } else {
             None
         };
+        if skills.is_some() && served.is_none() {
+            return Err(invalid(
+                "Codex could not open a dedicated app-server with this bot’s skills and permissions. Update Codex or remove the skill. No message was sent.",
+            ));
+        }
         let (mut child, pipes, served) = match served {
             Some(opened) => {
                 let served = ((opened.thread, opened.asks), opened.early);
@@ -1628,6 +1640,7 @@ impl Chats {
         let mut signed_out = signed_out::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut reader = subagents::Reader::default();
+        let mut open_code_mcp = None;
         let mut waiting = retries::Waiting::default();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
@@ -1712,6 +1725,24 @@ impl Chats {
                 let told = taken.len();
                 let mut changed = decided.observe(&mut taken, provider, &e, answer.len());
                 changed |= reader.observe(&mut taken, provider, &e, crate::now());
+                if provider == Provider::OpenCode
+                    && e["type"] == "tool_use"
+                    && e["part"]["tool"]
+                        .as_str()
+                        .is_some_and(|name| name.contains('_'))
+                    && let Some(id) = steps::opencode::id(&e["part"])
+                    && let Some(step) = taken.iter_mut().rev().find(|s| s.id.as_deref() == Some(id))
+                    && step.server.is_none()
+                    && step.action.contains('_')
+                {
+                    let servers = open_code_mcp.get_or_insert_with(|| {
+                        open_code_server
+                            .as_ref()
+                            .and_then(opencode_server::Server::mcp_names)
+                            .unwrap_or_else(|| tools.server_names())
+                    });
+                    steps::opencode::identify(step, servers);
+                }
                 changed |= outputs::saved(&mut taken, provider, &e, put.as_deref());
                 if changed {
                     steps::long::place(&mut taken, answer.len());

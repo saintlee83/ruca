@@ -1,7 +1,7 @@
 //! No worker starts here. `tests/look_around.rs` runs a look with a fake agent.
 use super::*;
 
-fn setup(provider: Provider) -> io::Result<(tempfile::TempDir, Chats, Uuid)> {
+pub(super) fn setup(provider: Provider) -> io::Result<(tempfile::TempDir, Chats, Uuid)> {
     let temp = tempfile::tempdir()?;
     let chats = crate::Store::at(&temp.path().join("profile"))?.chats()?;
     let bot = chats.register_bot(
@@ -38,9 +38,11 @@ fn looked(chats: &Chats, bot: Uuid, answer: &str) -> Uuid {
             params![run.to_string(), Uuid::new_v4().to_string(), PROMPT, answer, now()],
         )
         .unwrap();
-    chats
-        .record_run_turn(run, run, chats.db.last_insert_rowid() as u64)
-        .unwrap();
+    drop(
+        chats
+            .record_run_turn(run, run, chats.db.last_insert_rowid() as u64)
+            .unwrap(),
+    );
     run
 }
 

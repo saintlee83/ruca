@@ -40,6 +40,11 @@ pub struct Schedule {
     pub bot: Uuid,
     pub name: String,
     pub prompt: String,
+    /// Local copies are excluded from schedule RPCs.
+    #[serde(skip)]
+    pub files: Vec<copies::Saved>,
+    #[serde(skip)]
+    pub files_need_review: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub every_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,18 +145,22 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
     let ready = db
         .query_row(
-            "SELECT count(*)=42 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=56 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
+              'bot_look_sources','look_sources_removed','bot_skill_projects','skill_projects_removed',
+              'owner_file_copies','item_copy_removed','schedule_copy_removed',
+              'schedule_copy_reviews','schedule_copy_review_removed','schedule_copy_destinations',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
               'chat_plans','chat_steers','chat_mcp_servers','chat_rewinds','chat_subagent_stops',
               'bot_tidy_ups','bot_tools','forget_chat_answers','chat_file_snapshots',
+              'chat_extra_snapshots','chat_extra_snapshots_removed',
               'chat_dock_cleared','run_chats','schedule_terminal_runs','schedule_terminal_sessions',
               'turns_finished','schedule_local_zones','chat_forks','chat_options_fast',
               'bot_settings_fast','chat_tool_outputs','chat_turn_retries','chat_rewind_undos',
               'chat_cli_sessions','schedule_run_setups','turns_steered','chat_unsent_files',
               'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded','chats_of_folder',
-              'chat_sent_drafts','schedule_proposals')",
+              'chat_sent_drafts','schedule_proposals','schedule_terminal_roles','terminal_role_removed')",
             [],
             |r| r.get(0),
         )
@@ -188,10 +197,12 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::mcp_servers::schema(&tx)?;
     super::bots::settings::schema(&tx)?;
     super::bots::own_tools::schema(&tx)?;
+    super::bots::own_skills::projects::schema(&tx)?;
     super::rewind::schema(&tx)?;
     super::outputs::schema(&tx)?;
     super::retries::schema(&tx)?;
     super::attachments::added(&tx)?;
+    super::copies::schema(&tx)?;
     super::sent_drafts::schema(&tx)?;
     // A window asks every few seconds which turns finished. Without it each look reads every
     // turn ever stored, as the time stands behind the steps in a row.
@@ -401,6 +412,11 @@ impl Chats {
             let next = if enabled {
                 // The bot may have another agent than when the arguments were written.
                 let job = self.schedule_by_id(id.parse().map_err(io::Error::other)?)?;
+                if job.files_need_review {
+                    return Err(invalid(
+                        "Edit this automation in Ruca and review the saved files before resuming.",
+                    ));
+                }
                 extra_args::check(
                     self.bot(job.bot)?.provider,
                     job.options.extra_args.as_deref().unwrap_or_default(),
@@ -479,11 +495,17 @@ impl Chats {
                     .parse()
                     .map_err(io::Error::other)
             };
+            let (id, bot) = (uuid(0)?, uuid(1)?);
+            let files = copies::stored(&self.db, "schedule", &id.to_string())?;
+            let files_need_review =
+                !files.is_empty() && self.approved_copy_target(id, bot)?.is_none();
             jobs.push(Schedule {
-                id: uuid(0)?,
-                bot: uuid(1)?,
+                id,
+                bot,
                 name: r.get(2).map_err(db_err)?,
                 prompt: r.get(3).map_err(db_err)?,
+                files,
+                files_need_review,
                 every_seconds: r.get(4).map_err(db_err)?,
                 schedule: r.get(8).map_err(db_err)?,
                 timezone: r.get(9).map_err(db_err)?,
@@ -694,6 +716,9 @@ impl Chats {
             return Ok(None);
         }
         let job = self.schedule_by_id(id.parse().map_err(io::Error::other)?)?;
+        if job.files_need_review {
+            return Ok(None);
+        }
         // As in Orca, a run waits behind the user's turn in its conversation too.
         match self.free_conversation(&job) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),

@@ -105,14 +105,15 @@ impl Chats {
         run: Uuid,
         chat: Uuid,
         turn: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<files::Publication> {
+        let copies = self.attach_run_copies(run, chat, turn)?;
         self.db
             .execute(
                 "INSERT INTO schedule_run_turns(run,chat,turn) VALUES(?,?,?)",
                 params![run.to_string(), chat.to_string(), turn],
             )
             .map_err(db_err)?;
-        Ok(())
+        Ok(copies)
     }
 
     /// The conversation a run was sent in, and as which turn. A run sent by an earlier Ruca

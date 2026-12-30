@@ -40,6 +40,9 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         "CREATE TABLE IF NOT EXISTS schedule_terminals(schedule TEXT PRIMARY KEY);
          CREATE TRIGGER IF NOT EXISTS schedule_terminal_removed AFTER DELETE ON bot_schedules
             BEGIN DELETE FROM schedule_terminals WHERE schedule=OLD.id; END;
+         CREATE TABLE IF NOT EXISTS schedule_terminal_roles(schedule TEXT PRIMARY KEY, revision TEXT NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS terminal_role_removed AFTER DELETE ON schedule_terminals
+            BEGIN DELETE FROM schedule_terminal_roles WHERE schedule=OLD.schedule; END;
          CREATE TABLE IF NOT EXISTS schedule_terminal_runs(
             run TEXT PRIMARY KEY, session TEXT, state TEXT, started INTEGER,
             finished INTEGER, error TEXT, closed INTEGER NOT NULL DEFAULT 0);",
@@ -143,7 +146,11 @@ fn ending(
 fn is_command(provider: Provider, prompt: &str) -> bool {
     // The paste leaves out control characters.
     let start = prompt.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
-    start.starts_with('!') || provider == Provider::Codex && start.starts_with('/')
+    start.starts_with('!')
+        || matches!(
+            provider,
+            Provider::Codex | Provider::Copilot | Provider::Gemini
+        ) && start.starts_with('/')
 }
 
 impl Chats {
@@ -161,6 +168,56 @@ impl Chats {
         };
         self.db.execute(sql, [schedule]).map_err(db_err)?;
         Ok(())
+    }
+
+    /// Only the window records a role for terminal launches. An edit by a
+    /// different client or a subsequent change to the bot needs a new review.
+    pub(super) fn review_terminal_role(
+        &self,
+        id: Uuid,
+        target: &local::BotTarget,
+        prompt: &str,
+    ) -> io::Result<()> {
+        let id = id.to_string();
+        if target.is_workspace_helper() {
+            self.db
+                .execute(
+                    "DELETE FROM schedule_terminal_roles WHERE schedule=?",
+                    [&id],
+                )
+                .map_err(db_err)?;
+        } else {
+            target.terminal_prompt(prompt)?;
+            self.db
+                .execute(
+                    "INSERT OR REPLACE INTO schedule_terminal_roles(schedule,revision) VALUES(?,?)",
+                    params![id, target.terminal_revision()?],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    fn terminal_target(&self, job: &Schedule) -> io::Result<local::BotTarget> {
+        let target = local::BotTarget::capture(&self.bot(job.bot)?)?;
+        let approved: Option<String> = self
+            .db
+            .query_row(
+                "SELECT revision FROM schedule_terminal_roles WHERE schedule=?",
+                [job.id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let wanted = (!target.is_workspace_helper())
+            .then(|| target.terminal_revision())
+            .transpose()?;
+        if approved != wanted {
+            return Err(invalid(
+                "The bot role changed. Open this automation in Ruca, review the terminal message and save it again.",
+            ));
+        }
+        Ok(target)
     }
 
     /// Caller holds the transaction that claims the slot.
@@ -210,7 +267,10 @@ impl Chats {
             argv.extend(extra.argv.iter().map(OsString::from));
         }
         // OpenCode takes a value that starts with a dash for another option.
-        let dashed = provider == Provider::OpenCode && prompt.starts_with('-');
+        let dashed = matches!(
+            provider,
+            Provider::OpenCode | Provider::Copilot | Provider::Gemini
+        ) && prompt.starts_with('-');
         let prompt = format!("{}{prompt}", if dashed { " " } else { "" });
         argv.extend(agent.argv(Some(&prompt))?.into_iter().skip(own));
         Ok(argv)
@@ -221,6 +281,17 @@ impl Chats {
         if !self.runs_in_terminal(&run.to_string())? {
             return Ok(());
         }
+        let schedule: String = self
+            .db
+            .query_row(
+                "SELECT schedule FROM scheduled_work WHERE chat=?",
+                [run.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
+        let target = self.terminal_target(&job)?;
+        target.terminal_prompt(&job.prompt)?;
         let provider = self.info(run)?.provider;
         let profile = self.store.root.parent();
         match profile.and_then(|profile| agent_report::unavailable(profile, provider)) {
@@ -233,13 +304,20 @@ impl Chats {
     /// another, also when Ruca ends in between. Nor does a session get a run while it has one.
     pub(super) fn claim_terminal(
         &self,
-        schedule: Uuid,
+        job: &Schedule,
         run: Uuid,
         session: Uuid,
-        prompt: &str,
+        message: &str,
     ) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        let current = self.checked_schedule(job)?;
+        let target = self.terminal_target(&current)?;
+        if !current.options.terminal || target.terminal_prompt(&current.prompt)? != message {
+            return Err(invalid(
+                "The automation changed before the terminal started.",
+            ));
+        }
         // The conditions a chat's turn is admitted with.
         let claimed = tx
             .execute(
@@ -256,8 +334,8 @@ impl Chats {
                     run.to_string(),
                     session.to_string(),
                     now(),
-                    schedule.to_string(),
-                    prompt
+                    job.id.to_string(),
+                    current.prompt
                 ],
             )
             .map_err(db_err)?;
@@ -337,7 +415,7 @@ impl Chats {
             return Ok(false);
         };
         // First, so that a run that was sent always has its terminal.
-        self.claim_terminal(job.id, run, session.id(), prompt)?;
+        self.claim_terminal(job, run, session.id(), prompt)?;
         let offer = match session.offer(run, prompt) {
             Ok(Offer::Sent) => return Ok(true),
             Ok(offer) => offer,
@@ -385,6 +463,14 @@ impl Chats {
     ) -> io::Result<()> {
         let info = self.info(run)?;
         let job = self.schedule_by_id(schedule)?;
+        if job.prompt != prompt || !job.options.terminal {
+            return Err(invalid(
+                "The automation changed before the terminal started.",
+            ));
+        }
+        let target = self.terminal_target(&job)?;
+        let message = target.terminal_prompt(prompt)?;
+        let prompt = message.as_str();
         if self.continue_terminal(&job, run, prompt)? {
             return Ok(());
         }
@@ -395,7 +481,7 @@ impl Chats {
             prepare(&info.cwd, &argv);
         }
         let session = Uuid::new_v4();
-        self.claim_terminal(schedule, run, session, prompt)?;
+        self.claim_terminal(&job, run, session, prompt)?;
         let purpose = Some(crate::Purpose::Automation(&info.cwd, run, &variables));
         let started = self
             .store

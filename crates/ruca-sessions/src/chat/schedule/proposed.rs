@@ -107,6 +107,9 @@ impl Chats {
                 "The bot of this automation changed. Read again what it runs.",
             ));
         }
+        if read.options.terminal {
+            self.review_terminal_role(read.id, target, &read.prompt)?;
+        }
         let id = read.id.to_string();
         tx.execute("DELETE FROM schedule_proposals WHERE schedule=?", [&id])
             .map_err(db_err)?;
