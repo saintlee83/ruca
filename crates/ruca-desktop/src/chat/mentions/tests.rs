@@ -1,7 +1,10 @@
 use super::*;
 use crate::chat::{Chat, Provider, Quote, Store, Workspace, picker::tests::write, split_mentions};
 use eframe::egui;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_sessions::chat::{
     mentions::notes,
     steps::{Steer, Step},
@@ -172,9 +175,16 @@ fn a_korean_particle_does_not_hide_the_read_permission() -> io::Result<()> {
     f.h.get_by_label("Chat · Parser · Working").click();
     f.h.run_steps(3);
     let token = f.h.state().composer().trim_end().to_owned();
+    assert_eq!(token, "@\"Parser\"");
     f.h.state_mut().prompt = format!("{token}의 내용을 읽어.");
     f.h.run_steps(3);
-    f.h.get_by_label("Remove Chat mention Parser").click();
+    let chat = f.h.state();
+    assert_eq!(chat.mentions.named(chat.current, chat.composer()).len(), 1);
+    // The composer can still move after the picker closes. Activate the
+    // named control so the click follows the mention across that reflow.
+    let remove = f.h.get_by_label("Remove Chat mention Parser");
+    assert!(!remove.accesskit_node().is_disabled());
+    remove.click_accesskit();
     f.h.run_steps(3);
     assert_eq!(f.h.state().composer(), "의 내용을 읽어.");
     let c = f.h.state();
