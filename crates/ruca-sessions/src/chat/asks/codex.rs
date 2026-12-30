@@ -43,6 +43,12 @@ pub(super) fn hears_apart(request: &Value) -> bool {
 
 /// Reads a request, or says why it is refused.
 pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
+    match request["method"].as_str() {
+        Some(acp::METHOD) => return acp::read(request),
+        Some(opencode::METHOD | opencode::QUESTION) => return opencode::read(request),
+        _ => {}
+    }
+    let request = &for_review(request);
     let params = &request["params"];
     let mut input = Vec::new();
     let mut turn = Vec::new();
@@ -97,8 +103,6 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
             "more permissions"
         }
         Some(QUESTIONS) => return questions(&params["questions"]),
-        Some(acp::METHOD) => return acp::read(request),
-        Some(opencode::METHOD | opencode::QUESTION) => return opencode::read(request),
         Some(ELICITATION) => return elicitation(request),
         _ => return Err("Ruca does not know this kind of request"),
     };
