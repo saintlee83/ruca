@@ -261,6 +261,9 @@ impl Chat {
             ui.ctx().accesskit_node_builder(label.id, |node| {
                 node.set_live(egui::accesskit::Live::Polite);
             });
+            if note == AGENT_GONE && self.bot.is_none() {
+                crate::settings::install::chat_button(ui, self.provider, false);
+            }
         }
     }
 

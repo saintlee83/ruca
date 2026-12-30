@@ -74,13 +74,16 @@ fn the_skill_names_only_what_the_command_knows() {
     assert!(named > 15, "{named}");
     for known in [
         "ruca file open --focus",
+        "ruca terminal split --terminal --direction",
+        "ruca terminal switch --terminal",
+        "ruca terminal read --terminal --lines --after",
         "ruca git status --worktree --json",
     ] {
         check(&words(known)).unwrap();
     }
     for gone in [
         "ruca terminal list --tab",
-        "ruca terminal split",
+        "ruca terminal split --tab",
         "ruca git --force",
     ] {
         assert!(check(&words(gone)).is_err(), "{gone}");

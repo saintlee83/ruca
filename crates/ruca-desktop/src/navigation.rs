@@ -63,8 +63,11 @@ pub enum Navigation {
     },
     Close,
     /// What Command-Q asks for. Elsewhere closing the window ends Ruca.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
+    /// Resolve edits before stopping exactly the terminals the user confirmed.
+    QuitAll(Vec<crate::quit_all::Terminal>),
+    /// Only after the user reviewed the verified release.
+    InstallUpdate,
     Restart,
     Recover(crate::state::Repair),
 }
@@ -298,6 +301,13 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
+        #[cfg(windows)]
+        if requested && self.closes_to_tray() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            return;
+        }
         // A frame that egui lays out twice took what was next the first time.
         if !requested && self.next.is_none() && ctx.current_pass_index() == 0 {
             self.stays_open();
@@ -316,7 +326,13 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
                     self.next,
-                    Some(Navigation::Quit | Navigation::Restart | Navigation::Recover(_))
+                    Some(
+                        Navigation::Quit
+                            | Navigation::QuitAll(_)
+                            | Navigation::InstallUpdate
+                            | Navigation::Restart
+                            | Navigation::Recover(_)
+                    )
                 ) {
                     self.next = Some(Navigation::Close);
                 }
@@ -326,6 +342,8 @@ impl Desktop {
                 Some(
                     Navigation::Close
                         | Navigation::Quit
+                        | Navigation::QuitAll(_)
+                        | Navigation::InstallUpdate
                         | Navigation::Restart
                         | Navigation::Recover(_)
                 )
@@ -336,6 +354,22 @@ impl Desktop {
         }
         let ends = |nav: &Navigation| self.ends(nav);
         if requested && ends(&Navigation::Close) || self.next.as_ref().is_some_and(ends) {
+            if requested
+                && self.floating.dirty()
+                && !self.next.as_ref().is_some_and(|nav| self.ends(nav))
+            {
+                self.next = Some(Navigation::Close);
+            }
+            if self.floating.before_quit(&mut self.next) {
+                if requested {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                self.stays_open();
+                self.next = None;
+                crate::single_instance::bring_forward(ctx);
+                ctx.request_repaint();
+                return;
+            }
             self.save_boxes();
         }
         if requested {
@@ -609,7 +643,13 @@ impl Desktop {
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Navigation::InstallUpdate => self.updates.install(ctx),
+            Navigation::QuitAll(reviewed) => self.stop_and_quit(ctx, reviewed),
             Navigation::Quit => {
+                #[cfg(windows)]
+                {
+                    self.tray.quitting = true;
+                }
                 #[cfg(target_os = "macos")]
                 {
                     self.window_close = crate::lifecycle::WindowClose::Exit;
@@ -634,7 +674,11 @@ impl Desktop {
     /// Whether `nav` ends this process.
     pub(crate) fn ends(&self, nav: &Navigation) -> bool {
         match nav {
-            Navigation::Quit | Navigation::Restart | Navigation::Recover(_) => true,
+            Navigation::Quit
+            | Navigation::QuitAll(_)
+            | Navigation::InstallUpdate
+            | Navigation::Restart
+            | Navigation::Recover(_) => true,
             Navigation::Close => self.closing_quits(),
             _ => false,
         }
@@ -644,7 +688,9 @@ impl Desktop {
     fn closing_quits(&self) -> bool {
         #[cfg(target_os = "macos")]
         return self.window_close == crate::lifecycle::WindowClose::Exit;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        return !self.closes_to_tray();
+        #[cfg(not(any(target_os = "macos", windows)))]
         true
     }
 
@@ -660,6 +706,10 @@ impl Desktop {
         {
             self.window_close = crate::lifecycle::WindowClose::Exit;
             crate::lifecycle::record(c"restart requested");
+        }
+        #[cfg(windows)]
+        {
+            self.tray.quitting = true;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         Ok(())

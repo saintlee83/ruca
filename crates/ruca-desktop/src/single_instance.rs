@@ -225,6 +225,8 @@ impl Instance {
 
 /// Bring the window to the front, also a minimized or hidden one.
 pub(crate) fn bring_forward(ctx: &egui::Context) {
+    #[cfg(windows)]
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     #[cfg(target_os = "macos")]
     crate::lifecycle::bring_forward();
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

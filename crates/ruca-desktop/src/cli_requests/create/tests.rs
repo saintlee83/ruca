@@ -56,6 +56,46 @@ mod started {
     }
 
     #[test]
+    fn a_split_stays_behind_until_the_requested_pane_is_selected() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, workspace) = owned(root.path())?;
+        let sessions = h.state().sessions.clone();
+        let _stop = Stop(sessions.clone());
+        let shown = front(&h, &workspace);
+        let first = request(&mut h, create(&workspace, None))
+            .unwrap()
+            .terminal
+            .unwrap();
+        let split = |id| Command::Split {
+            worktree: workspace.clone(),
+            terminal: id,
+            down: true,
+            title: None,
+            argv: vec!["/bin/sleep".into(), "60".into()],
+        };
+        let count = sessions.list()?.len();
+        assert!(request(&mut h, split(Uuid::new_v4())).is_err());
+        assert_eq!(sessions.list()?.len(), count);
+        let child = request(&mut h, split(first)).unwrap().terminal.unwrap();
+        assert_eq!(front(&h, &workspace), shown);
+        let selected = Command::Switch {
+            worktree: workspace.clone(),
+            terminal: child,
+        };
+        request(&mut h, selected).unwrap();
+        let Tab::Terminal(tree) = h.state().benches[&workspace].front().unwrap() else {
+            panic!()
+        };
+        assert!(matches!(tree, Split::Branch { down: true, .. }));
+        assert_eq!(
+            tree.leaves().iter().map(|p| p.id()).collect::<Vec<_>>(),
+            [first, child]
+        );
+        assert!(tree.leaves()[1].grabs_focus());
+        Ok(())
+    }
+
+    #[test]
     fn a_program_starts_once_in_a_tab_behind_the_one_in_use() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut h, workspace) = owned(root.path())?;

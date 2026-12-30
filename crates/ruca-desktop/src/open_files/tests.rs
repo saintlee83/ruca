@@ -53,8 +53,13 @@ fn a_file_opens_in_its_innermost_workspace_and_adds_no_project() -> io::Result<(
     assert_eq!(h.state().workspace.as_ref(), Some(&inner));
     assert_eq!(front(&h), Some("docs/plan.md".into()));
 
+    launch(&mut h, &root.join("loose.md"));
+    h.get_by_label("Floating workspace");
+    h.get_by_label("loose.md");
+    assert_eq!(front(&h), Some("docs/plan.md".into()));
+    fs::write(root.join("other.rs"), "text")?;
     for (file, why) in [
-        ("loose.md", "It is in no workspace."),
+        ("other.rs", "Choose a regular Markdown"),
         ("missing.md", "Failed to open the file missing.md."),
     ] {
         launch(&mut h, &root.join(file));

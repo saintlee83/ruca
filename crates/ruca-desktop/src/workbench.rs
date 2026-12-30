@@ -4245,6 +4245,10 @@ impl Desktop {
 
     /// Carries out a command, pressed or picked from Orca's palette.
     pub(crate) fn run_command(&mut self, ctx: &egui::Context, command: Command) {
+        if self.floating.command(command) {
+            ctx.request_repaint();
+            return;
+        }
         if command == Command::Settings {
             self.open_settings(ctx, None);
             return;

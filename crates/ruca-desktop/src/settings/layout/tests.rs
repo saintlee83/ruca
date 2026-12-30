@@ -199,7 +199,8 @@ fn agents_that_are_not_installed_lead_to_their_own_page() -> io::Result<()> {
     let mut h = settings(tmp.path(), 1200.0)?;
     open(&mut h, Pane::Agents);
     h.get_by_label("Available to install");
-    // What is installed is not offered, and nothing here installs an agent.
+    // Missing agents have their own install action. Nothing starts on this page.
+    h.get_by_label("Install openclaude");
     for absent in ["claude docs", "minimax-code docs", "Install"] {
         assert!(h.query_by_label(absent).is_none(), "{absent}");
     }

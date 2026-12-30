@@ -11,6 +11,7 @@ pub(crate) enum Link {
         bot: Uuid,
         chat: Option<Uuid>,
     },
+    Notification(Uuid),
     /// Any other link of Ruca's scheme. Its text goes no further.
     Refused,
 }
@@ -25,6 +26,9 @@ impl Link {
     }
 
     fn bot(rest: &str) -> Option<Self> {
+        if let Some(key) = rest.strip_prefix("//notification/") {
+            return Some(Self::Notification(id(key)?));
+        }
         let rest = rest.strip_prefix("//bot/")?;
         let (bot, chat) = match rest.split_once("?session=") {
             Some((bot, chat)) => (bot, Some(id(chat)?)),
@@ -58,6 +62,14 @@ mod tests {
     #[test]
     fn only_a_bot_and_its_chat_are_named_by_a_link() {
         let (bot, chat) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(
+            Link::of(&format!("ruca://notification/{chat}")),
+            Some(Link::Notification(chat))
+        );
+        assert_eq!(
+            Link::of(&format!("ruca://notification/{chat}?command=x")),
+            Some(Link::Refused)
+        );
         let home = to_bot(bot);
         let named = |chat| Some(Link::Bot { bot, chat });
         assert_eq!(Link::of(&home), named(None));
@@ -68,6 +80,10 @@ mod tests {
         );
         for bad in [
             "ruca:".into(),
+            "ruca://connector/github?token=anything".into(),
+            "ruca://plugins/acme.counter?path=other".into(),
+            "ruca://plugins/acme../dir".into(),
+            format!("ruca://bot/access-request/{bot}/{chat}?approve=true"),
             "ruca://".into(),
             "ruca://bot/".into(),
             "ruca:///etc/passwd".into(),

@@ -66,6 +66,8 @@ pub struct Saved {
     /// The terminals and chats whose question the user was told of, and since when each waits.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub waited_told: BTreeMap<Uuid, u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notification_links: Vec<crate::notify::routes::Route>,
     /// Orca's review notes, kept per worktree until they are cleared.
     pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
     /// Local branch comparison choices for each reviewed workspace.
@@ -108,6 +110,9 @@ pub struct Settings {
     /// What a project does differently from the settings here, by its path.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub project_rules: BTreeMap<String, crate::settings::rules::Rules>,
+    /// Variable references only, by project or group ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_variables: BTreeMap<String, Vec<crate::settings::project_secrets::Binding>>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub skip_setup: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -122,6 +127,12 @@ pub struct Settings {
     /// A terminal that goes quiet out of sight is announced while the window is in the
     /// background.
     pub notifications: bool,
+    /// The system tray, or the macOS menu bar.
+    pub show_tray: bool,
+    /// Check the publisher in this build and stage verified updates. Installation always asks.
+    pub background_updates: bool,
+    #[cfg(windows)]
+    pub minimize_to_tray: bool,
     /// Command-line arguments an agent is started with, by agent, such as a model or a
     /// permission mode.
     pub agent_arguments: BTreeMap<String, String>,
@@ -565,11 +576,16 @@ impl Default for Settings {
             local_archive: BTreeMap::new(),
             issue_commands: BTreeMap::new(),
             project_rules: BTreeMap::new(),
+            project_variables: BTreeMap::new(),
             skip_setup: BTreeSet::new(),
             parallel_setup: BTreeSet::new(),
             autosave: false,
             word_wrap: true,
             notifications: true,
+            show_tray: true,
+            background_updates: false,
+            #[cfg(windows)]
+            minimize_to_tray: false,
             agent_arguments: BTreeMap::new(),
             agent_paths: BTreeMap::new(),
             agents_open_as: "terminal".to_owned(),

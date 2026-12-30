@@ -1,6 +1,8 @@
 //! Files the system hands to the app: a launch argument, "Open With" or a double-click. Each
 //! opens in the workspace it is in. No project is added for one that is in none.
 
+mod floating;
+pub(crate) use floating::{Floating, Ready};
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 #[cfg(test)]
@@ -77,7 +79,7 @@ fn find(store: &Store, file: &Path) -> io::Result<Found> {
         }
     }
     let nowhere = "It is in no workspace. Add its folder as a project, then open it again.";
-    found.ok_or_else(|| silent.unwrap_or_else(|| io::Error::other(nowhere)))
+    found.ok_or_else(|| silent.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, nowhere)))
 }
 
 impl Desktop {
@@ -89,9 +91,19 @@ impl Desktop {
             let look = || {
                 ruca_workspace::reach::answers(&file)?;
                 if file.is_dir() {
-                    return Ok(Navigation::AddProject(file.clone()));
+                    return Ok(Ready::Navigate(Box::new(Navigation::AddProject(
+                        file.clone(),
+                    ))));
                 }
-                find(&store, &file).map(|found| Navigation::Launched(Box::new(found)))
+                match find(&store, &file) {
+                    Ok(found) => Ok(Ready::Navigate(Box::new(Navigation::Launched(Box::new(
+                        found,
+                    ))))),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && file.is_file() => {
+                        floating::File::open(&file).map(|file| Ready::Floating(Box::new(file)))
+                    }
+                    Err(e) => Err(e),
+                }
             };
             look().map_err(|e| {
                 let name = file.file_name().unwrap_or(file.as_os_str()).display();
@@ -108,6 +120,17 @@ impl Desktop {
             self.file_launched = None;
             // Another file may be waiting for this one.
             ctx.request_repaint();
+            let result = match result {
+                Ok(Ready::Floating(file)) => {
+                    ctx.memory_mut(|m| m.stop_text_input());
+                    if let Err(e) = self.floating.open(*file, &mut self.unsaved_files) {
+                        self.error = Some(format!("Failed to open the file. {e}"));
+                    }
+                    return;
+                }
+                Ok(Ready::Navigate(nav)) => Ok(*nav),
+                Err(e) => Err(e),
+            };
             match result {
                 Ok(Navigation::Launched(found))
                     if self.workspace.as_ref() == Some(&found.workspace) =>

@@ -1,5 +1,5 @@
-//! Notifications of the app itself. The system knows them only by a random identifier, and the
-//! target of each stays here: one from an earlier run just brings the app forward.
+//! The system receives a random identifier. A recent click can still find
+//! its target on a later launch of this profile.
 
 use super::Target;
 use crate::egui;
@@ -64,7 +64,8 @@ define_class!(
         ) {
             let id = response.notification().request().identifier().to_string();
             if let Some(ctx) = WINDOW.get() {
-                super::follow(ctx, target(&id));
+                let saved = id.parse().ok().and_then(|id| super::routes::take(ctx, id));
+                super::follow(ctx, target(&id).or(saved));
             }
             done.call(());
         }
@@ -99,10 +100,20 @@ fn center(ctx: &egui::Context) -> Retained<UNUserNotificationCenter> {
     center
 }
 
+/// A launch can itself be the result of clicking an earlier notification.
+/// Installing the delegate asks for no permission.
+pub(super) fn listen(ctx: &egui::Context) {
+    if bundled() {
+        center(ctx);
+    }
+}
+
 /// The system asks for permission at the first one, and shows none after a refusal.
 pub(super) fn send(ctx: &egui::Context, title: &str, body: &str, notified: Option<Target>) {
-    let id = ruca_sessions::Uuid::new_v4().to_string();
+    let ticket = ruca_sessions::Uuid::new_v4();
+    let id = ticket.to_string();
     if let Some(notified) = notified {
+        super::routes::remember(ctx, ticket, &notified);
         remember(&id, notified);
     }
     let (title, body) = (title.to_owned(), body.to_owned());

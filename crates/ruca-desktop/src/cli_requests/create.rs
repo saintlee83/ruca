@@ -22,6 +22,7 @@ pub(super) struct Created {
     workspace: PathBuf,
     terminal: Terminal,
     name: Option<String>,
+    beside: Option<(ruca_sessions::Uuid, bool)>,
 }
 
 /// What the tab is called. The command stands first, as a tab shows some thirty letters: the title
@@ -58,7 +59,16 @@ impl Desktop {
         worktree: PathBuf,
         title: Option<String>,
         argv: Vec<OsString>,
+        beside: Option<(ruca_sessions::Uuid, bool)>,
     ) -> Result<Job<Found>, String> {
+        if let Some((id, _)) = beside
+            && !self
+                .terminals_of(&worktree)
+                .iter()
+                .any(|listed| listed.id == id)
+        {
+            return Err("The pane to split is not in that workspace.".into());
+        }
         let title = title.as_deref().map(pane_title).transpose()?;
         let name = name(title, &argv);
         let shell = argv.is_empty();
@@ -85,6 +95,7 @@ impl Desktop {
                 workspace,
                 terminal,
                 name,
+                beside,
             })))
         }))
     }
@@ -95,6 +106,7 @@ impl Desktop {
             workspace,
             mut terminal,
             name,
+            beside,
         } = created;
         let id = terminal.id();
         if self.deletes(&workspace) {
@@ -107,19 +119,55 @@ impl Desktop {
         terminal.defer_focus();
         terminal.name = name;
         self.fill_all_now();
+        let mut split = false;
         if let Some(shown) = self.terminal_from_cli(&workspace, id) {
             // The strip was read while the program started, and has it already.
             shown.name = terminal.name;
         } else if let Some(tabs) = self.benches.get_mut(&workspace) {
-            tabs.insert_behind(Tab::Terminal(Split::Leaf(terminal)));
+            if let Some((target, down)) = beside
+                && let Some(at) = tabs.list.iter().position(|tab| tab.has_session(target))
+                && matches!(tabs.list[at], Tab::Terminal(_))
+            {
+                let key = tabs.list[at].key();
+                let Tab::Terminal(tree) = std::mem::replace(&mut tabs.list[at], Tab::NewSession)
+                else {
+                    unreachable!()
+                };
+                let (mut tree, unused) = tree.insert(&|pane| pane.id() == target, down, terminal);
+                for pane in tree.leaves_mut() {
+                    pane.expanded = false;
+                }
+                tabs.list[at] = Tab::Terminal(tree);
+                tabs.remap_key(&key, &tabs.list[at].key());
+                if let Some(terminal) = unused {
+                    tabs.insert_behind(Tab::Terminal(Split::Leaf(terminal)));
+                } else {
+                    split = true;
+                }
+            } else {
+                tabs.insert_behind(Tab::Terminal(Split::Leaf(terminal)));
+            }
             tabs.asleep = false;
         } else {
             if let Some(name) = terminal.name {
                 self.saved.pane_names.insert(id, name);
             }
-            // Without its tab the first visit still finds the program, if that runs then.
-            self.save_tab(&workspace, SavedTab::Terminal(Split::Leaf(id)))
-                .map_err(|e| format!("Terminal {id} runs, but its tab could not be saved: {e}"))?;
+            if let Some((target,down)) = beside
+                && let Some(key) = self.saved.workspace_key(&workspace).map(str::to_owned)
+                && let Some(strip) = self.saved.workspaces.get_mut(&key)
+                && let Some(SavedTab::Terminal(tree)) = strip.tabs.iter_mut().find(|tab| matches!(tab,SavedTab::Terminal(tree) if tree.leaves().contains(&&target)))
+            {
+                let old = std::mem::replace(tree, Split::Leaf(id));
+                *tree = old.insert(&|other| *other==target,down,id).0;
+                split=true;
+            }
+            // A tab can close while its new program starts. Keep it available on its own.
+            if !split {
+                self.save_tab(&workspace, SavedTab::Terminal(Split::Leaf(id)))
+                    .map_err(|e| {
+                        format!("Terminal {id} runs, but its tab could not be saved: {e}")
+                    })?;
+            }
             if let Some(key) = self.saved.workspace_key(&workspace).map(str::to_owned)
                 && let Some(strip) = self.saved.workspaces.get_mut(&key)
             {
@@ -128,7 +176,11 @@ impl Desktop {
         }
         self.history.refresh();
         Ok(Done {
-            message: format!("Started terminal {id} in {}.", workspace.display()),
+            message: if beside.is_some() && !split {
+                format!("The original pane changed. Started terminal {id} in a separate tab.")
+            } else {
+                format!("Started terminal {id} in {}.", workspace.display())
+            },
             terminal: Some(id),
             ..Default::default()
         })

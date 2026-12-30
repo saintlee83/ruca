@@ -248,7 +248,7 @@ fn a_sidebar_asked_for_from_another_page_shows_in_a_narrow_window() -> io::Resul
 fn the_question_before_a_group_goes_keeps_the_left_sidebar_that_asks_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
-    h.state_mut().deleting_group = Some(("work".into(), "Work".into()));
+    h.state_mut().deleting_group = Some(("work".into(), [("work".into(), "Work".into())].into()));
     h.run_steps(3);
     for width in [700.0, 500.0] {
         h.set_size(vec2(width, 480.0));

@@ -41,6 +41,7 @@ user wants to see it now: it takes them away from what they are doing.
 server=$(ruca terminal create --title "Dev server" -- npm run dev)
 ruca terminal wait --terminal "$server" --text "ready in" --timeout 120
 ruca terminal read --terminal "$server" --lines 40
+ruca terminal read --terminal "$server" --lines 40 --after 0 --json
 ruca terminal wait --terminal "$server" --exit
 ruca terminal send --terminal "$server" --interrupt
 ruca terminal close --terminal "$server"
@@ -57,6 +58,10 @@ ruca terminal list
   the program goes on.
 - `ruca terminal send --terminal "$server" --text "r" --enter` types into a terminal. Always name
   the terminal: without an ID the text goes into the pane that the user used last.
+- For more output, pass the returned byte cursor to `ruca terminal read --after` on that terminal.
+  The `more` flag reports another page. If `truncated` is true, some older output was lost.
+- `ruca terminal split --terminal "$server" --direction down` adds a pane below that program.
+  `ruca terminal switch --terminal "$server"` brings it forward. Ask before taking focus.
 - Close only terminals that you opened. One that still works is not closed: interrupt it first.
 
 ## Workspaces
@@ -104,7 +109,7 @@ may have worked.
 
 ## What you must not do
 
-- Do not use `ruca exec`, `ruca terminal create` or `ruca terminal send` to get around a question,
+- Do not use `ruca exec`, `ruca terminal create`, `ruca terminal split` or `ruca terminal send` to get around a question,
   a permission, a rule or a sandbox of yours. What you may not run yourself, you may not run through
   Ruca. If one of these commands is refused, tell the user and let them decide.
 - Do not answer for the user: never type into a terminal in which another agent or a program waits

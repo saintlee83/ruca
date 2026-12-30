@@ -89,6 +89,26 @@ pub enum TerminalAction {
         #[arg(last = true, value_name = "COMMAND")]
         argv: Vec<OsString>,
     },
+    /// Add a pane to an existing terminal tab. Prints the new terminal ID.
+    Split {
+        #[arg(long)]
+        terminal: Uuid,
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+        #[arg(long, default_value = "right", value_parser = ["right", "down"])]
+        direction: String,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        #[arg(last = true, value_name = "COMMAND")]
+        argv: Vec<OsString>,
+    },
+    /// Bring this terminal's workspace, tab and pane to the front.
+    Switch {
+        #[arg(long)]
+        terminal: Uuid,
+        #[arg(long, default_value = "active")]
+        worktree: PathBuf,
+    },
     /// Print the last lines of a terminal as plain text. It can hold secrets: any terminal of the
     /// profile can be read, also of another workspace.
     Read {
@@ -98,6 +118,9 @@ pub enum TerminalAction {
         /// How many lines at most.
         #[arg(long, default_value = "100", value_parser = clap::value_parser!(u16).range(1..=5000))]
         lines: u16,
+        /// Print only new output after the byte cursor returned by --json. Zero starts at the first retained byte.
+        #[arg(long, visible_alias = "cursor")]
+        after: Option<u64>,
     },
     /// Wait until a terminal's program has ended or a text appears. Exits with 124 when the time
     /// is up, and with 1 when the program ended without the text.
@@ -410,14 +433,50 @@ pub fn terminal(store: &Store, action: TerminalAction, json: bool) -> io::Result
                 [id],
             );
         }
-        TerminalAction::Read { terminal, lines } => {
+        TerminalAction::Split {
+            terminal,
+            worktree,
+            direction,
+            title,
+            argv,
+        } => {
+            let worktree = resolve_workspace(store, &worktree)?.1.path;
+            let done = ask(
+                store,
+                &Command::Split {
+                    terminal,
+                    worktree,
+                    down: direction == "down",
+                    title,
+                    argv,
+                },
+            )?;
+            let id = done
+                .terminal
+                .ok_or_else(|| io::Error::other("Ruca did not identify the new pane."))?;
+            return print(
+                json,
+                "split",
+                &json!({"handle":id,"message":done.message}),
+                [id],
+            );
+        }
+        TerminalAction::Switch { terminal, worktree } => {
+            let worktree = resolve_workspace(store, &worktree)?.1.path;
+            ("switch", Command::Switch { terminal, worktree })
+        }
+        TerminalAction::Read {
+            terminal,
+            lines,
+            after,
+        } => {
             let session = session(store, terminal)?;
             let state = word(session.info()?.state);
-            let (lines, truncated) = session.last_lines(lines.into())?;
+            let (lines, truncated, cursor, more) = session.read_lines(after, lines.into())?;
             return print(
                 json,
                 "read",
-                &json!({"handle": terminal, "state": state, "lines": lines, "truncated": truncated}),
+                &json!({"handle": terminal, "state": state, "lines": lines, "truncated": truncated, "cursor": cursor, "more":more}),
                 &lines,
             );
         }

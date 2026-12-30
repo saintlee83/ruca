@@ -502,7 +502,12 @@ impl Desktop {
         let waited = matches!(
             self.next,
             Some(
-                Navigation::Close | Navigation::Quit | Navigation::Restart | Navigation::Recover(_)
+                Navigation::Close
+                    | Navigation::Quit
+                    | Navigation::QuitAll(_)
+                    | Navigation::InstallUpdate
+                    | Navigation::Restart
+                    | Navigation::Recover(_)
             )
         );
         let begun = |app: &Self| {

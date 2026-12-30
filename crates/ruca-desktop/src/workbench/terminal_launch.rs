@@ -340,6 +340,15 @@ impl Desktop {
         ctx.request_repaint();
     }
 
+    /// An approved local shell whose environment lives only in the worker.
+    pub(crate) fn queue_local_terminal(&mut self, workspace: PathBuf, result: Job<Terminal>) {
+        if let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.initial_shell = false;
+        }
+        let second = self.active_group(&workspace);
+        self.queue_terminal(workspace, None, second, None, result);
+    }
+
     fn queue_terminal(
         &mut self,
         workspace: PathBuf,
