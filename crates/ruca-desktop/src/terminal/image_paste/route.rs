@@ -79,7 +79,8 @@ pub(crate) fn copy_files(ctx: &Context, files: &[PathBuf]) {
 }
 
 /// Whether [`copied`] can tell the files of another app on this system.
-pub(crate) const TELLS_FILES: bool = cfg!(any(test, target_os = "linux", target_os = "macos"));
+pub(crate) const TELLS_FILES: bool =
+    cfg!(any(test, windows, target_os = "linux", target_os = "macos"));
 
 /// The files on the clipboard, beside `text`. Only an explicit paste may ask for them.
 pub(crate) fn copied(_ctx: &Context, _text: &str) -> Vec<PathBuf> {
@@ -95,7 +96,11 @@ pub(crate) fn copied(_ctx: &Context, _text: &str) -> Vec<PathBuf> {
     {
         super::linux::files(_ctx, _text)
     }
-    #[cfg(not(any(test, target_os = "linux", target_os = "macos")))]
+    #[cfg(all(not(test), windows))]
+    {
+        super::windows::files().unwrap_or_default()
+    }
+    #[cfg(not(any(test, windows, target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
     }
@@ -301,9 +306,7 @@ fn capture(ctx: &Context, probe: impl FnOnce() -> io::Result<Option<Claim>>) -> 
     // picture without text is one, also beside the file a screenshot tool adds.
     // Linux rejects text/uri-list at discovery.
     #[cfg(all(windows, not(test)))]
-    if target.draft.is_some()
-        && clipboard_win::raw::is_format_avail(clipboard_win::formats::CF_HDROP)
-    {
+    if clipboard_win::raw::is_format_avail(clipboard_win::formats::CF_HDROP) {
         return false;
     }
     let request: Claim = match probe() {

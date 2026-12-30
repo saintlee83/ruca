@@ -54,7 +54,7 @@ pub(super) fn only_names(text: &str, files: &[PathBuf]) -> bool {
     false
 }
 
-// The addresses of files have a drive letter on Windows, which gives no files yet.
+// The addresses of files have a drive letter on Windows.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

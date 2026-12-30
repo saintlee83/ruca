@@ -5,6 +5,58 @@ use std::io;
 
 const BMP_HEADER: usize = 14;
 
+/// A selection from Explorer, never a path inferred from clipboard text.
+/// Keep the clipboard locked while Windows decodes its native file list.
+#[cfg(all(windows, not(test)))]
+pub(super) fn files() -> Option<Vec<std::path::PathBuf>> {
+    use clipboard_win::{Clipboard, formats::CF_HDROP, raw};
+    let version = raw::seq_num()?;
+    if !raw::is_format_avail(CF_HDROP) {
+        return None;
+    }
+    let _pinned = Clipboard::new_attempts(3).ok()?;
+    super::unchanged(version, raw::seq_num, || {
+        let invalid = || io::Error::other("Could not read the clipboard file selection.");
+        if raw::size(CF_HDROP).is_none_or(|n| n.get() > super::MAX_HTML) {
+            return Err(invalid());
+        }
+        let mut files = Vec::new();
+        let count = raw::get_file_list_path(&mut files).map_err(|_| invalid())?;
+        if count != files.len() || !local_selection(&files) {
+            return Err(invalid());
+        }
+        Ok(files)
+    })
+    .ok()
+}
+
+#[cfg(windows)]
+fn local_selection(files: &[std::path::PathBuf]) -> bool {
+    use std::path::{Component, Prefix};
+    (1..=super::MAX_FILES).contains(&files.len()) && files.iter().all(|file|{
+        file.is_absolute() && matches!(file.components().next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
+    })
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn explorer_selection_is_whole_and_local() {
+    use std::path::PathBuf;
+    let one = PathBuf::from("C:/docs/Project Notes.md");
+    let two = PathBuf::from("D:/work/회의.txt");
+    assert!(local_selection(&[one.clone(), two.clone()]));
+    for other in [
+        "relative.doc",
+        "Z:partial",
+        "//host/docs/note",
+        "//./pipe/message",
+    ] {
+        assert!(!local_selection(&[one.clone(), PathBuf::from(other)]));
+    }
+    assert!(!local_selection(&[]));
+    assert!(!local_selection(&vec![two; super::MAX_FILES + 1]));
+}
+
 /// Supply the missing BITMAPFILEHEADER for a packed clipboard DIB. In
 /// BITMAPINFOHEADER bitfields follow the header. V4/V5 already contain
 /// those masks, so adding another 12 bytes would skip actual pixels.

@@ -69,24 +69,131 @@ fn line_with(text: &str, wanted: &str) -> Option<String> {
     Some(line.trim().to_owned())
 }
 
+/// Return the next lines and the offset in the original journal, counting a CRLF once.
+/// Replaying the retained prefix keeps UTF-8 and terminal control strings intact even if
+/// the application wrote half a character or escape sequence before the previous read.
+fn page(raw: &[u8], offset: usize, limit: usize) -> (Vec<String>, usize) {
+    let mut at = offset;
+    if at > 0 && raw.get(at) == Some(&b'\n') && raw[at - 1] == b'\r' {
+        at += 1;
+    }
+    let mut normalized = Vec::with_capacity(at + 4096);
+    let mut start = 0;
+    let mut left = limit;
+    let mut cursor = 0;
+    while cursor < raw.len() {
+        let byte = raw[cursor];
+        if cursor == at {
+            start = normalized.len();
+        }
+        if byte == b'\r' && raw.get(cursor + 1) == Some(&b'\n') {
+            cursor += 1;
+        }
+        let line = matches!(byte, b'\r' | b'\n');
+        normalized.push(if line { b'\n' } else { byte });
+        cursor += 1;
+        if cursor > at && line {
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+    }
+    if at >= raw.len() {
+        return (vec![], raw.len());
+    }
+    let hidden = plain_transcript(&normalized[..start]);
+    let all = plain_transcript(&normalized);
+    let shown = all.strip_prefix(&hidden).unwrap_or_else(|| {
+        // A multi-byte OSC terminator can end exactly across the boundary.
+        all.get(all.ceil_char_boundary(hidden.len().min(all.len()))..)
+            .unwrap_or_default()
+    });
+    (clean(shown).lines().map(str::to_owned).collect(), cursor)
+}
+
 impl Session {
     /// Up to `limit` of the last lines, and whether there were more. A full-screen program has
     /// only its screen.
     pub fn last_lines(&self, limit: usize) -> io::Result<(Vec<String>, bool)> {
+        let (lines, clipped, _, _) = self.read_lines(None, limit)?;
+        Ok((lines, clipped))
+    }
+
+    /// Read a screen tail or the next page of output. The cursor is an absolute
+    /// byte position in this terminal. The flags report a gap and a further page.
+    pub fn read_lines(
+        &self,
+        after: Option<u64>,
+        limit: usize,
+    ) -> io::Result<(Vec<String>, bool, u64, bool)> {
+        if !(1..=5000).contains(&limit) {
+            return Err(invalid("Choose between 1 and 5000 lines."));
+        }
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let snapshot = self.screen()?;
+        let cleared = self.cleared_at()?;
+        let end: u64 = tx
+            .query_row("SELECT coalesce(max(end),0) FROM output", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let end = end.max(cleared).max(snapshot.position);
+        if let Some(after) = after {
+            if after > end {
+                return Err(invalid("The cursor is beyond this terminal's output."));
+            }
+            if after == end {
+                return Ok((vec![], false, end, false));
+            }
+            let (first, bytes) = self.output_between(cleared, end)?;
+            tx.commit().map_err(db_err)?;
+            let skip = if first > cleared {
+                ruca_terminal::picture_rest(&bytes)
+            } else {
+                0
+            };
+            let first = first + skip as u64;
+            let bytes = &bytes[skip..];
+            let offset = after.saturating_sub(first).min(bytes.len() as u64) as usize;
+            let (lines, through) = page(bytes, offset, limit);
+            let next = if through == bytes.len() {
+                end
+            } else {
+                first + through as u64
+            };
+            return Ok((
+                lines,
+                first > after || (bytes.is_empty() && after < end),
+                next,
+                next < end,
+            ));
+        }
         let mut parser = screen(&snapshot, 0)?;
         parser.process_snapshot(&snapshot.bytes);
         let mut more = false;
+        if parser.screen().alternate_screen() && snapshot.position < end {
+            let (first, later) = self.output_between(snapshot.position, end)?;
+            if first == snapshot.position {
+                parser.process(&later);
+            } else {
+                // The snapshot itself fell behind the retained journal.
+                parser = screen(&snapshot, 0)?;
+            }
+        }
         let mut shown = text(&parser);
         if !parser.screen().alternate_screen() {
-            let (first, bytes, _) = self.transcript_with_cursor()?;
+            let (first, bytes) = self.output_between(cleared, end)?;
+            let bytes = if first > cleared {
+                &bytes[ruca_terminal::picture_rest(&bytes)..]
+            } else {
+                &bytes[..]
+            };
             let mut history = limit.max(1);
             loop {
                 parser = screen(&snapshot, history)?;
-                parser.process(&bytes);
+                parser.process(bytes);
                 shown = text(&parser);
                 let kept = parser.screen();
-                more = first > 0 || kept.scrolled_rows() > kept.scrollback_len();
+                more = first > cleared || kept.scrolled_rows() > kept.scrollback_len();
                 // A long line takes several rows.
                 if shown.trim_end().lines().count() > limit || history >= kept.scrolled_rows() {
                     break;
@@ -98,7 +205,7 @@ impl Session {
         let over = lines.len().saturating_sub(limit);
         lines.drain(..over);
         let lines = lines.into_iter().map(str::to_owned).collect();
-        Ok((lines, more || over > 0))
+        Ok((lines, more || over > 0, end, false))
     }
 
     /// Waits until the program has ended or, with `wanted`, until one line has that text: on the
@@ -165,5 +272,26 @@ impl Session {
             }
             thread::sleep(LOOK.min(left));
         }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    #[test]
+    fn each_newline_including_cr_and_a_split_crlf_counts_once() {
+        let raw = b"one\rtwo\r\nthree\nlast";
+        assert_eq!(page(raw, 0, 1), (vec!["one".into()], 4));
+        assert_eq!(page(raw, 4, 1), (vec!["two".into()], 9));
+        assert_eq!(page(raw, 8, 1), (vec!["three".into()], 15));
+        assert_eq!(page(raw, 9, 2), (vec!["three".into(), "last".into()], 19));
+    }
+
+    #[test]
+    fn a_read_can_continue_in_the_middle_of_a_character_or_colour_sequence() {
+        let raw = "A한글".as_bytes();
+        assert_eq!(page(&raw[..2], 0, 1).0, ["A"]);
+        assert_eq!(page(raw, 2, 1).0, ["한글"]);
+        assert_eq!(page(b"before\x1b[31mred\x1b[0m", 9, 1).0, ["red"]);
     }
 }

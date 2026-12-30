@@ -136,3 +136,20 @@ fn what_stands_in_two_places_is_no_text_in_one_line() -> io::Result<()> {
         io::Result::Ok(())
     })
 }
+
+#[test]
+fn a_byte_cursor_reads_new_lines_without_repeating_a_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let it = start(root.path(), "printf 'one\\n\\033[32m둘\\033[0m\\nthree\\n'")?;
+    it.0.wait_for(None, LONG)?;
+    let (_, _, end, _) = it.0.read_lines(None, 1)?;
+    let (page, gap, next, more) = it.0.read_lines(Some(0), 2)?;
+    assert_eq!(page, ["one", "둘"]);
+    assert!(!gap && more && next < end);
+    let (page, gap, next, more) = it.0.read_lines(Some(next), 2)?;
+    assert_eq!(page, ["three"]);
+    assert!(!gap && !more && next == end);
+    assert!(it.0.read_lines(Some(end), 2)?.0.is_empty());
+    assert!(it.0.read_lines(Some(end + 1), 2).is_err());
+    Ok(())
+}

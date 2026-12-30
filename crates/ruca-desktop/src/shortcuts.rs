@@ -2,6 +2,8 @@
 
 mod file;
 mod fixed;
+#[cfg(all(target_os = "macos", not(test)))]
+mod input_source;
 mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, ModifierNames, Modifiers};
 pub(crate) use file::Keybindings;
@@ -978,32 +980,100 @@ fn consume_press(
     Some(first.then_some((command, first_at)))
 }
 
-/// Orca's Switch input source (native) while a terminal has the keyboard: its key presses,
-/// repeats and releases, and the text they type, reach nothing in Ruca. Ruca cannot hand a
-/// key back to macOS; it has had it first, so this leaves only what macOS did with it.
+/// The front document gets the same configurable Find and Close keys as a tab.
+pub(crate) fn document_key(ctx: &egui::Context, chords: &Chords, command: Command) -> bool {
+    if !ctx.input(|i| {
+        i.events
+            .iter()
+            .any(|event| matches!(event, Event::Key { pressed: true, .. }))
+    }) {
+        return false;
+    }
+    let bindings = current(chords, command);
+    ctx.input_mut(|i| {
+        bindings
+            .into_iter()
+            .find_map(|chord| {
+                let (modifiers, key) = chord.keys()?;
+                consume_press(&mut i.events, chords, command, modifiers, key?)
+            })
+            .flatten()
+            .is_some()
+    })
+}
+
+/// A system shortcut can be consumed before the event reaches Ruca. For a
+/// binding that does arrive, ask macOS to select the next enabled keyboard.
+/// Keep the entire key lifecycle out of the shell, including a key-up after
+/// Shift is released or the selected keyboard has changed.
 pub fn leave_to_system(ctx: &egui::Context, chords: &Chords) {
+    let switch = take_input_chord(ctx, chords);
+    #[cfg(all(target_os = "macos", not(test)))]
+    if switch && !input_source::next() {
+        crate::toast::info(
+            ctx,
+            "No other input source could be selected. Check System Settings → Keyboard → Input Sources.",
+        );
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    let _ = switch;
+}
+
+fn take_input_chord(ctx: &egui::Context, chords: &Chords) -> bool {
     let ours: Vec<_> = bindings(chords)
         .into_iter()
         .filter(|(command, _, key)| *command == Command::SwitchInputSource && key.is_some())
         .collect();
     if ours.is_empty() {
-        return;
+        return false;
     }
+    let id = egui::Id::new("held-input-source-chord");
+    let mut held = ctx.data(|d| d.get_temp::<Vec<Key>>(id)).unwrap_or_default();
+    let mut switch = false;
     ctx.input_mut(|input| {
-        // The text a key types comes right after its press.
         let mut typed_by_ours = false;
         input.events.retain(|event| {
             let drop = match event {
-                Event::Key { key, modifiers, .. } => ours
-                    .iter()
-                    .any(|(_, m, k)| k.is_some_and(|k| is_press(*key, *modifiers, *m, k))),
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                } => {
+                    let actual = physical_key.unwrap_or(*key);
+                    let prior = held.contains(&actual);
+                    let bound = ours
+                        .iter()
+                        .any(|(_, m, k)| k.is_some_and(|k| is_press(*key, *modifiers, *m, k)));
+                    if !pressed {
+                        held.retain(|k| *k != actual);
+                    } else if !repeat {
+                        held.retain(|k| *k != actual);
+                        if bound {
+                            held.push(actual);
+                            switch = true;
+                        }
+                    }
+                    bound || prior && (!pressed || *repeat)
+                }
                 Event::Text(_) => typed_by_ours,
+                Event::WindowFocused(false) => {
+                    held.clear();
+                    false
+                }
                 _ => false,
             };
             typed_by_ours = drop && matches!(event, Event::Key { pressed: true, .. });
             !drop
         });
+        if !input.focused {
+            held.clear();
+            switch = false;
+        }
     });
+    ctx.data_mut(|d| d.insert_temp(id, held));
+    switch
 }
 
 /// Orca's double-tap of a modifier: pressed alone, let go, and pressed alone again within
@@ -1664,6 +1734,41 @@ mod tests {
             left = ctx.input(|i| i.events.clone());
         });
         assert_eq!(left, events);
+    }
+
+    #[test]
+    fn changing_input_source_keeps_repeats_and_a_late_release_out_of_the_terminal() {
+        let command = Command::SwitchInputSource;
+        let binding = Chord::of(command, Modifiers::SHIFT, Key::Space).unwrap();
+        let chords = Chords::from([(name(command), Bound::Many(vec![binding]))]);
+        let ctx = egui::Context::default();
+        for (pressed, repeat, modifiers, wanted) in [
+            (true, false, Modifiers::SHIFT, true),
+            (true, true, Modifiers::SHIFT, false),
+            (false, false, Modifiers::NONE, false),
+        ] {
+            let mut events = vec![Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed,
+                repeat,
+                modifiers,
+            }];
+            if pressed {
+                events.push(Event::Text(" ".into()));
+            }
+            let mut switch = false;
+            let input = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                switch |= take_input_chord(ctx, &chords);
+                assert!(ctx.input(|i| i.events.is_empty()));
+            });
+            assert_eq!(switch, wanted);
+        }
     }
 
     #[test]
