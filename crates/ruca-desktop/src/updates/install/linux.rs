@@ -96,20 +96,7 @@ pub(super) fn install(ready: Ready, installer: &Path) -> io::Result<Next> {
     if ready.update.artifact().file.ends_with(".AppImage") {
         replace(&ready, installer)?;
     } else {
-        let args = if ready.update.artifact().file.ends_with(".deb") {
-            ["/usr/bin/dpkg", "--install"]
-        } else {
-            ["/usr/bin/rpm", "--upgrade"]
-        };
-        if !Path::new(args[0]).is_file() || !Path::new("/usr/bin/pkexec").is_file() {
-            return Err(io::Error::other(
-                "Save the verified installer and open it with your package manager.",
-            ));
-        }
-        checked(
-            Command::new("/usr/bin/pkexec").args(args).arg(installer),
-            "The system package installation",
-        )?;
+        ruca_update::linux::install(&ready.update, installer).map_err(io::Error::other)?;
         if !ruca_workspace::program::replaced() {
             return Err(io::Error::other("The system did not install a newer Ruca."));
         }

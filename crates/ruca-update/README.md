@@ -2,6 +2,8 @@
 
 `ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. The download command preserves existing files and the installed application. The desktop can also stage a verified package when the owner enables automatic downloads and the running build has a built-in publisher. Installation requires a separate review and confirmation. For the platform requirements, see [Installers and updates](../../docs/usage.md#installers-and-updates).
 
+For DEB and RPM installations the desktop calls the installed `/usr/lib/ruca/ruca-update` through [pkexec](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) with the session's graphical authentication agent. The helper receives the signed release and installer bytes over standard input. It verifies the release against its own built-in publisher and stages the matching package under `/var/lib` in a private directory owned by root. The directory lasts until the package manager exits. Manual downloads and AppImage updates do not require polkit.
+
 The desktop offers **Software updates** when it knows a source, which it has from one of two places:
 
 - A build made with `RUCA_BUILD_UPDATE_FEED` (an HTTPS URL) and `RUCA_BUILD_UPDATE_KEY` (the public key itself) looks there and nowhere else. It ignores the variables below. Otherwise a project, a login script or another program that sets a variable could decide whose installer Ruca offers as verified. [Releases](../../docs/releasing.md)

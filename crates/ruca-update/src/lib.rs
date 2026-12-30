@@ -1,4 +1,6 @@
 //! Verification and local staging of signed platform installers.
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(any(test, windows))]
 pub mod msi;
 pub mod runtime;
@@ -332,6 +334,9 @@ pub struct Update {
     artifact: Artifact,
     available: bool,
     publisher: String,
+    // The installed Linux helper authenticates the release independently.
+    #[cfg(target_os = "linux")]
+    signed_manifest: Vec<u8>,
 }
 
 impl Update {
@@ -361,8 +366,19 @@ impl Update {
         Self::verified(Source::parse(feed)?, &read_key(key)?, true, &target())
     }
     fn verified(source: Source, key: &str, runtime: bool, platform: &str) -> Result<Self> {
+        let manifest = bounded(source.reader(None)?, MAX_MANIFEST)?;
+        Self::from_manifest(source, key, runtime, platform, manifest)
+    }
+
+    fn from_manifest(
+        source: Source,
+        key: &str,
+        runtime: bool,
+        platform: &str,
+        manifest: Vec<u8>,
+    ) -> Result<Self> {
         let public = STANDARD.decode(key.trim())?;
-        let signed: Signed = serde_json::from_slice(&bounded(source.reader(None)?, MAX_MANIFEST)?)?;
+        let signed: Signed = serde_json::from_slice(&manifest)?;
         let payload = STANDARD.decode(signed.payload)?;
         signature::UnparsedPublicKey::new(&signature::ED25519, &public)
             .verify(&payload, &STANDARD.decode(signed.signature)?)
@@ -384,6 +400,8 @@ impl Update {
         );
         let available = release.version > Version::parse(env!("CARGO_PKG_VERSION"))?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            signed_manifest: manifest,
             publisher: hex::encode(digest::digest(&digest::SHA256, &public)),
             source,
             version: release.version,

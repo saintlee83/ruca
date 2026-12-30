@@ -77,7 +77,8 @@ pub(super) fn supported(update: &Update) -> bool {
             }
             #[cfg(target_os = "linux")]
             {
-                file.ends_with(".AppImage") || linux::owns(&program, file)
+                file.ends_with(".AppImage")
+                    || (ruca_update::linux::supported(file) && linux::owns(&program, file))
             }
             #[cfg(not(any(target_os = "linux", windows)))]
             {
@@ -182,7 +183,7 @@ fn changed() -> io::Error {
     io::Error::other("Ruca changed while the update was waiting. Restart and check again.")
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn checked(command: &mut Command, what: &str) -> io::Result<()> {
     use std::process::Stdio;
     let status = command
