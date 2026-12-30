@@ -54,6 +54,8 @@ The Windows installers add **Ruca** to **Open With** for Markdown, MDX, CSV and 
 
 Choose alerts and sounds under **Settings → Notifications**. A click can open the workspace, focus the terminal pane or chat and return to its latest output. Installed Windows and macOS builds keep up to 256 recent destinations in this profile for seven days. The saved destinations omit notification text. Linux needs libnotify 0.8 or later and a running Ruca window to follow a click.
 
+On Windows a notification returns to the profile that sent it, including a custom `RUCA_HOME`. Its link contains a one-use ID. Ruca checks this ID against private records in Local AppData and the sending profile. If the records have expired or no longer match, the click leaves other profiles alone.
+
 On Windows, Ruca reports focus and colors to a single identifiable terminal program reading raw VT input. The next output restores the cursor after that program ends. If Ruca cannot identify the program, use **Reset Terminal**. On macOS and Windows, assign **Switch input source / language (native)** in **Settings → Shortcuts** to cycle through enabled keyboards while typing in a terminal. Shift+Space is available. On Linux use the input switch configured in your desktop environment.
 
 ### With the keyboard alone
@@ -445,7 +447,7 @@ Use **Open With** or pass a Markdown, CSV or TSV file to the desktop app. Files 
 
 Switch between **Edit** and **Preview** or **Table**. CSV and TSV cells appear as text, including formulas. The table preview reads up to 2 MiB and displays up to 5,000 rows, 64 columns and 50,000 cells. Edit the source to keep quoting and empty fields intact.
 
-Choose **Save file**, or press Command+S on macOS or Ctrl+S. **Find…** searches the source. While the floating workspace has focus, the close and tab navigation shortcuts apply to its documents. Ruca checks for changes on disk and asks what to do with each modified document before closing. The usual unsaved file setting applies. Open the same file again to recover its draft.
+Choose **Save file**, or press Command+S on macOS or Ctrl+S. **Find…** searches the source. While the floating workspace has focus, the close and tab navigation shortcuts apply to its documents. Ruca checks for changes on disk and asks what to do with each modified document before closing. The usual unsaved file setting applies. Ruca waits for a pause in typing before writing a recovery copy. It also saves periodically during continuous editing and flushes pending drafts on exit. Open the same file again to recover its draft.
 
 ### Review changes
 
@@ -1171,7 +1173,9 @@ Search settings to configure worktree locations and branch prefixes, agents and 
 
 ### Install or update an agent
 
-In **Settings → Agents**, choose **Install…** or **Update…**. Check the displayed package and command. Confirm **Install with npm** or **Update with npm** only if you want a global npm installation. A package may run installation scripts with your user permissions. Use the original installer’s updater if the program came from another source.
+In **Settings → Agents**, choose **Install…** or **Update…**. Review the executable, package and arguments. Confirm **Install with npm** or **Update with npm** only if you want a global npm installation. A package may run installation scripts with your user permissions. Use the original installer’s updater if the program came from another source.
+
+On macOS and Linux, Ruca starts the npm executable directly, including a version manager’s wrapper. Windows uses Node and the installed `npm-cli.js`. Ruca runs the command outside project folders with empty user and global npm configuration files. If the program or search path has changed since you opened the dialog, choose **Check again** and review the new command.
 
 Ruca offers direct npm installation for Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Auggie, CodeBuddy, Cline and DeepSeek. For other programs, **Installation guide** opens the provider’s instructions. Choose **Refresh** after installing one yourself.
 
@@ -1311,7 +1315,9 @@ If your build of Ruca has an update source, or an administrator set one, the des
 
 Use **Settings → General → Updates** to check for a signed release. **Download updates automatically** starts off. Builds with an embedded publisher can check at startup and every 12 hours. For a manual check, choose **Check for updates…**, then **Download update**. Once verification completes, review the package and target before choosing **Install and restart…**. Save your work first. **Cancel download** stops a download in progress.
 
-An in-place installation requires a compatible package for the installed app. Windows MSI updates also require a registered per-user installation and signed system tools. Close running Ruca sessions first. Windows PowerShell waits for the window to exit and verifies the downloaded file again before Windows Installer runs. For an unsupported layout or a source configured by the administrator at runtime, choose **Save verified installer…** and follow the installation instructions for your system.
+An in-place installation requires a compatible package for the installed app. On Linux, DEB and RPM updates require the installed Ruca updater, the system package manager and a graphical polkit authentication agent. After approval, the updater verifies the signed release and the downloaded bytes again in a private system folder. If this option is unavailable, choose **Save verified installer…** and use your package manager.
+
+Windows MSI updates also require a registered per-user installation and signed system tools. Close running Ruca sessions first. Windows PowerShell waits for the window to exit and verifies the downloaded file again before Windows Installer runs. For an unsupported layout or a source configured by the administrator at runtime, choose **Save verified installer…** and follow the installation instructions for your system.
 
 If another version is installed while Ruca is open, a notice says **Ruca was updated on disk**. This can be a new app dragged into Applications, or a package upgrade. Ruca looks each time its window comes to the front, and every five minutes. **Restart Ruca** first asks about unsaved files and text, as in the app menu, and then starts the new version. **Later** closes the notice, and it does not come back for the same version. Until you restart, you can go on working. New messages and terminals may already use the new program. The first of them can take up to 30 seconds to start, as macOS checks a new program when it first runs. If that stores chats in another form, Ruca needs the restart to show them. The same version installed once more is no reason for a notice. Ruca does not notice an AppImage that is saved under another name, nor an app that macOS runs from a temporary place because it was opened straight from Downloads: move it to Applications first.
 
