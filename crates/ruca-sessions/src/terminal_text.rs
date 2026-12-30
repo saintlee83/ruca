@@ -102,14 +102,11 @@ fn page(raw: &[u8], offset: usize, limit: usize) -> (Vec<String>, usize) {
     if at >= raw.len() {
         return (vec![], raw.len());
     }
-    let hidden = plain_transcript(&normalized[..start]);
-    let all = plain_transcript(&normalized);
-    let shown = all.strip_prefix(&hidden).unwrap_or_else(|| {
-        // A multi-byte OSC terminator can end exactly across the boundary.
-        all.get(all.ceil_char_boundary(hidden.len().min(all.len()))..)
-            .unwrap_or_default()
-    });
-    (clean(shown).lines().map(str::to_owned).collect(), cursor)
+    // Only switch the parser's output sink at the cursor. An incomplete
+    // character from the retained prefix belongs to the page that finishes it.
+    let (before, next) = normalized.split_at(start);
+    let shown = ruca_terminal::printed_after(before, next);
+    (clean(&shown).lines().map(str::to_owned).collect(), cursor)
 }
 
 impl Session {
@@ -285,6 +282,37 @@ mod page_tests {
         assert_eq!(page(raw, 4, 1), (vec!["two".into()], 9));
         assert_eq!(page(raw, 8, 1), (vec!["three".into()], 15));
         assert_eq!(page(raw, 9, 2), (vec!["three".into(), "last".into()], 19));
+    }
+
+    #[test]
+    fn a_cursor_at_any_byte_emits_each_character_exactly_once() {
+        for (raw, expected) in [
+            ("A한글é🙂끝", "A한글é🙂끝"),
+            ("éA한", "éA한"),
+            ("ñ1🧡", "ñ1🧡"),
+            ("A\x1b[31m한글\x1b[0mB", "A한글B"),
+            ("A\x1b]0;이름Ü\u{9c}한🙂B", "A한🙂B"),
+            ("A\x1b]8;;https://example.org\x1b\\한\x1b]8;;\x07B", "A한B"),
+        ] {
+            let bytes = raw.as_bytes();
+            let mut assembled = String::new();
+            let mut last = 0;
+            for end in 1..=bytes.len() {
+                let (part, through) = page(&bytes[..end], last, 1);
+                assert_eq!(through, end);
+                assembled.push_str(&part.concat());
+                assert!(expected.starts_with(&assembled), "{assembled:?} at {end}");
+                let (rest, after) = page(bytes, through, 1);
+                assert_eq!(after, bytes.len());
+                assert_eq!(
+                    format!("{assembled}{}", rest.concat()),
+                    expected,
+                    "at {end}"
+                );
+                last = through;
+            }
+            assert_eq!(assembled, expected);
+        }
     }
 
     #[test]

@@ -153,3 +153,32 @@ fn a_byte_cursor_reads_new_lines_without_repeating_a_page() -> io::Result<()> {
     assert!(it.0.read_lines(Some(end + 1), 2).is_err());
     Ok(())
 }
+
+#[test]
+fn a_live_cursor_can_end_inside_a_korean_character() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    // "A한글" with the first byte of 한 in one PTY write and the rest in another.
+    let it = start(
+        root.path(),
+        "printf 'A\\355'; while [ ! -e go ]; do sleep 0.1; done; printf '\\225\\234\\352\\270\\200'",
+    )?;
+    let until = Instant::now() + LONG;
+    loop {
+        let (lines, gap, next, more) = it.0.read_lines(Some(0), 1)?;
+        if next >= 2 {
+            assert_eq!(next, 2);
+            assert_eq!(lines, ["A"]);
+            assert!(!gap && !more);
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for the first two bytes");
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(root.path().join("go"), "")?;
+    assert!(matches!(it.0.wait_for(None, LONG)?, Waited::Ended(_)));
+    let (lines, gap, next, more) = it.0.read_lines(Some(2), 1)?;
+    assert_eq!(lines, ["한글"]);
+    assert_eq!(next, 7);
+    assert!(!gap && !more);
+    Ok(())
+}
