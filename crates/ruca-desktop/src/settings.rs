@@ -1385,6 +1385,15 @@ impl Desktop {
     ) -> Option<ShortcutChange> {
         let chords = &self.settings.shortcuts;
         let title = command.title();
+        if command == Command::SwitchInputSource && !cfg!(any(windows, target_os = "macos")) {
+            controls::rule(ui);
+            ui.label(RichText::new(title).size(13.5));
+            quiet(
+                ui,
+                "Use your system keyboard settings to switch input languages on this desktop.",
+            );
+            return None;
+        }
         let modified = shortcuts::modified(chords, command);
         let mut change = None;
         controls::rule(ui);

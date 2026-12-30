@@ -1003,10 +1003,14 @@ pub(crate) fn document_key(ctx: &egui::Context, chords: &Chords, command: Comman
 }
 
 /// A system shortcut can be consumed before the event reaches Ruca. For a
-/// binding that does arrive, ask macOS to select the next enabled keyboard.
+/// binding that does arrive, ask the operating system for the next enabled keyboard.
 /// Keep the entire key lifecycle out of the shell, including a key-up after
 /// Shift is released or the selected keyboard has changed.
 pub fn leave_to_system(ctx: &egui::Context, chords: &Chords) {
+    if !cfg!(any(target_os = "macos", windows)) {
+        // A keybinding imported from another platform must still reach this terminal.
+        return;
+    }
     let switch = take_input_chord(ctx, chords);
     #[cfg(all(target_os = "macos", not(test)))]
     if switch && !input_source::next() {
@@ -1015,8 +1019,29 @@ pub fn leave_to_system(ctx: &egui::Context, chords: &Chords) {
             "No other input source could be selected. Check System Settings → Keyboard → Input Sources.",
         );
     }
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(all(windows, not(test)))]
+    if switch && !next_windows_keyboard() {
+        crate::toast::info(
+            ctx,
+            "No other keyboard layout could be selected. Check Settings → Time & language.",
+        );
+    }
+    #[cfg(any(not(any(target_os = "macos", windows)), test))]
     let _ = switch;
+}
+
+#[cfg(all(windows, not(test)))]
+fn next_windows_keyboard() -> bool {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{ActivateKeyboardLayout, GetKeyboardLayout},
+        WindowsAndMessaging::HKL_NEXT,
+    };
+    // SAFETY: called on the focused window's UI thread. HKL_NEXT is a documented
+    // pseudo handle. Flags zero limits the change to this thread.
+    unsafe {
+        let previous = ActivateKeyboardLayout(HKL_NEXT as usize as *mut _, 0);
+        !previous.is_null() && GetKeyboardLayout(0) != previous
+    }
 }
 
 fn take_input_chord(ctx: &egui::Context, chords: &Chords) -> bool {
@@ -1727,7 +1752,11 @@ mod tests {
             leave_to_system(ctx, &chords);
             left = ctx.input(|i| i.events.clone());
         });
-        assert_eq!(left, events[5..]);
+        if cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(left, events[5..]);
+        } else {
+            assert_eq!(left, events, "the destination OS cannot act on the binding");
+        }
         // Unbound, Shift+Space types its space.
         let _ = egui::Context::default().run(input(events.clone()), |ctx| {
             leave_to_system(ctx, &Chords::new());

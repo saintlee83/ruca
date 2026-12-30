@@ -235,6 +235,10 @@ pub(crate) fn bring_forward(ctx: &egui::Context) {
 
 impl Desktop {
     pub(crate) fn later_launches(&mut self, ctx: &egui::Context) {
+        if self.instance.is_none() {
+            return;
+        }
+        let blocked = self.asking() || ctx.memory(|m| m.top_modal_layer().is_some());
         let Some(instance) = &mut self.instance else {
             return;
         };
@@ -249,7 +253,7 @@ impl Desktop {
         if look && instance.accept() {
             bring_forward(ctx);
         }
-        if self.next.is_none()
+        if !blocked
             && self.file_launched.is_none()
             && !self.chat_recovery.covers()
             && let Some(open) = instance.opening.pop_front()

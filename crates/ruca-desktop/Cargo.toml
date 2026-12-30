@@ -71,7 +71,7 @@ rustybuzz = "0.20.1"
 clipboard-win = "5.4"
 webview2-com = "0.39.1"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_System_WinRT"] }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

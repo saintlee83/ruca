@@ -253,6 +253,20 @@ impl Forwards {
             });
         open
     }
+    /// A window owns its forwards even after the last project is removed. Keep Stop
+    /// available when there is no workspace and therefore no Ports panel to reach.
+    fn detached(&mut self, ctx: &egui::Context) -> Option<String> {
+        if self.running.is_empty() {
+            return None;
+        }
+        egui::Window::new("Active SSH forwards")
+            .id(egui::Id::new("window-port-forwards"))
+            .default_width(340.)
+            .resizable(false)
+            .show(ctx, |ui| self.rows(ui))
+            .and_then(|content| content.inner.flatten())
+    }
+
     fn follow(&mut self, ctx: &egui::Context) {
         self.running.retain(|&port, item| {
             let Some(done) = item.job.poll() else {
@@ -305,6 +319,11 @@ impl Forwards {
 
 impl Desktop {
     pub(crate) fn port_forwards(&mut self, ctx: &egui::Context) {
+        if self.workspace.is_none()
+            && let Some(url) = self.ports.forwards.detached(ctx)
+        {
+            self.open_port(url, ctx);
+        }
         self.ports.forwards.follow(ctx);
     }
     pub(crate) fn finish_forwards(&mut self) {
@@ -325,6 +344,49 @@ impl Desktop {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+    #[test]
+    fn the_last_workspace_can_close_without_hiding_stop() -> io::Result<()> {
+        let mut h = Harness::builder().build_state(
+            |ctx, forwards: &mut Forwards| {
+                forwards.detached(ctx);
+                forwards.follow(ctx);
+            },
+            Forwards::default(),
+        );
+        let (end, rx) = oneshot::channel();
+        let job = Job::start(&h.ctx, move || {
+            let _ = rx.blocking_recv();
+            Ok(())
+        });
+        let choice = Forward::new("demo", 4343, 3000)?;
+        let info = Arc::new(Mutex::new(Status {
+            listening: true,
+            ..Default::default()
+        }));
+        h.state_mut().running.insert(
+            4343,
+            Running {
+                choice,
+                status: info,
+                end: Some(end),
+                job,
+            },
+        );
+        h.run_steps(5);
+        h.get_by_label("Stop").click();
+        h.run_steps(3);
+        h.get_by_label("Stop SSH forwarding?");
+        h.get_by_label_contains("http://127.0.0.1:4343 → demo · 127.0.0.1:3000");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let item = h.state_mut().running.get_mut(&4343).unwrap();
+        assert!(item.end.is_some());
+        item.stop();
+        crate::job::calm::settle(&mut h);
+        assert!(h.state().running.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn reviewing_a_destination_and_pressing_enter_never_starts_it() -> io::Result<()> {
         let root = tempfile::tempdir()?;
