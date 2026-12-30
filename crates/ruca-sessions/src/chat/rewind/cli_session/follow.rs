@@ -7,6 +7,8 @@ use crate::chat::{Turn, copilot, import::opencode_text, subagents, wire};
 use serde_json::{Value, json};
 use std::{collections::HashMap, mem};
 
+mod codex;
+
 /// As many as a page of a chat has.
 const KEPT: usize = 25;
 /// A picture is kept with a chat of Ruca's, and this is none.
@@ -15,6 +17,9 @@ const PICTURE: &str = "The tool gave back a picture, which is not shown here.";
 pub struct CliTurns {
     agent: Provider,
     talk: Talk,
+    /// Older Codex logs can contain only response items. Keep them separate
+    /// until the first actual conversation event settles which format to use.
+    codex_items: Option<Box<Talk>>,
     /// How many turns there were once each of Claude's records was said, to see where a prompt
     /// goes on.
     known: HashMap<Uuid, u64>,
@@ -27,6 +32,7 @@ impl CliTurns {
         Self {
             agent,
             talk: Talk::default(),
+            codex_items: (agent == Provider::Codex).then(Box::default),
             known: HashMap::new(),
             salt: Uuid::new_v4().as_u128(),
         }
@@ -35,16 +41,24 @@ impl CliTurns {
     /// Starts over, as the records come from the first one again.
     pub fn restart(&mut self) {
         (self.talk, self.known) = Default::default();
+        self.codex_items = (self.agent == Provider::Codex).then(Box::default);
     }
 
     /// What comes next is not the start of the session.
     pub fn skip(&mut self) {
         self.talk.unshown.earlier = true;
+        if let Some(items) = self.codex_items.as_mut() {
+            items.unshown.earlier = true;
+        }
+    }
+
+    fn shown(&self) -> &Talk {
+        self.codex_items.as_deref().unwrap_or(&self.talk)
     }
 
     /// Whether the session has more turns than are kept.
     pub fn earlier(&self) -> bool {
-        self.talk.unshown.earlier
+        self.shown().unshown.earlier
     }
 
     /// Takes in a line of the agent's file. The agent passes over one it cannot read too.
@@ -58,16 +72,7 @@ impl CliTurns {
     pub fn record(&mut self, record: Value) {
         match self.agent {
             Provider::Claude => self.claude(record),
-            Provider::Codex if record["type"] == "event_msg" => {
-                self.talk.codex(&record);
-                if let Some(last) = self.talk.turns.back_mut().filter(|t| t.ended) {
-                    last.stop = if last.over {
-                        Stop::Done
-                    } else {
-                        Stop::Interrupted
-                    };
-                }
-            }
+            Provider::Codex => self.codex_record(&record),
             Provider::Gemini => {
                 let at = time(&record["timestamp"]).unwrap_or_default();
                 if let Some(said) = text(&record["content"]) {
@@ -97,10 +102,9 @@ impl CliTurns {
                 }
             }
         }
-        while self.talk.turns.len() > KEPT {
-            self.talk.turns.pop_front();
-            self.talk.gone += 1;
-            self.talk.unshown.earlier = true;
+        self.talk.keep_page();
+        if let Some(items) = self.codex_items.as_mut() {
+            items.keep_page();
         }
     }
 
@@ -179,9 +183,10 @@ impl CliTurns {
     /// The turns as a chat shows them. While the agent is `working` the last one goes on, unless
     /// it is said to be over: the agent has a new prompt then, which is not written yet.
     pub fn turns(&self, working: bool) -> Vec<Turn> {
-        let count = self.talk.turns.len();
+        let shown = self.shown();
+        let count = shown.turns.len();
         let mut before = 0;
-        let turns = self.talk.turns.iter().enumerate();
+        let turns = shown.turns.iter().enumerate();
         let turns = turns.filter_map(|(index, said)| {
             let last = index + 1 == count;
             let running = working && last && said.stop == Stop::Open;
@@ -233,6 +238,14 @@ fn text(value: &Value) -> Option<&str> {
 }
 
 impl Talk {
+    fn keep_page(&mut self) {
+        while self.turns.len() > KEPT {
+            self.turns.pop_front();
+            self.gone += 1;
+            self.unshown.earlier = true;
+        }
+    }
+
     /// The number of the last turn, counted from the first one that was read.
     fn last(&self) -> u64 {
         self.gone + self.turns.len() as u64
