@@ -1,4 +1,6 @@
 //! Verification and local staging of signed platform installers.
+#[cfg(any(test, windows))]
+pub mod msi;
 pub mod runtime;
 #[cfg(test)]
 mod tests;
@@ -239,6 +241,12 @@ impl Publisher {
     pub fn configured() -> Option<Self> {
         Self::choose(BUILT_IN, |name| std::env::var_os(name))
     }
+    /// Only a release source and key fixed by the builder can authorize
+    /// a background download or an installation from the desktop.
+    pub fn built_in() -> Option<Self> {
+        Self::choose(BUILT_IN, |_| None)
+    }
+
     /// A build with a source of its own reads no variable: one from a project, a login script or
     /// another program must not decide whose installer is offered as verified.
     fn choose(
@@ -327,6 +335,16 @@ pub struct Update {
 }
 
 impl Update {
+    /// Only an update verified with this binary's own publisher key may
+    /// proceed from a download to installation inside the application.
+    pub fn signed_by_builder(&self) -> bool {
+        BUILT_IN.is_some_and(|(_, key)| {
+            STANDARD.decode(key).is_ok_and(|public| {
+                self.publisher == hex::encode(digest::digest(&digest::SHA256, &public))
+            })
+        })
+    }
+
     pub fn available(&self) -> bool {
         self.available
     }
