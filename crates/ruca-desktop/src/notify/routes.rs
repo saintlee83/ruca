@@ -6,8 +6,8 @@ use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const LIMIT: usize = 256;
-const WEEK: u64 = 7 * 24 * 60 * 60;
+pub(super) const LIMIT: usize = 256;
+pub(super) const WEEK: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Route {
@@ -33,7 +33,7 @@ impl Route {
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

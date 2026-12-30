@@ -164,6 +164,11 @@ fn main() -> eframe::Result {
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
         .map(|arg| open_files::Open::argument(&arg));
+    // Windows launches the protocol handler outside the sending process's environment.
+    #[cfg(windows)]
+    if !notify::windows::select_profile(open.as_ref()) {
+        return Ok(());
+    }
     // Before an upgrade can put another one in its place.
     let program = ruca_workspace::program::remember().ok();
     // An error is reported in the window.
@@ -283,6 +288,8 @@ fn run_desktop(
                 ruca_sessions::chat::shell_env::variable,
             );
             notify::routes::load(&cc.egui_ctx, &desktop.saved.notification_links);
+            #[cfg(windows)]
+            notify::windows::install_profile(&cc.egui_ctx, desktop.store.profile_dir());
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
                 #[cfg(windows)]

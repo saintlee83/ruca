@@ -5744,6 +5744,7 @@ dependencies = [
  "cap-tempfile",
  "clipboard-win",
  "csv",
+ "dirs 6.0.0",
  "eframe",
  "egui-winit",
  "egui_commonmark",

@@ -11,7 +11,7 @@ mod test_button_tests;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(any(test, windows))]
-mod windows;
+pub(crate) mod windows;
 
 use crate::{activity::ThreadKey, egui};
 use std::{path::PathBuf, sync::Mutex};
