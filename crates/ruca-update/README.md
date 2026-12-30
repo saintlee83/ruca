@@ -1,6 +1,6 @@
 # Signed desktop releases
 
-`ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. Existing files and the installed application are preserved. Only the user's download action stores an installer.
+`ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. The download command preserves existing files and the installed application. The desktop can also stage a verified package when the owner enables automatic downloads and the running build has a built-in publisher. Installation requires a separate review and confirmation. For the platform requirements, see [Installers and updates](../../docs/usage.md#installers-and-updates).
 
 The desktop offers **Software updates** when it knows a source, which it has from one of two places:
 
