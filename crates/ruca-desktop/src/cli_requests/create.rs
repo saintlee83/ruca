@@ -119,10 +119,26 @@ impl Desktop {
         terminal.defer_focus();
         terminal.name = name;
         self.fill_all_now();
+        // A strip read can find this session before its launch job returns.
+        // Remove just that provisional tab if the split can still be made.
+        if let Some((target, _)) = beside
+            && target != id
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+            && tabs.list.iter().any(|tab| tab.has_session(target))
+            && let Some(place) = tabs
+                .list
+                .iter()
+                .position(|tab| matches!(tab, Tab::Terminal(Split::Leaf(pane)) if pane.id() == id))
+            && let Some(mut found) = tabs.remove_pane(place, id)
+        {
+            found.complete_cli_launch(terminal);
+            found.defer_focus();
+            terminal = found;
+        }
         let mut split = false;
         if let Some(shown) = self.terminal_from_cli(&workspace, id) {
-            // The strip was read while the program started, and has it already.
-            shown.name = terminal.name;
+            // Keep a discovered tab if its target closed, or the user already grouped it.
+            shown.complete_cli_launch(terminal);
         } else if let Some(tabs) = self.benches.get_mut(&workspace) {
             if let Some((target, down)) = beside
                 && let Some(at) = tabs.list.iter().position(|tab| tab.has_session(target))

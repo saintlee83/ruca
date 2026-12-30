@@ -310,6 +310,21 @@ impl Terminal {
         self.launched_for(argv);
     }
 
+    /// A strip read may have attached to this session while the CLI worker was
+    /// starting it. Keep the live pane, including its output and attention state.
+    pub(crate) fn complete_cli_launch(&mut self, launch: Self) {
+        debug_assert_eq!(self.id(), launch.id());
+        self.argv = launch.argv;
+        self.variables = launch.variables;
+        self.name = launch.name;
+        self.prompt = launch.prompt;
+        self.conversation = launch.conversation;
+        if launch.session_title.is_some() {
+            self.session_title = launch.session_title;
+        }
+        self.forget_work();
+    }
+
     /// The startup directory comes from the session record, independent of OSC 7 reports.
     pub(crate) fn startup_cwd(&self) -> &Path {
         &self.cwd
