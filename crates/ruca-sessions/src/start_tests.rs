@@ -27,6 +27,7 @@ fn boot(store: &Store, id: Uuid, argv: Vec<OsString>) -> io::Result<Bootstrap> {
         cwd: store.open(id)?.info()?.cwd.into(),
         argv,
         interactive_workspace: false,
+        private_names: vec![],
         automation: false,
         approval: None,
     })

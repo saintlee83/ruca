@@ -106,6 +106,17 @@ impl Watch {
 
     /// Answers a control sequence that asks for the view or for news of it.
     pub fn csi(&mut self, second: Option<u8>, params: &[&[u16]], op: char) -> String {
+        // Inspecting a ConPTY reader requires a console query. Cursor
+        // visibility, mouse tracking and other unrelated modes need none.
+        let report = |mode: &&[u16]| matches!(**mode, [1004] | [2031]);
+        let ours = match (second, params, op) {
+            (None, _, 'h' | 'l') => params.iter().any(report),
+            (None, [[996]], 'n') | (Some(b'$'), [[1004 | 2031]], 'p') => true,
+            _ => false,
+        };
+        if !ours {
+            return String::new();
+        }
         let asker = (self.reader)();
         match (second, params, op) {
             // As in xterm.js, the focus is told as soon as its reports are on. What is only shown

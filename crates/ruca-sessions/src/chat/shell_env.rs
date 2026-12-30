@@ -88,10 +88,46 @@ pub fn is_name(name: &str) -> bool {
 
 /// Whether Ruca passes or sets this variable itself, so that naming it does nothing.
 pub fn is_reserved(name: &str) -> bool {
+    #[cfg(windows)]
+    let upper = name.to_ascii_uppercase();
+    #[cfg(windows)]
+    let name = upper.as_str();
+    #[cfg(windows)]
+    if [
+        "SYSTEMROOT",
+        "COMSPEC",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "WINDIR",
+        "PATHEXT",
+    ]
+    .contains(&name)
+    {
+        return true;
+    }
     name.starts_with("RUCA_")
         || name.starts_with("ORCA_")
         || ["PATH", AGENT_SOCKET].contains(&name)
         || [&OPEN, SESSION, PLACE].iter().any(|l| l.contains(&name))
+}
+
+/// Only names are offered for review. An export added later never acquires access on its own.
+pub fn exported_names() -> Vec<String> {
+    shell()
+        .variables
+        .keys()
+        .filter(|key| is_name(key) && !is_reserved(key))
+        .cloned()
+        .collect()
+}
+
+fn lookup<'a>(vars: &'a Variables, name: &str) -> Option<&'a OsString> {
+    #[cfg(windows)]
+    let name = name.to_ascii_uppercase();
+    #[cfg(windows)]
+    let name = name.as_str();
+    vars.get(name)
 }
 
 /// The variables to pass besides the baseline, from the next turn on.
@@ -184,7 +220,12 @@ pub fn read(done: impl FnOnce() + Send + 'static) {
     shell_now.status = Status::Reading;
     drop(shell_now);
     thread::spawn(move || {
-        let found = capture(&ruca_terminal::default_shell(), LIMIT);
+        #[cfg(windows)]
+        let cli = PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        #[cfg(unix)]
+        let cli = ruca_terminal::default_shell();
+        let found = capture(&cli, LIMIT);
         let mut shell = shell();
         let own = env::var_os("PATH").unwrap_or_default();
         let (variables, status) = match found {
@@ -237,13 +278,13 @@ pub fn status() -> Status {
 
 /// Whether the shell sets this variable. Its value is not for display.
 pub fn is_set(name: &str) -> bool {
-    shell().variables.contains_key(name)
+    lookup(&shell().variables, name).is_some()
 }
 
 /// The value of one variable, for this process itself. Waits for a reading that still runs, so not
 /// on the thread that draws. None in a process that never read the shell.
 pub fn variable(name: &str) -> Option<OsString> {
-    settled().variables.get(name).cloned()
+    lookup(&settled().variables, name).cloned()
 }
 
 /// What an agent gets besides PATH. `shared` is false for a chat with an account of its own and
@@ -254,7 +295,7 @@ fn select(variables: &Variables, names: &[String], shared: bool) -> Vec<(String,
     let private = named.chain([AGENT_SOCKET]).filter(|_| shared);
     OPEN.into_iter()
         .chain(private)
-        .filter_map(|name| Some((name.to_owned(), variables.get(name)?.clone())))
+        .filter_map(|name| Some((name.to_owned(), lookup(variables, name)?.clone())))
         .collect()
 }
 
@@ -262,7 +303,14 @@ fn select(variables: &Variables, names: &[String], shared: bool) -> Vec<(String,
 pub fn lent(name: &str) -> Option<OsString> {
     let shell = shell();
     let mut lent = select(&shell.variables, &shell.names, true).into_iter();
-    lent.find(|(lent, _)| lent == name).map(|(_, value)| value)
+    lent.find(|(lent, _)| {
+        if cfg!(windows) {
+            lent.eq_ignore_ascii_case(name)
+        } else {
+            lent == name
+        }
+    })
+    .map(|(_, value)| value)
 }
 
 /// For an agent that this process starts without a worker.
@@ -322,7 +370,7 @@ impl Chats {
             )
             .map_err(db_err)?;
         let shell = settled();
-        let tools = self.lent_to_tools(turn, |name| shell.variables.get(name).cloned())?;
+        let tools = self.lent_to_tools(turn, |name| lookup(&shell.variables, name).cloned())?;
         let tools = tools.into_iter().map(|(name, value)| (name.into(), value));
         Ok(select(&shell.variables, &shell.names, shared)
             .into_iter()
@@ -336,22 +384,43 @@ impl Chats {
     }
 }
 
+/// On Windows the user explicitly requests a reading from Settings. Use the system's own
+/// PowerShell even if the terminal is set to a different program. No command is built from
+/// variable names or values. Writing the bytes ourselves avoids the console's code page.
 #[cfg(windows)]
-fn capture(_: &Path, _: Duration) -> Result<Variables, &'static str> {
-    Err("Ruca does not read a shell profile on Windows.")
+const POWERSHELL: &str = r#"
+$nul = [string][char]0
+$stream = [Console]::OpenStandardOutput()
+$utf8 = [Text.Encoding]::UTF8
+function Write-RucaVariable([string] $record) {
+    $chunk = $utf8.GetBytes($record)
+    $stream.Write($chunk, 0, $chunk.Length)
 }
+Write-RucaVariable ($nul + 'RUCA_ENV_START' + [char]0)
+foreach ($v in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+    Write-RucaVariable ($v.Key + '=' + $v.Value + [char]0)
+}
+Write-RucaVariable ($nul + 'RUCA_ENV_END' + [char]0)
+$stream.Flush()
+"#;
 
-/// What `shell` exports after its profile, read without a terminal. Whatever the profile started
-/// is stopped with the shell.
-#[cfg(unix)]
+/// What the shell exports after its profile, read without a terminal. A program left running
+/// by a profile may keep the pipe open. Read only as far as the end marker.
 fn capture(shell: &Path, limit: Duration) -> Result<Variables, &'static str> {
     use std::sync::mpsc;
+    #[cfg(windows)]
+    if !shell.is_absolute() {
+        return Err("Windows PowerShell could not be found.");
+    }
     let mut command = Command::new(shell);
+    #[cfg(windows)]
+    command.args(["-NoLogo", "-NonInteractive", "-Command", POWERSHELL]);
+    #[cfg(unix)]
+    command.args([
+        "-ilc",
+        r"printf '\000RUCA_ENV_START\000'; /usr/bin/env -0; printf '\000RUCA_ENV_END\000'",
+    ]);
     command
-        .args([
-            "-ilc",
-            r"printf '\000RUCA_ENV_START\000'; /usr/bin/env -0; printf '\000RUCA_ENV_END\000'",
-        ])
         // A folder of the user's can change the environment through a directory hook.
         .current_dir(
             dirs::home_dir()
@@ -367,10 +436,21 @@ fn capture(shell: &Path, limit: Duration) -> Result<Variables, &'static str> {
     let mut child = command
         .spawn()
         .map_err(|_| "Your login shell could not be started.")?;
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::io::AsRawHandle;
+        crate::worker::process_tree(child.as_raw_handle()).ok()
+    };
     let pipe = child.stdout.take().expect("the output is piped");
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || tx.send(parse(pipe)));
     let found = rx.recv_timeout(limit);
+    #[cfg(windows)]
+    {
+        drop(job);
+        let _ = child.kill();
+    }
+    #[cfg(unix)]
     // SAFETY: the shell leads this group and is not reaped yet.
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
@@ -379,8 +459,8 @@ fn capture(shell: &Path, limit: Duration) -> Result<Variables, &'static str> {
     found.unwrap_or(Err("Your login shell did not finish in 10 seconds."))
 }
 
-#[cfg(unix)]
 fn parse(mut output: impl Read) -> Result<Variables, &'static str> {
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
     const START: &[u8] = b"\0RUCA_ENV_START\0";
     const END: &[u8] = b"\0RUCA_ENV_END\0";
@@ -414,7 +494,17 @@ fn parse(mut output: impl Read) -> Result<Variables, &'static str> {
         .filter_map(|entry| {
             let at = entry.iter().position(|byte| *byte == b'=')?;
             let name = std::str::from_utf8(&entry[..at]).ok()?;
-            is_name(name).then(|| (name.to_owned(), OsStr::from_bytes(&entry[at + 1..]).into()))
+            if !is_name(name) {
+                return None;
+            }
+            #[cfg(unix)]
+            let pair = (name.to_owned(), OsStr::from_bytes(&entry[at + 1..]).into());
+            #[cfg(windows)]
+            let pair = (
+                name.to_ascii_uppercase(),
+                std::str::from_utf8(&entry[at + 1..]).ok()?.into(),
+            );
+            Some(pair)
         })
         .collect())
 }

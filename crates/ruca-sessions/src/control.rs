@@ -107,12 +107,17 @@ pub fn caller_terminal_parent<'a>(
 }
 
 impl Session {
-    pub(super) fn bind_control_workspace(&self, profile: &Path) -> io::Result<()> {
+    pub(super) fn bind_control_workspace(&self, profile: &Path, publish: bool) -> io::Result<()> {
         self.db.execute_batch("CREATE TABLE control_workspace(id BLOB NOT NULL);
             CREATE TABLE terminal_registration(generation TEXT PRIMARY KEY NOT NULL);
             CREATE TABLE control_pending(input_id INTEGER PRIMARY KEY,request TEXT NOT NULL UNIQUE,rows INTEGER,cols INTEGER);
             CREATE TABLE control_receipts(request TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result TEXT NOT NULL);
             CREATE TABLE control_fit(id INTEGER PRIMARY KEY CHECK(id=1),client TEXT NOT NULL,rows INTEGER NOT NULL,cols INTEGER NOT NULL);").map_err(db_err)?;
+        // A shell entrusted with local variables still needs the input tables.
+        // Leave the grant table empty so no paired client can list or control it.
+        if !publish {
+            return Ok(());
+        }
         let dir = match open_directory(Path::new(".")) {
             Ok(dir) => dir,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),

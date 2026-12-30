@@ -257,7 +257,10 @@ dd bs=1 count=7 of=later 2>/dev/null"#,
     probe.shows("\nREADY");
     let read = |name: &str| std::fs::read_to_string(tmp.path().join(name));
     assert_eq!(read("answers")?, expected);
-    assert_eq!(read("hints")?, "1|");
+    // A parent terminal can already supply either hint. Ruca preserves explicit values.
+    let claude = std::env::var("CLAUDE_CODE_FORCE_TERMINAL_IMAGES").unwrap_or_else(|_| "1".into());
+    let kitty = std::env::var("KITTY_WINDOW_ID").unwrap_or_default();
+    assert_eq!(read("hints")?, format!("{claude}|{kitty}"));
     // A window gives a picture the same cells.
     assert_eq!(probe.0.screen()?.cell, cell);
     probe.0.set_view(&view(true, DARK))?;
