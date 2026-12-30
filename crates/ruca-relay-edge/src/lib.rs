@@ -167,7 +167,7 @@ async fn body(req: Request<Incoming>, limit: usize) -> std::result::Result<Value
     serde_json::from_slice(&raw).map_err(|_| error(400, "invalid_request"))
 }
 enum Kind {
-    Control(auth::Claims),
+    Control(Box<auth::Claims>),
     Phone(String),
     Data(String),
 }
@@ -275,7 +275,7 @@ async fn route(mut req: Request<Incoming>, cell: Arc<Cell>, ip: IpAddr, director
         let Some(c) = bearer(&req).and_then(|s| cell.verifier.verify(s)) else {
             return error(401, "invalid_token");
         };
-        Kind::Control(c)
+        Kind::Control(Box::new(c))
     } else if let Some(host) = path.strip_prefix("/v1/connect/") {
         if !host_id(host) {
             return error(429, "invalid_host");
@@ -357,7 +357,7 @@ async fn route(mut req: Request<Incoming>, cell: Arc<Cell>, ip: IpAddr, director
             .max_frame_size(Some(max));
         let ws = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(cfg)).await;
         let _ = match kind {
-            Kind::Control(c) => wire::control(ws, cell, c, details, &proof_origin).await,
+            Kind::Control(c) => wire::control(ws, cell, *c, details, &proof_origin).await,
             Kind::Phone(host) => wire::phone(ws, cell, host, director).await,
             Kind::Data(id) => wire::data(ws, cell, id).await,
         };

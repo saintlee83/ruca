@@ -174,7 +174,10 @@ impl Fixture {
     /// The folders Claude's config names.
     fn trusted(&self) -> io::Result<Vec<PathBuf>> {
         let read: Value = serde_json::from_str(&fs::read_to_string(&self.claude)?)?;
-        Ok(entries(&read)?.into_iter().map(|(path, _)| path).collect())
+        let mut paths: Vec<_> = entries(&read)?.into_iter().map(|(path, _)| path).collect();
+        // The JSON parser can preserve insertion order. Only membership matters.
+        paths.sort();
+        Ok(paths)
     }
 }
 
