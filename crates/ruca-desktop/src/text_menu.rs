@@ -6,7 +6,7 @@
 //! its clicks and keys to itself: the field never loses focus, an inline rename is not
 //! committed, and neither a dialog nor a popover behind the menu closes with it.
 mod markdown;
-mod spelling;
+pub(crate) mod spelling;
 pub(crate) use markdown::longest;
 
 use crate::terminal::image_paste;
