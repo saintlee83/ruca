@@ -149,3 +149,35 @@ fn only_links_to_pages_and_mail_stay_links() {
     let mail = "mailto:me@x.example";
     assert_eq!(links, ["https://x.example/", "", "", "other.md", mail, ""]);
 }
+
+#[test]
+fn diagrams_print_as_pixels_without_their_external_links() {
+    let page = source(
+        "```mermaid\nflowchart LR\nA --> B\nclick A \"https://example.invalid/\"\n```",
+        false,
+    )
+    .html(|_| None);
+    assert!(page.contains("Mermaid diagram") && page.contains("data:image/png;base64,"));
+    assert!(!page.contains("example.invalid") && !page.contains("<svg"));
+}
+
+#[test]
+fn the_pdf_picker_cannot_overwrite_a_markdown_source_or_an_alias() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = Source {
+        root: temp.path().to_owned(),
+        path: "input.md".into(),
+        text: "Draft".into(),
+        front: false,
+    };
+    let original = temp.path().join("input.md");
+    std::fs::write(&original, "Original")?;
+    let alias = temp.path().join("copy.pdf");
+    std::fs::hard_link(&original, &alias)?;
+    for invalid in [&original, &alias, &temp.path().join("draft.txt")] {
+        assert!(source.check_target(invalid).is_err());
+    }
+    source.check_target(&temp.path().join("output.PDF"))?;
+    assert_eq!(std::fs::read_to_string(original)?, "Original");
+    Ok(())
+}

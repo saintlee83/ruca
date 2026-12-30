@@ -1,7 +1,11 @@
-//! Orca's Export as PDF. The page is built from the document's own text and pictures, and
-//! WebKit, which Ruca already uses for its browser, prints it.
-// shortcut: macOS only; the system web views of Linux and Windows need calls of their own.
+//! Export the preview, including unsaved text, from a self-contained snapshot.
+//! WebKit prints it on macOS. Elsewhere the same page goes to the local PDF writer.
 mod code;
+mod destination;
+use destination::Target;
+#[cfg(any(test, not(target_os = "macos")))]
+mod portable;
+#[cfg(target_os = "macos")]
 mod print;
 #[cfg(test)]
 mod tests;
@@ -28,14 +32,34 @@ pub(crate) struct Export {
 }
 
 enum Stage {
-    Writing(Job<String>),
-    Printing(print::Print),
+    #[cfg(target_os = "macos")]
+    Writing(Job<(String, Target)>),
+    #[cfg(target_os = "macos")]
+    Printing(Box<print::Print>),
+    #[cfg(not(target_os = "macos"))]
+    Writing(Job<()>),
 }
 
 impl Source {
     pub(crate) fn name(&self) -> String {
         let name = self.path.file_stem().unwrap_or(self.path.as_os_str());
         name.to_string_lossy().into_owned()
+    }
+
+    /// Some native pickers let the user type any suffix. Never overwrite
+    /// the Markdown document, even through a second name for the same file.
+    fn check_target(&self, to: &Path) -> std::io::Result<Target> {
+        let source = self.root.join(&self.path);
+        if source == to
+            || !to
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        {
+            return Err(std::io::Error::other(
+                "Choose a separate .pdf file for this export.",
+            ));
+        }
+        Target::capture(to, &source)
     }
 
     /// The whole page. It holds the pictures itself and its policy lets nothing else load. No
@@ -121,16 +145,22 @@ fn data_url(path: &Path, bytes: &[u8]) -> Option<String> {
 
 impl Desktop {
     pub(crate) fn export_pdf(&mut self, ctx: &egui::Context, source: Source, to: PathBuf) {
+        let file = to.clone();
         let page = Job::start(ctx, move || {
+            let target = source.check_target(&file)?;
             let root = Dir::open_ambient_dir(&source.root, ambient_authority())?;
             // In all, so a document that shows one large picture many times stays bounded too.
             let left = std::cell::Cell::new(64 * 1024 * 1024);
-            Ok(source.html(|path| {
+            let html = source.html(|path| {
                 let limit = left.get().min(16 * 1024 * 1024);
                 let bytes = crate::document::read_file(&root, path, limit).ok()?;
                 left.set(left.get() - bytes.len());
                 Some(bytes)
-            }))
+            });
+            #[cfg(target_os = "macos")]
+            return Ok((html, target));
+            #[cfg(not(target_os = "macos"))]
+            portable::write(&html, target)
         });
         self.pdf_export = Some(Export {
             to,
@@ -143,16 +173,22 @@ impl Desktop {
             return;
         };
         let done = match &mut export.stage {
+            #[cfg(not(target_os = "macos"))]
+            Stage::Writing(page) => page.poll(),
+            #[cfg(target_os = "macos")]
             Stage::Writing(page) => match page.poll() {
                 None => return,
-                Some(page) => match page.and_then(|page| print::Print::start(&page, &export.to)) {
-                    Ok(print) => {
-                        export.stage = Stage::Printing(print);
-                        None
+                Some(page) => {
+                    match page.and_then(|(page, target)| print::Print::start(&page, target)) {
+                        Ok(print) => {
+                            export.stage = Stage::Printing(Box::new(print));
+                            None
+                        }
+                        Err(e) => Some(Err(e)),
                     }
-                    Err(e) => Some(Err(e)),
-                },
+                }
             },
+            #[cfg(target_os = "macos")]
             Stage::Printing(print) => print.poll(),
         };
         let Some(done) = done else {

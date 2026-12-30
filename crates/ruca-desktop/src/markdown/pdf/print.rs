@@ -1,4 +1,5 @@
 //! Prints one page of HTML to a file with WebKit, in a window that is never shown.
+use super::Target;
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -13,8 +14,8 @@ use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use std::{
     ffi::c_void,
-    fs, io,
-    path::{Path, PathBuf},
+    io,
+    path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -46,15 +47,15 @@ pub(super) struct Print {
     started: Instant,
     // Beside the file it becomes, so an earlier export is replaced whole or not at all.
     folder: tempfile::TempDir,
-    to: PathBuf,
+    to: Target,
 }
 
 impl Print {
     /// `html` must have a title: it tells a loaded page from one that never came.
-    pub fn start(html: &str, to: &Path) -> io::Result<Self> {
+    pub fn start(html: &str, to: Target) -> io::Result<Self> {
         let main = MainThreadMarker::new()
             .ok_or_else(|| io::Error::other("The window is not ready to print. Try again."))?;
-        let folder = tempfile::tempdir_in(to.parent().unwrap_or(Path::new("/")))?;
+        let folder = tempfile::tempdir_in(to.folder())?;
         let frame = NSRect::new(NSPoint::ZERO, PAPER);
         // SAFETY: Plain initializers on the main thread. The window is owned here, so closing
         // it must not release it too.
@@ -82,7 +83,7 @@ impl Print {
             printing: None,
             started: Instant::now(),
             folder,
-            to: to.to_owned(),
+            to,
         })
     }
 
@@ -97,7 +98,8 @@ impl Print {
         {
             self.printing = None;
             return Some(if success {
-                fs::rename(self.page(), &self.to)
+                tempfile::TempPath::try_from_path(self.page())
+                    .and_then(|page| self.to.publish(page))
             } else {
                 Err(io::Error::other("The system could not print the page."))
             });

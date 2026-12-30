@@ -2,12 +2,12 @@
 //! GitHub's callouts and code copies as egui_commonmark draws them, and sections laid out one
 //! at a time so a table of contents can scroll to each. [`page`] draws every other Markdown too.
 
+pub(crate) mod diagrams;
 pub(crate) mod growing;
 pub(crate) mod html;
 pub(crate) mod notes;
 pub(crate) mod page;
 pub(crate) mod parsed;
-#[cfg(target_os = "macos")]
 pub(crate) mod pdf;
 mod pictures;
 pub(crate) mod review;

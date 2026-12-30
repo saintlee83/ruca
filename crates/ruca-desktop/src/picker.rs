@@ -21,7 +21,6 @@ enum Target {
     Field(Id),
     Import,
     Markdown(PathBuf, bool),
-    #[cfg(target_os = "macos")]
     Pdf(Box<crate::markdown::pdf::Source>),
     /// The bytes of a picture that goes into a file.
     Picture(Arc<[u8]>),
@@ -138,7 +137,6 @@ pub(crate) fn take(ctx: &Context, id: Id) -> Option<Paths> {
 }
 
 /// Asks where a Markdown document goes as a PDF.
-#[cfg(target_os = "macos")]
 pub(crate) fn pdf(ctx: &Context, source: crate::markdown::pdf::Source) {
     let place = source.root.join(&source.path);
     let dialog = rfd::AsyncFileDialog::new()
@@ -358,7 +356,6 @@ impl Desktop {
             // pages when the app rail is off. Its menu closes on selection.
             Target::Import => !sidebar_visible,
             // They hold what they write.
-            #[cfg(target_os = "macos")]
             Target::Pdf(_) => false,
             Target::Picture(_) => false,
             Target::Discard => true,
@@ -395,7 +392,6 @@ impl Desktop {
             Target::Markdown(workspace, second) if let Some(file) = paths.pop() => {
                 self.open_picked_markdown(&workspace, second, file)
             }
-            #[cfg(target_os = "macos")]
             Target::Pdf(source) if let Some(to) = paths.pop() => self.export_pdf(ctx, *source, to),
             Target::Picture(bytes) if let Some(to) = paths.pop() => {
                 crate::chat::picture_out::save(ctx, bytes, to)

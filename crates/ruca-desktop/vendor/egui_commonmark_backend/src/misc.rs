@@ -324,6 +324,11 @@ impl CodeBlock {
             render(ui, self.lang.as_deref(), &self.content, max_width);
             return;
         }
+        if let Some(render) = cache.render_diagram
+            && render(ui, self.lang.as_deref(), &self.content, max_width)
+        {
+            return;
+        }
         ui.scope(|ui| {
             Self::pre_syntax_highlighting(cache, options, ui);
 
@@ -477,6 +482,8 @@ pub struct CommonMarkCache {
     pub render_link: Option<fn(&mut Ui, &str, LayoutJob)>,
     /// Optional replacement for a complete code block before it is laid out.
     pub render_code_block: Option<fn(&mut Ui, Option<&str>, &str, f32)>,
+    /// Draw a diagram instead of code. False keeps the normal source block.
+    pub render_diagram: Option<fn(&mut Ui, Option<&str>, &str, f32) -> bool>,
     /// Optional replacement for a picture. Gets the destination of the link it is in, if any.
     pub render_image: Option<fn(&mut Ui, &Image, Option<&str>)>,
     /// Needed for the `<details>` events of `CommonMarkViewer::show_events`.
@@ -500,6 +507,7 @@ impl Default for CommonMarkCache {
             },
             render_link: None,
             render_code_block: None,
+            render_diagram: None,
             render_image: None,
             render_details: None,
             link_hooks: HashMap::new(),

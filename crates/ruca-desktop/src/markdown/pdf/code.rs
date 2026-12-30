@@ -19,6 +19,7 @@ pub(super) fn colored<'a>(
     let known = LazyCell::new(SyntectSettings::default);
     // shortcut: what a document has past the editor's own limit stays plain, raise both together.
     let mut left = crate::workbench::HIGHLIGHT_LIMIT;
+    let mut diagrams = 12usize;
     std::iter::from_fn(move || {
         let event = events.next()?;
         let Event::Start(Tag::CodeBlock(kind)) = &event else {
@@ -36,6 +37,21 @@ pub(super) fn colored<'a>(
                 event => break event,
             }
         };
+        if diagrams > 0 && crate::markdown::diagrams::fence(Some(&language)) {
+            diagrams -= 1;
+            // Like the preview, only include pixels. Never put the diagram's
+            // SVG, references or source markup into the HTML used for printing.
+            if let Ok((drawing, _)) = crate::markdown::diagrams::raster(&text, false)
+                && let Ok(png) = drawing.encode_png()
+            {
+                use base64::{Engine, prelude::BASE64_STANDARD};
+                let data = BASE64_STANDARD.encode(png);
+                let image = format!(
+                    r#"<p><img alt="Mermaid diagram" src="data:image/png;base64,{data}"></p>"#
+                );
+                return Some(vec![Event::Html(image.into())]);
+            }
+        }
         let syntax = (!language.is_empty() && text.len() <= left)
             .then(|| known.ps.find_syntax_by_token(&language))
             .flatten();

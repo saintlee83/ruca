@@ -2920,7 +2920,6 @@ impl Desktop {
                                     ui.memory_mut(|m| m.request_focus(owner));
                                 }
                             }
-                            #[cfg(target_os = "macos")]
                             if (preview || side)
                                 && let Some(root) = &self.workspace
                                 && ui

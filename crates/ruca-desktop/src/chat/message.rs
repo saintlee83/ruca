@@ -349,6 +349,9 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
     };
     let index = message.0.block.fetch_add(1, Ordering::Relaxed);
     let key = message.0.id.with(("code", index));
+    if crate::markdown::diagrams::show(ui, lang, code, max_width) {
+        return;
+    }
     let language = lang
         .and_then(|s| s.split_whitespace().next())
         .unwrap_or_default();

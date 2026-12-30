@@ -1096,7 +1096,6 @@ struct Desktop {
     /// The one-time note about the workspace cards is open.
     cards_intro: bool,
     /// The Markdown document being exported as a PDF.
-    #[cfg(target_os = "macos")]
     pdf_export: Option<markdown::pdf::Export>,
     project_picker: Option<egui::Id>,
     folder_look: Option<provision::looking::FolderLook>,
@@ -1499,7 +1498,6 @@ impl Desktop {
             form_aside: None,
             native_picker: None,
             cards_intro: false,
-            #[cfg(target_os = "macos")]
             pdf_export: None,
             project_picker: None,
             folder_look: None,
@@ -3984,7 +3982,6 @@ impl Desktop {
             self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
-        #[cfg(target_os = "macos")]
         self.poll_pdf_export(ctx);
         chat::picture_out::poll(ctx);
         creation::file_drop::hold(ctx, matches!(self.form, Some(Form::Worktree { .. })));
