@@ -329,14 +329,15 @@ mod tests {
     fn registered_projects_are_reviewed_reloaded_and_unlinked_without_touching_the_source()
     -> io::Result<()> {
         let (temp, chats, bot) = fixture()?;
-        let project = temp.path().canonicalize()?.join("team");
+        let project = canonical_path(temp.path())?.join("team");
         let folder = project.join(".agents/skills");
         sample(&folder.join("pdf"), "pdf")?;
         assert!(chats.review_bot_project(bot, &project).is_err());
-        chats
+        let registered = chats
             .project_store()
             .add_as(&project, ruca_workspace::ProjectKind::Folder)?;
-        let review = chats.review_bot_project(bot, &project)?;
+        assert_eq!(registered.path, project);
+        let review = chats.review_bot_project(bot, &registered.path)?;
         assert_eq!(review.names, ["pdf"]);
         sample(&folder.join("code"), "code")?;
         assert!(chats.link_bot_project(&review).is_err());
@@ -378,7 +379,7 @@ mod tests {
                 .map_err(db_err)?;
             Ok(())
         };
-        let project = temp.path().canonicalize()?.join("team");
+        let project = canonical_path(temp.path())?.join("team");
         sample(&project.join(".agents/skills/linked"), "linked")?;
         chats
             .project_store()
