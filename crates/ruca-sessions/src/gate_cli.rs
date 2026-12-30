@@ -28,6 +28,8 @@ pub enum GateCommand {
         #[arg(long, default_value_t = 25)]
         limit: u16,
     },
+    /// Print a link that lets the owner review the request in the desktop without approving it.
+    Link { id: Uuid },
     /// View the exact offered prompts, decision and work result.
     Show { id: Uuid },
     /// Approve one saved task or reject the entire request.
@@ -68,6 +70,10 @@ pub fn run(chats: &Chats, bot: Uuid, cmd: GateCommand) -> io::Result<()> {
             "{}",
             serde_json::to_string_pretty(&chats.gates(bot, status, before, limit)?)?
         ),
+        GateCommand::Link { id } => {
+            chats.gate(bot, id)?;
+            println!("ruca://bot/access-request/{bot}/{id}");
+        }
         GateCommand::Show { id } => {
             println!("{}", serde_json::to_string_pretty(&chats.gate(bot, id)?)?)
         }

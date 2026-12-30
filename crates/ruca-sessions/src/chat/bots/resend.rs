@@ -321,9 +321,10 @@ impl Chats {
             params![review.chat.to_string(), sid.to_string(), job.prompt, at],
         )
         .map_err(db_err)?;
-        self.record_run_turn(review.chat, review.chat, tx.last_insert_rowid() as u64)?;
+        let copies =
+            self.record_run_turn(review.chat, review.chat, tx.last_insert_rowid() as u64)?;
         let lease = self.prepare_scheduler_lease(&tx)?;
-        tx.commit().map_err(db_err)?;
+        copies.commit(tx)?;
         if lease.is_some() {
             *self.scheduler_run.borrow_mut() = lease;
         }

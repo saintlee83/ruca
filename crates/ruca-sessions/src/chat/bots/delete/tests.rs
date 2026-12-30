@@ -541,3 +541,150 @@ fn a_chat_that_goes_with_its_bot_is_told_with_its_account() -> io::Result<()> {
     assert_eq!(told.collect::<Vec<_>>(), [(chat, Some("work"))]);
     Ok(())
 }
+
+#[test]
+fn empty_chats_bind_new_replaced_and_incomplete_attachments_to_the_confirmation() -> io::Result<()>
+{
+    let f = Fixture::new()?;
+    let chats = &f.chats;
+    let silent = chats.open_bot_thread(f.bot, "Unsent")?;
+    let kept = chats.open_bot_thread(f.bot, "History")?;
+    f.turn(kept, "completed");
+    let old = attachments::store(&chats.db, kept, "historic.csv", b"past")?;
+    let review = || chats.review_bot_deletion(f.bot);
+    let before = review()?;
+    assert!(before.saved_copies.is_empty());
+
+    let id = chats.attachment_start(silent, "draft.tsv", 4, None)?.id;
+    assert!(chats.delete_bot(f.bot, &before).is_err());
+    let started = review()?;
+    assert_eq!(
+        started.saved_copies,
+        [format!("draft.tsv · 0 of 4 bytes uploaded · {id}")]
+    );
+    chats.attachment_append(silent, id, 0, b"data")?;
+    assert!(chats.delete_bot(f.bot, &started).is_err());
+    let full = review()?;
+    chats.attachment_commit_from_peer(silent, id, None)?;
+    assert!(chats.delete_bot(f.bot, &full).is_err());
+    let saved = review()?;
+    assert_eq!(saved.saved_copies, [format!("draft.tsv · 4 bytes · {id}")]);
+    f.sql(
+        "UPDATE chat_attachments SET updated=updated+1 WHERE id=?",
+        [id.to_string()],
+    );
+    assert!(chats.delete_bot(f.bot, &saved).is_err());
+    assert_eq!(chats.verified_attachment(silent, id, 4)?.1, b"data");
+
+    let current = review()?;
+    chats.remove_attachment(silent, id, false)?;
+    let other = chats.attachment_start(silent, "draft.tsv", 4, None)?.id;
+    chats.attachment_append(silent, other, 0, b"same")?;
+    chats.attachment_commit_from_peer(silent, other, None)?;
+    assert_eq!(f.count("SELECT count(*) FROM paired_file_uploads"), 1);
+    assert!(chats.delete_bot(f.bot, &current).is_err());
+    assert_eq!(chats.verified_attachment(silent, other, 4)?.1, b"same");
+    let final_review = review()?;
+    assert_eq!(
+        final_review.saved_copies,
+        [format!("draft.tsv · 4 bytes · {other}")]
+    );
+    chats.delete_bot(f.bot, &final_review)?;
+    assert!(chats.info(silent).is_err());
+    assert_eq!(chats.verified_attachment(kept, old, 4)?.1, b"past");
+    assert_eq!(f.count("SELECT count(*) FROM paired_file_uploads"), 0);
+    Ok(())
+}
+
+#[test]
+fn deleting_a_bot_removes_its_project_links_and_task_list_without_touching_another_bot()
+-> io::Result<()> {
+    let f = Fixture::new()?;
+    for bot in [f.bot, f.other] {
+        f.chats.set_look_around(bot, Some(Every::WhenAsked))?;
+        f.sql(
+            "INSERT INTO bot_skill_projects(bot,project,provider) VALUES(?,?,?)",
+            params![
+                bot.to_string(),
+                serde_json::to_vec(f.root.path().as_os_str())?,
+                Provider::Claude.name()
+            ],
+        );
+        f.sql(
+            "INSERT INTO bot_look_sources(schedule,app,revision)
+               SELECT schedule,'Linear','sample' FROM bot_look_arounds WHERE bot=?",
+            [bot.to_string()],
+        );
+    }
+    assert_eq!(f.count("SELECT count(*) FROM bot_skill_projects"), 2);
+    assert_eq!(f.count("SELECT count(*) FROM bot_look_sources"), 2);
+    f.delete()?;
+    for (table, query) in [
+        ("skills", "SELECT bot FROM bot_skill_projects"),
+        (
+            "tasks",
+            "SELECT b.bot FROM bot_look_sources s JOIN bot_look_arounds b ON s.schedule=b.schedule",
+        ),
+    ] {
+        let owners = f
+            .chats
+            .db
+            .prepare(query)
+            .and_then(|mut q| {
+                q.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(db_err)?;
+        assert_eq!(owners, [f.other.to_string()], "{table}");
+    }
+    assert_eq!(f.count("SELECT count(*) FROM bot_look_sources"), 1);
+    Ok(())
+}
+
+#[test]
+fn tools_and_same_named_skill_files_are_rechecked_and_a_failed_commit_restores_them()
+-> io::Result<()> {
+    use crate::chat::bots::own_tools::{Server, Tool};
+    let f = Fixture::new()?;
+    let (chats, bot) = (&f.chats, f.bot);
+    let before = chats.review_bot_deletion(bot)?;
+    let tool = Tool {
+        name: "reader".into(),
+        server: Server::Command {
+            command: "read-guide".into(),
+            args: vec![],
+            env: vec![],
+        },
+    };
+    chats.save_bot_tool(bot, None, &tool)?;
+    assert!(chats.delete_bot(bot, &before).is_err());
+    let folder = chats.bot_skills_folder(bot).join("one");
+    fs::create_dir_all(&folder)?;
+    let file = folder.join("SKILL.md");
+    fs::write(&file, "One")?;
+    let consent = chats.review_bot_deletion(bot)?;
+    assert!(
+        consent
+            .tool_and_skill_names
+            .contains(&"Tool · reader".into())
+    );
+    fs::write(&file, "Two")?;
+    assert!(chats.delete_bot(bot, &consent).is_err());
+    let changed = chats.review_bot_deletion(bot)?;
+    let failure = chats.commit_without_skills(bot, changed.managed.as_ref(), || {
+        assert!(!file.exists());
+        Err(io::Error::other("mock commit failure"))
+    });
+    assert!(failure.is_err());
+    assert_eq!(fs::read_to_string(&file)?, "Two");
+    let mut next = tool.clone();
+    if let Server::Command { args, .. } = &mut next.server {
+        args.push("other".into());
+    }
+    chats.save_bot_tool(bot, Some(&tool), &next)?;
+    assert!(chats.delete_bot(bot, &changed).is_err());
+    assert!(file.is_file());
+    f.delete()?;
+    assert!(!file.exists());
+    Ok(())
+}

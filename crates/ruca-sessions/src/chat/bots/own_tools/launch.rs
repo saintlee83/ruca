@@ -73,6 +73,9 @@ pub(in crate::chat) struct Launch {
     pub left_out: Vec<mcp_servers::Server>,
     /// The folder of the bot's skills, if it has any.
     pub skills: Option<PathBuf>,
+    /// A private copy of the bot's and linked projects' skills, until the
+    /// agent has closed its input and finished this turn.
+    _projects: Option<tempfile::TempDir>,
 }
 
 fn left_out(name: &str, why: String) -> mcp_servers::Server {
@@ -218,6 +221,14 @@ impl Launch {
             .into_iter()
             .flat_map(|arg| ["--config".to_owned(), arg]);
         Ok((args.collect(), held))
+    }
+
+    /// Server names given to the agent for this turn. Keep the configuration private.
+    pub fn server_names(&self) -> Vec<String> {
+        self.ready
+            .iter()
+            .map(|ready| ready.tool.name.clone())
+            .collect()
     }
 
     /// OpenCode takes a config from its environment and puts it over its files.
@@ -433,6 +444,10 @@ impl Chats {
     pub(in crate::chat) fn tools_of_turn(&self, turn: Uuid) -> io::Result<Launch> {
         let mut launch = Launch::new(self.turn_tools(turn)?, value);
         launch.skills = self.skills_of_turn(turn)?;
+        if let Some(plugin) = self.project_skills_for_turn(turn, launch.skills.as_deref())? {
+            launch.skills = Some(plugin.path().to_owned());
+            launch._projects = Some(plugin);
+        }
         let secrets = launch.ready.iter().flat_map(|ready| &ready.values);
         // Without the scheme too: a server repeats either.
         let secrets =
