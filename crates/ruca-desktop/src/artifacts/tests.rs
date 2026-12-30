@@ -158,8 +158,14 @@ fn row_menu_and_context_menu_copy_the_same_revision_and_bulk_delete_only_visible
     h.get_by_label("HTML").click();
     h.run_steps(3);
     assert_eq!(h.state().artifacts.picked.len(), 1);
+    h.state_mut()
+        .settings
+        .skipped_confirmations
+        .push("delete-artifact".into());
     h.get_by_label("Delete selected").click();
     h.run_steps(3);
+    h.get_by_label_contains("• Report (");
+    assert!(h.query_by_label("Don't ask again").is_none());
     click_modal(&mut h, "Cancel");
     assert_eq!(store.list(None, 100)?.artifacts.len(), 2);
     h.get_by_label("Delete selected").click();

@@ -22,6 +22,7 @@ pub(crate) enum Way {
     Terminal,
     Chat,
     Log,
+    RemoveLog,
 }
 
 /// What to do in the workspace a session of the list belongs to, once that is open.
@@ -166,6 +167,14 @@ pub(crate) fn menu(ui: &mut Ui, row: &Row, open: bool) -> Option<Way> {
     {
         sidebar::reveal(ui.ctx(), log);
         ui.close();
+    }
+    if row.log.as_deref().is_some_and(log::readable)
+        && ui
+            .add_enabled(!open, Button::new("Move session log to trash…"))
+            .on_disabled_hover_text("Close the session first.")
+            .clicked()
+    {
+        resume = Some(Way::RemoveLog);
     }
     if ui.button("Copy Session ID").clicked() {
         toast::copy(ui.ctx(), row.session.clone(), "session ID");

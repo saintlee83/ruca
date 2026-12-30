@@ -282,3 +282,62 @@ fn a_link_in_place_of_a_record_or_in_it_leads_to_nothing_that_goes() -> io::Resu
     assert!(found(&store, &feature)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn old_output_needs_a_missing_folder_and_a_fresh_review() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = canonical_path(temp.path())?;
+    let store = Store::at(&root.join("profile"))?;
+    let home = root.join("gone");
+    let away = root.join("restored");
+    fs::create_dir(&home)?;
+    let ended = record(&store, Some(&home), &home)?;
+    let still_open = record(&store, Some(&home), &home)?;
+    let not_a_terminal = record(&store, Some(&home), &home)?;
+    change(
+        &store.open(not_a_terminal)?,
+        "UPDATE workspace_activity SET interactive=0",
+        &[],
+    );
+    let cli = record(&store, None, &home)?;
+    let shared = record(&store, Some(&home), &home)?;
+    store
+        .open(shared)?
+        .db
+        .execute_batch("CREATE TABLE approved_start(x)")
+        .unwrap();
+    let read = || store.earlier_output(|id| id == still_open);
+    assert!(read()?.is_empty());
+    fs::rename(&home, &away)?;
+    let rows = read()?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.workspace(), home);
+    assert_eq!(row.terminals().len(), 1);
+    assert_eq!(row.terminals()[0].0, ended);
+    assert!(row.bytes() > 0);
+    assert!(store.delete_earlier_output(row, |id| id == ended).is_err());
+    fs::rename(&away, &home)?;
+    assert!(store.delete_earlier_output(row, |_| false).is_err());
+    assert!(store.open(ended).is_ok());
+    fs::rename(&home, &away)?;
+    // A disk can return after the first check, while waiting for the owner to let go.
+    let called = std::cell::Cell::new(false);
+    let returning = |_| {
+        if called.replace(true) {
+            fs::rename(&away, &home).unwrap();
+        }
+        false
+    };
+    assert!(store.delete_earlier_output(row, returning).is_err());
+    assert!(store.open(ended).is_ok());
+    fs::rename(&home, &away)?;
+    let later = record(&store, Some(&away), &away)?;
+    store.delete_earlier_output(row, |id| id == still_open)?;
+    assert!(store.open(ended).is_err());
+    for id in [still_open, not_a_terminal, cli, shared, later] {
+        assert!(store.open(id).is_ok());
+    }
+    assert!(away.is_dir());
+    Ok(())
+}

@@ -397,6 +397,7 @@ impl Desktop {
                 }
             }
         }
+        self.transcript_removal(ctx);
         self.unsure_dialog(ctx);
         if let Some(log) = &mut self.agent_list.log
             && !log.show(ctx)

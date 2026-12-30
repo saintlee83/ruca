@@ -104,6 +104,7 @@ pub struct AgentList {
     pub keys: keys::Keys,
     /// The session's file that the user reads.
     pub log: Option<transcripts::log::Log>,
+    pub(crate) removal: Option<transcripts::removal::Removal>,
     /// The subagents of the rows that were unfolded, by the row.
     pub families: HashMap<Uuid, transcripts::subagents::Family>,
     /// How many rows are shown; Show more sessions adds a page.
@@ -148,6 +149,7 @@ impl Default for AgentList {
             open: Default::default(),
             keys: Default::default(),
             log: None,
+            removal: None,
             families: HashMap::new(),
             shown: PAGE,
             results: Default::default(),
@@ -377,6 +379,7 @@ impl AgentList {
             open: std::mem::take(&mut self.open),
             keys: std::mem::take(&mut self.keys),
             log: self.log.take(),
+            removal: self.removal.take(),
             families: std::mem::take(&mut self.families),
             ..Default::default()
         };

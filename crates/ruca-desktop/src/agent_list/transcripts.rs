@@ -6,6 +6,7 @@ pub(crate) mod opencode;
 pub(super) mod outside;
 mod parse;
 mod places;
+pub(crate) mod removal;
 pub(crate) mod resume;
 #[cfg(test)]
 mod store_tests;
