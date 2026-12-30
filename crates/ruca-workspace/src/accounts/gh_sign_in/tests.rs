@@ -127,6 +127,53 @@ mod programs {
     }
 
     #[test]
+    fn npm_runs_the_trusted_unix_wrapper_directly_with_the_reviewed_arguments() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let project = root.join("project");
+        let bin = root.join("version manager shims");
+        fs::create_dir(&project)?;
+        fs::create_dir(&bin)?;
+        let node = bin.join("node");
+        let npm = bin.join("npm");
+        // These programs never contact a registry or run a package.
+        fs::write(&node, "#!/bin/sh\nexit 91\n")?;
+        fs::write(
+            &npm,
+            r#"#!/bin/sh
+[ "$#" = 4 ] || exit 92
+[ "$1" = install ] && [ "$2" = --global ] && [ "$3" = -- ] && [ "$4" = @example/dummy@latest ] || exit 93
+[ "$PATH" = "${0%/*}" ] || exit 94
+printf 'wrapper'
+"#,
+        )?;
+        for tool in [&npm, &node] {
+            crate::test_program::executable(tool)?;
+        }
+        let folders = [project.clone(), bin.clone()];
+        let projects = [project.clone()];
+        let (mut cmd, runtime) = npm_from(&folders, &projects, false)?;
+        assert_eq!(runtime, node);
+        assert_eq!(cmd.get_program(), npm.as_os_str());
+        assert_eq!(cmd.get_args().count(), 0);
+        let out = cmd
+            .current_dir(&root)
+            .env("HOME", &root)
+            .args(["install", "--global", "--", "@example/dummy@latest"])
+            .output()?;
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"wrapper");
+
+        // Re-discovering the program must still respect the project list and
+        // recheck the target of any changed symlink before starting it.
+        assert!(npm_from(&folders, std::slice::from_ref(&bin), false).is_err());
+        fs::rename(&npm, project.join("npm"))?;
+        std::os::unix::fs::symlink(project.join("npm"), &npm)?;
+        assert!(npm_from(&folders, &projects, false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_a_gh_outside_projects_that_others_cannot_change_is_asked() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
@@ -278,4 +325,86 @@ mod programs {
         assert_eq!(github()?.selected.as_deref(), Some("bob-2"));
         Ok(())
     }
+}
+
+#[test]
+fn a_stack_never_runs_under_a_different_active_login() {
+    let mut expected = crate::accounts::Access::default();
+    assert!(same_stack_login(&expected, "").is_err());
+    expected.token = Some("first-fixture".into());
+    let mismatch = same_stack_login(&expected, "second-fixture")
+        .unwrap_err()
+        .to_string();
+    assert!(mismatch.contains("same GitHub CLI login"));
+    assert!(!mismatch.contains("fixture"));
+    assert!(same_stack_login(&expected, "first-fixture").is_ok());
+}
+
+#[test]
+fn npm_windows_detection_skips_shims_and_uses_the_runtime_s_own_cli() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = crate::canonical_path(root.path())?;
+    let shims = base.join("shims");
+    let install = base.join("Node runtime");
+    let module = "node_modules/npm/bin/npm-cli.js";
+    let script = install.join(module);
+    let node = install.join("node.exe");
+    for folder in [&shims, &install] {
+        fs::create_dir_all(folder.join(module).parent().unwrap())?;
+        fs::write(folder.join(module), b"dummy script")?;
+        fs::write(folder.join("npm.cmd"), b"never run")?;
+    }
+    for shim in ["node", "node.cmd", "node.bat", "node.ps1"] {
+        fs::write(shims.join(shim), b"never run")?;
+    }
+    let dirs = [shims.clone(), install.clone()];
+    assert!(npm_from(&dirs, &[], true).is_err());
+    fs::write(&node, b"dummy node")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700))?;
+    }
+    // Inspect the actual production command. Nothing here starts an executable.
+    let (cmd, runtime) = npm_from(&dirs, &[], true)?;
+    assert_eq!(runtime, node);
+    assert_eq!(cmd.get_program(), node.as_os_str());
+    let actual_script = crate::canonical_path(&script)?;
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [actual_script.as_os_str()]
+    );
+    assert!(npm_from(&dirs, std::slice::from_ref(&install), true).is_err());
+    fs::remove_file(&script)?;
+    assert!(npm_from(&dirs, &[], true).is_err());
+    Ok(())
+}
+
+#[test]
+fn npm_temp_root_rejects_registered_projects_and_linked_worktrees() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = crate::canonical_path(root.path())?;
+    let store = Store::new(base.join("profile"));
+    let project = base.join("project");
+    let linked = base.join("linked");
+    for path in [&project, &linked] {
+        fs::create_dir_all(path.join("tmp"))?;
+    }
+    store.add_as(&project, ProjectKind::Folder)?;
+    fs::write(linked.join(".git"), "gitdir: somewhere")?;
+    for path in [&project, &linked] {
+        let temp = path.join("tmp");
+        assert!(npm_directory(&store, &temp).is_err());
+        assert_eq!(fs::read_dir(temp)?.count(), 0);
+    }
+    #[cfg(unix)]
+    {
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(project.join("tmp"), &alias)?;
+        assert!(npm_directory(&store, &alias).is_err());
+    }
+    let cwd = npm_directory(&store, &base)?;
+    assert_eq!(cwd.path().parent(), Some(base.as_path()));
+    assert_eq!(fs::read_dir(cwd.path())?.count(), 0);
+    Ok(())
 }

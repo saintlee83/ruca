@@ -439,6 +439,41 @@ fn a_file_that_someone_reads_is_started_anew_and_removed() {
 }
 
 #[test]
+fn the_last_write_bounds_messages_and_thoughts_even_if_the_writer_was_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Shared::default();
+    let thought = |id: &str, size| {
+        Op::Thought(Thought {
+            id: id.to_owned(),
+            words: "x".repeat(size),
+            ..Default::default()
+        })
+    };
+    // Queue a whole final batch before letting its writer run.
+    shared.tell(thought("first", 2 * THOUGHTS));
+    assert_eq!(
+        shared.state().live.thought.as_ref().unwrap().words.len(),
+        THOUGHTS
+    );
+    for _ in 0..128 {
+        shared.tell(Op::Message("answer".into(), "한".repeat(100)));
+        shared.tell(thought("last", 4096));
+    }
+    let expected = {
+        let mut state = shared.state();
+        assert!(state.whole && state.new.is_empty());
+        state.over = true;
+        state.live.clone()
+    };
+    write(&shared, &dir.path().join(FILE));
+    let mut reader = Reader::at(dir.path());
+    assert!(reader.read());
+    assert_eq!(reader.live(), &expected);
+    assert_eq!(reader.live().reply("").unwrap(), "한".repeat(12800));
+    assert!(fs::metadata(dir.path().join(FILE)).unwrap().len() < LONG);
+}
+
+#[test]
 fn nothing_grows_without_an_end() {
     let dir = tempfile::tempdir().unwrap();
     let mut turn = Turn::new(dir.path(), Provider::Codex);

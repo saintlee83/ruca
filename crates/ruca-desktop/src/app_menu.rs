@@ -17,6 +17,7 @@ pub(crate) enum Action {
     Shortcuts,
     Updates,
     Restart,
+    QuitAll,
     Quit,
     Undo,
     Redo,
@@ -80,6 +81,7 @@ pub(crate) const MENU: &[Entry] = &[
             Item(UPDATES, Action::Updates, On::Bar),
             Line(On::Button),
             Item("Restart Ruca", Action::Restart, On::Both),
+            Item("Quit Completely…", Action::QuitAll, On::Both),
             Item("Exit", Action::Quit, On::Button),
         ],
     ),
@@ -247,7 +249,9 @@ impl State {
             }
         };
         Self {
-            blocked: app.onboarding.is_some()
+            blocked: app.updates.installing()
+                || app.quit_all.open()
+                || app.onboarding.is_some()
                 || app.form.is_some()
                 || app.prompt.is_some()
                 || app.markdown_dialog.is_some()
@@ -564,8 +568,8 @@ impl Desktop {
             Action::Shortcuts => self.open_settings(ctx, Some(settings::Pane::Shortcuts)),
             Action::Updates => self.updates.open(ctx),
             Action::Restart => self.next = Some(Navigation::Restart),
-            // The window's own close button asks about unsaved files the same way.
-            Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::QuitAll => self.review_terminals_to_stop(ctx),
+            Action::Quit => self.next = Some(Navigation::Quit),
             Action::Find => self.run_command(ctx, Command::Find),
             Action::Workspace => self.run_command(ctx, Command::JumpPalette),
             Action::Board => self.run_command(ctx, Command::ToggleBoard),

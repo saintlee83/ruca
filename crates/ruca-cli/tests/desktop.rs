@@ -62,7 +62,7 @@ fn commands_reach_the_window_of_their_profile() -> io::Result<()> {
     let src = folder.join("src");
     let id = Uuid::nil();
     let path = Path::new("src").join("a.rs");
-    let cases: [(&[&str], Command); 7] = [
+    let cases: [(&[&str], Command); 8] = [
         (
             &["file", "open", "./a.rs", "--line", "3", "--column", "2"],
             Command::OpenFile {
@@ -99,6 +99,13 @@ fn commands_reach_the_window_of_their_profile() -> io::Result<()> {
             },
         ),
         (
+            &["terminal", "switch", "--terminal", NOBODY],
+            Command::Switch {
+                worktree: work.clone(),
+                terminal: id,
+            },
+        ),
+        (
             &["terminal", "close", "--worktree", "active", "--all"],
             Command::CloseAll { worktree: work },
         ),
@@ -119,6 +126,40 @@ fn commands_reach_the_window_of_their_profile() -> io::Result<()> {
         let said = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(said.contains("Did it.") || args == ["open"], "{said}");
     }
+    let (heard, out) = asked(
+        ruca(
+            &profile,
+            &src,
+            &[
+                "terminal",
+                "split",
+                "--terminal",
+                NOBODY,
+                "--direction",
+                "down",
+                "--",
+                "echo",
+                "hello",
+            ],
+        ),
+        &requests,
+        Ok(Done {
+            terminal: Some(id),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        heard,
+        Command::Split {
+            worktree: ruca_workspace::canonical_path(&folder)?,
+            terminal: id,
+            down: true,
+            title: None,
+            argv: vec!["echo".into(), "hello".into()]
+        }
+    );
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), NOBODY);
     let title = ruca(
         &profile,
         &src,

@@ -2,6 +2,9 @@
 //! follow each other are not a stack until they are registered as one, and only GitHub knows the
 //! order it merges them in.
 
+mod actions;
+pub use actions::{Change, Layer, Plan};
+
 use super::{Header, Revision, invalid, lifecycle::Standing, repository, token};
 use crate::github::{
     badges::{Outcome, outcome},

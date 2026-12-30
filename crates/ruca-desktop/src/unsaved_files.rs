@@ -81,7 +81,62 @@ pub(crate) struct Keeper {
     deleting: Option<Arc<Kept>>,
 }
 
+/// A floating file outlives workspace switches. Keep its timer with its own
+/// document so leaving an unrelated workspace cannot flush or remove it.
+#[derive(Default)]
+pub(crate) struct FloatingDraft(Option<Open>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Frame,
+    LeaveWorkspace,
+    Exit,
+}
+
 impl Keeper {
+    pub(crate) fn restore_floating(
+        &mut self,
+        workspace: &Path,
+        root: &cap_std::fs::Dir,
+        doc: Document,
+        held: &mut FloatingDraft,
+    ) -> std::io::Result<Document> {
+        let kept = self.left.iter().find(|item| {
+            Path::new(&item.workspace) == workspace && Path::new(&item.path) == doc.path
+        });
+        let Some(kept) = kept else { return Ok(doc) };
+        let path = doc.path.clone();
+        let mut doc = Document::restored(Ok(doc), &path, kept, root)?;
+        // A save or discard can precede the first end-of-frame sync.
+        self.sync_file(
+            workspace,
+            &mut doc,
+            &mut held.0,
+            Instant::now(),
+            Pass::Frame,
+        );
+        Ok(doc)
+    }
+
+    pub(crate) fn keep_floating(
+        &mut self,
+        workspace: &Path,
+        doc: &mut Document,
+        held: &mut FloatingDraft,
+        now: Instant,
+        exiting: bool,
+    ) -> Option<Instant> {
+        let pass = if exiting { Pass::Exit } else { Pass::Frame };
+        self.sync_file(workspace, doc, &mut held.0, now, pass);
+        held.0.as_ref()?.due(self.away)
+    }
+
+    pub(crate) fn close_floating(&self, held: FloatingDraft) {
+        if let Some(open) = held.0 {
+            self.worker.remove(open.names());
+        }
+    }
+
     pub(crate) fn new(profile: &Path) -> Self {
         let worker = store::Worker::new(profile.join(FOLDER));
         let mut keeper = Self {
@@ -137,69 +192,88 @@ impl Keeper {
         }
     }
 
-    /// Gives the worker what changed and has been still for long enough, and has it delete what was
-    /// saved, undone or closed. `leaving` is for documents that the window lets go of: all of it
-    /// is written now, and waits for the next visit.
+    /// Both editors track cheap document stamps on every frame and build
+    /// a recovery copy only once it is due. Return whether undoing the last
+    /// edit exposed a stale workspace file that should be read again.
+    fn sync_file(
+        &mut self,
+        workspace: &Path,
+        doc: &mut Document,
+        slot: &mut Option<Open>,
+        now: Instant,
+        pass: Pass,
+    ) -> bool {
+        if let Some(kept) = doc.kept.take() {
+            self.left.retain(|left| !Arc::ptr_eq(left, &kept));
+            // Another window can have the same text. Each writes its own.
+            *slot = Some(Open {
+                name: store::name(),
+                replaces: kept.names().cloned().collect(),
+                seen: doc.state(),
+                changed: now,
+                since: (!doc.is_as(&kept)).then_some(now),
+                next: now,
+            });
+        }
+        if !doc.dirty() || !self.on || why_not(workspace, doc).is_some() {
+            if let Some(open) = slot.take() {
+                self.worker.remove(open.names());
+                return doc.stale;
+            }
+            return false;
+        }
+        let state = doc.state();
+        let open = slot.get_or_insert_with(|| Open {
+            name: store::name(),
+            replaces: vec![],
+            seen: state.clone(),
+            changed: now,
+            since: Some(now),
+            next: now,
+        });
+        if open.seen != state {
+            (open.seen, open.changed) = (state, now);
+            open.since.get_or_insert(now);
+        }
+        let due = open
+            .due(self.away)
+            .is_some_and(|when| pass != Pass::Frame || now >= when);
+        if (due || pass == Pass::LeaveWorkspace)
+            && let Some(kept) = doc.keep(workspace, open.name.clone(), open.replaces.clone())
+        {
+            let kept = Arc::new(kept);
+            if due {
+                let gap = doc.text.len() as f64 / BYTES_A_SECOND as f64;
+                open.next = now + Duration::from_secs_f64(gap);
+                open.since = None;
+                self.worker.write(kept.clone());
+            }
+            if pass == Pass::LeaveWorkspace {
+                self.left.insert(0, kept);
+            }
+        }
+        false
+    }
+
+    /// On leaving a workspace, keep all its unsaved documents for the next visit.
     fn sync(&mut self, explorer: &mut Explorer, now: Instant, leaving: bool) -> Option<Instant> {
         let mut before = std::mem::take(&mut self.open);
         let mut wake = None::<Instant>;
         let mut undone = vec![];
+        let pass = if leaving {
+            Pass::LeaveWorkspace
+        } else {
+            Pass::Frame
+        };
         for doc in &mut explorer.documents {
             let mut open = before.remove(&doc.id);
-            if let Some(kept) = doc.kept.take() {
-                self.left.retain(|left| !Arc::ptr_eq(left, &kept));
-                // It was edited or its file renamed before a frame saw it.
-                open = Some(Open {
-                    // Another window can have the same text. Each writes its own.
-                    name: store::name(),
-                    replaces: kept.names().cloned().collect(),
-                    seen: doc.state(),
-                    changed: now,
-                    since: (!doc.is_as(&kept)).then_some(now),
-                    next: now,
-                });
+            if self.sync_file(&explorer.path, doc, &mut open, now, pass) {
+                undone.push(doc.path.clone());
             }
-            if !doc.dirty() || !self.on || why_not(&explorer.path, doc).is_some() {
-                if let Some(open) = open {
-                    self.worker.remove(open.names());
-                    if doc.stale {
-                        undone.push(doc.path.clone());
-                    }
-                }
-                continue;
+            if !leaving && let Some(open) = open {
+                wake = [wake, open.due(self.away)].into_iter().flatten().min();
+                self.open.insert(doc.id, open);
             }
-            let state = doc.state();
-            let mut open = open.unwrap_or_else(|| Open {
-                name: store::name(),
-                replaces: vec![],
-                seen: state.clone(),
-                changed: now,
-                since: Some(now),
-                next: now,
-            });
-            if open.seen != state {
-                (open.seen, open.changed) = (state, now);
-                open.since.get_or_insert(now);
-            }
-            let due = open.due(self.away).is_some_and(|due| leaving || now >= due);
-            if due || leaving {
-                let kept = doc.keep(&explorer.path, open.name.clone(), open.replaces.clone());
-                let Some(kept) = kept.map(Arc::new) else {
-                    continue;
-                };
-                if due {
-                    let gap = doc.text.len() as f64 / BYTES_A_SECOND as f64;
-                    open.next = now + Duration::from_secs_f64(gap);
-                    open.since = None;
-                    self.worker.write(kept.clone());
-                }
-                if leaving {
-                    self.left.insert(0, kept);
-                    continue;
-                }
-            }
-            wake = [wake, open.due(self.away)].into_iter().flatten().min();
-            self.open.insert(doc.id, open);
         }
         // Closed, or read again from the disk: never without the user's word while it has edits.
         for closed in before.into_values() {
@@ -307,7 +381,7 @@ pub(crate) fn secret(path: &Path) -> bool {
     ];
     /// In the name of a file with data, not of code or a text about them.
     const WORDS: [&str; 3] = ["credentials", "secret", "kubeconfig"];
-    const DATA: [&str; 11] = [
+    const DATA: [&str; 12] = [
         "",
         "json",
         "toml",
@@ -316,6 +390,7 @@ pub(crate) fn secret(path: &Path) -> bool {
         "xml",
         "ini",
         "csv",
+        "tsv",
         "conf",
         "properties",
         "kubeconfig",
@@ -362,9 +437,12 @@ impl Desktop {
         let keeper = &mut self.unsaved_files;
         keeper.worker.wakes(ctx);
         keeper.away = ctx.input(|i| !i.focused);
-        if let Some(explorer) = &mut self.explorer
-            && let Some(due) = keeper.sync(explorer, now, false)
-        {
+        let workspace = self
+            .explorer
+            .as_mut()
+            .and_then(|explorer| keeper.sync(explorer, now, false));
+        let floating = self.floating.sync_drafts(keeper, now, false);
+        if let Some(due) = [workspace, floating].into_iter().flatten().min() {
             let wait = due.saturating_duration_since(now);
             ctx.request_repaint_after(wait.max(Duration::from_millis(1)));
         }
@@ -427,9 +505,12 @@ impl Desktop {
 
     /// No frame comes any more.
     pub(crate) fn finish_unsaved_files(&mut self) {
+        let now = Instant::now();
         if let Some(explorer) = &mut self.explorer {
-            self.unsaved_files.sync(explorer, Instant::now(), true);
+            self.unsaved_files.sync(explorer, now, true);
         }
+        self.floating
+            .sync_drafts(&mut self.unsaved_files, now, true);
         self.unsaved_files.worker.finish(END_LIMIT);
     }
 

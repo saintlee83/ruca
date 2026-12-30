@@ -393,3 +393,33 @@ fn a_later_launch_hands_over_a_file_and_a_link() -> io::Result<()> {
     assert!(!error.contains("<b>"));
     Ok(())
 }
+
+#[test]
+fn a_launch_waits_for_the_open_confirmation_before_taking_the_link() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let profile = h.state().store.profile_dir().to_owned();
+    listen_untold(&mut h, &profile)?;
+    let project = h.state().projects[0].clone();
+    let app = h.state_mut();
+    app.prompt = Some(crate::sidebar::Prompt::RemoveProject(project));
+    app.instance
+        .as_mut()
+        .unwrap()
+        .opening
+        .push_back(Open::argument("ruca://unsupported".as_ref()));
+    let count = |app: &Desktop| app.instance.as_ref().unwrap().opening.len();
+    h.run_steps(4);
+    assert_eq!(count(h.state()), 1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    assert_eq!(count(h.state()), 0);
+    assert_eq!(h.state().projects.len(), 1);
+    assert!(
+        h.state()
+            .error
+            .as_deref()
+            .is_some_and(|s| s.contains("open this link"))
+    );
+    Ok(())
+}

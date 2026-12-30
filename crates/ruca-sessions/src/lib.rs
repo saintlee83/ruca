@@ -295,6 +295,8 @@ enum Purpose<'a> {
     Continue(TerminalChat),
     /// A terminal of this workspace, and the shell variables it gets.
     Desktop(&'a Path, &'a [(OsString, OsString)]),
+    /// One local shell whose variable values are masked before recording.
+    ProjectShell(&'a Path, &'a [(OsString, OsString)]),
     /// A terminal run of an automation in this workspace, whose worker follows the agent, and the
     /// shell variables it gets.
     Automation(&'a Path, Uuid, &'a [(OsString, OsString)]),
@@ -308,6 +310,8 @@ struct Bootstrap {
     argv: Vec<OsString>,
     #[serde(default)]
     interactive_workspace: bool,
+    #[serde(default)]
+    private_names: Vec<String>,
     #[serde(default)]
     automation: bool,
     #[serde(default)]
@@ -572,6 +576,36 @@ impl Store {
         )
     }
 
+    /// One user-approved local login shell, with transient variables. Neither
+    /// its bootstrap record nor its session database holds the values.
+    pub fn start_project_shell(
+        &self,
+        workspace: &Path,
+        variables: &[(OsString, OsString)],
+        worker_exe: &Path,
+    ) -> io::Result<Session> {
+        let root = ruca_workspace::canonical_path(workspace)?;
+        if root != ruca_workspace::simplified_path(workspace) || !root.is_dir() {
+            return Err(invalid("The original workspace is no longer available."));
+        }
+        if variables.is_empty()
+            || variables.len() > 32
+            || variables.iter().any(|(name, value)| {
+                !name.to_str().is_some_and(chat::shell_env::is_name) || value.is_empty()
+            })
+        {
+            return Err(invalid("Check the project variable references."));
+        }
+        self.start_as(
+            Uuid::new_v4(),
+            &root,
+            &[],
+            worker_exe,
+            Some(Purpose::ProjectShell(&root, variables)),
+            None,
+        )
+    }
+
     /// Launch or recover the same operator-approved PTY, including after host restart.
     pub fn start_approved(
         &self,
@@ -632,6 +666,11 @@ impl Store {
         purpose: Option<Purpose<'_>>,
         launch: Option<ApprovedLaunch<'_>>,
     ) -> io::Result<Session> {
+        // Continue also creates an interactive PTY. A reviewed shutdown
+        // must not reopen one while the window is preparing to close.
+        if self.is_closing() && !matches!(purpose, Some(Purpose::Turn(..))) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, CLOSED));
+        }
         let approval = launch.map(|l| l.approval);
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
@@ -643,7 +682,8 @@ impl Store {
                 source.verify(&self.chats()?, &cwd)?;
                 None
             }
-            Some(Purpose::Desktop(..) | Purpose::Automation(..)) | None => None,
+            Some(Purpose::Desktop(..) | Purpose::ProjectShell(..) | Purpose::Automation(..))
+            | None => None,
         };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
@@ -727,9 +767,11 @@ impl Store {
                 .map_err(db_err)?;
             }
             let workspace = match purpose {
-                Some(Purpose::Desktop(root, _) | Purpose::Automation(root, ..)) => {
-                    Some(serde_json::to_vec(root.as_os_str())?)
-                }
+                Some(
+                    Purpose::Desktop(root, _)
+                    | Purpose::ProjectShell(root, _)
+                    | Purpose::Automation(root, ..),
+                ) => Some(serde_json::to_vec(root.as_os_str())?),
                 _ => None,
             };
             db.execute(
@@ -768,6 +810,13 @@ impl Store {
             id,
             argv: argv.to_vec(),
             interactive_workspace,
+            private_names: match purpose {
+                Some(Purpose::ProjectShell(_, variables)) => variables
+                    .iter()
+                    .map(|(name, _)| name.to_string_lossy().into_owned())
+                    .collect(),
+                _ => Vec::new(),
+            },
             automation: matches!(purpose, Some(Purpose::Automation(..))),
             approval: approval.cloned(),
         };
@@ -793,6 +842,7 @@ impl Store {
             if let Some(
                 Purpose::Turn(_, variables)
                 | Purpose::Desktop(_, variables)
+                | Purpose::ProjectShell(_, variables)
                 | Purpose::Automation(_, _, variables),
             ) = purpose
             {
@@ -825,6 +875,16 @@ impl Store {
                 command.env_remove("RUCA_TERMINAL_HANDLE");
             }
             detach(&mut command);
+            #[cfg(windows)]
+            if interactive_workspace {
+                // The PTY worker must have no console of its own to query
+                // the input mode of its ConPTY. Its bootstrap uses a pipe.
+                use std::os::windows::process::CommandExt;
+                use windows_sys::Win32::System::Threading::{
+                    CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+                };
+                command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+            }
             let mut child = command.spawn()?;
             let live = std::sync::Arc::new(());
             session.worker = Some(WorkerProcess {

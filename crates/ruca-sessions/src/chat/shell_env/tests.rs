@@ -117,3 +117,17 @@ lines=ok'";
         Ok(())
     }
 }
+
+#[test]
+fn the_shell_listing_keeps_newlines_and_equals_and_skips_non_names() {
+    let data = "Welcome!\0RUCA_ENV_START\0Path=one\0WORD=첫\n말=둘\0A B=no\0EMPTY=\0\0RUCA_ENV_END\0ignored";
+    let vars = parse(data.as_bytes()).unwrap();
+    assert_eq!(vars.len(), 3);
+    assert_eq!(vars["WORD"], "첫\n말=둘");
+    assert_eq!(vars["EMPTY"], "");
+    assert_eq!(lookup(&vars, "Path").unwrap(), "one");
+    #[cfg(windows)]
+    for name in ["pAth", "ruca_home", "SystemRoot", "Codex_Home", "comspec"] {
+        assert!(is_reserved(name));
+    }
+}

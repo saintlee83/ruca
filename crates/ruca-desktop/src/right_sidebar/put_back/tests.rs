@@ -12,7 +12,7 @@ pub(in crate::right_sidebar) type Window = Harness<'static, Desktop>;
 /// A trash in a folder, which numbers what it holds and takes nothing else back.
 fn bin(folder: PathBuf) -> Bin {
     let count = std::sync::atomic::AtomicUsize::new(0);
-    Arc::new(move |_, path| {
+    Arc::new(move |_, path, _| {
         let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (at, to) = (folder.join(n.to_string()), path.to_owned());
         ruca_workspace::rename_new(path, &at)?;
@@ -222,9 +222,9 @@ fn the_window_goes_on_while_items_are_on_their_way_to_the_trash() -> io::Result<
     // Each item waits until the test lets it go.
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let (wait, bin) = (std::sync::Mutex::new(wait), bin(trash));
-    h.state_mut().bin = Arc::new(move |folder, path| {
+    h.state_mut().bin = Arc::new(move |folder, path, expected| {
         wait.lock().unwrap().recv().map_err(io::Error::other)?;
-        bin(folder, path)
+        bin(folder, path, expected)
     });
     let ask = |h: &mut Window, paths: &[&str]| {
         let paths = paths.iter().map(PathBuf::from).collect();
@@ -275,8 +275,8 @@ fn the_window_goes_on_while_items_are_on_their_way_to_the_trash() -> io::Result<
         let trash = root.path().join("another");
         fs::create_dir(&trash)?;
         let (bin, moved) = (self::bin(trash), away.clone());
-        h.state_mut().bin = Arc::new(move |folder, path| {
-            let back = bin(folder, path)?;
+        h.state_mut().bin = Arc::new(move |folder, path, expected| {
+            let back = bin(folder, path, expected)?;
             fs::rename(&here, &moved)?;
             fs::create_dir(&here)?;
             fs::write(here.join("notes"), "new")?;
@@ -404,7 +404,7 @@ fn a_link_put_in_the_folder_s_place_during_the_move_is_not_followed() -> io::Res
     let outside = root.path().join("outside");
     fs::create_dir(&outside)?;
     let (at, link) = (trash.join("guide"), outside.clone());
-    h.state_mut().bin = Arc::new(move |_, path| {
+    h.state_mut().bin = Arc::new(move |_, path, _| {
         let id = identity_at(path)?;
         ruca_workspace::rename_new(path, &at)?;
         let (at, link, docs, moved) = (at.clone(), link.clone(), docs.clone(), moved.clone());
@@ -451,7 +451,8 @@ fn a_file_trashed_through_a_link_put_in_the_folder_s_place_never_comes_in() -> i
         fs::write(outside.join("guide.md"), "private")?;
         let at = trash.join("guide");
         let (docs_now, moved_now, bin_at) = (docs.clone(), moved.clone(), at.clone());
-        h.state_mut().bin = Arc::new(move |folder, path| {
+        h.state_mut().bin = Arc::new(move |folder, path, expected| {
+            assert!(expected.is_none());
             let name = std::ffi::OsStr::new("guide.md");
             let (id, _) = trash_checked(folder, name, || {
                 // The item is checked; the move by its path is next.
@@ -728,5 +729,20 @@ fn a_dialog_without_the_focus_keeps_undo_from_the_explorer() -> io::Result<()> {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(3);
     assert!(dir.join("renamed").exists());
+    Ok(())
+}
+
+#[test]
+fn the_system_trash_checks_the_reviewed_item_before_the_move() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("reviewed");
+    fs::write(&path, "reviewed")?;
+    let held = same_file::Handle::from_path(&path)?;
+    let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+    reviewed(&dir, &path, Some(&held))?;
+    let other = root.path().join("other");
+    fs::write(&other, "different")?;
+    assert!(reviewed(&dir, &other, Some(&held)).is_err());
+    assert_eq!(fs::read_to_string(other)?, "different");
     Ok(())
 }

@@ -34,13 +34,20 @@ pub struct Ports {
     details: Option<Listener>,
     stopping: Option<Listener>,
     stop: Option<Job<()>>,
+    forwards: forwarding::Forwards,
 }
 
+mod forwarding;
 mod popover;
 
 /// Asks the listener's process to quit, once a new scan has shown that its number was not
 /// taken over by another process since it was listed.
 fn stop(store: &ruca_workspace::Store, root: &Path, listener: &Listener) -> io::Result<()> {
+    if listener.pid == std::process::id() {
+        return Err(io::Error::other(
+            "This listener belongs to Ruca. Stop its forward in Ports.",
+        ));
+    }
     let gone = || {
         io::Error::other(format!(
             "Nothing was stopped: process {} no longer listens on port {}. Refresh Ports to see what does.",
@@ -113,6 +120,7 @@ impl Ports {
             // Discard old jobs and dialogs as well as rows on a change of scan scope.
             *self = Self {
                 root: root.to_owned(),
+                forwards: std::mem::take(&mut self.forwards),
                 ..Self::default()
             };
         }
@@ -241,11 +249,20 @@ impl Desktop {
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Ports");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                controls::small_icon_button(ui, Icon::Refresh, "Refresh Ports").clicked()
+                let refresh =
+                    controls::small_icon_button(ui, Icon::Refresh, "Refresh Ports").clicked();
+                if controls::small_icon_button(ui, Icon::Plus, "Forward an SSH port").clicked() {
+                    ports.forwards.open(ui.ctx(), &self.store);
+                }
+                refresh
             })
             .inner
         });
         ports.refresh(ui.ctx(), &self.store, refresh, true);
+        if let Some(url) = ports.forwards.rows(ui) {
+            self.open_port(url, ui.ctx());
+            return;
+        }
         if let Some(error) = &ports.error {
             Frame::new()
                 .inner_margin(Margin::symmetric(12, 8))

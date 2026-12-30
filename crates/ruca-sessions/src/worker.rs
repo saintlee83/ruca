@@ -59,7 +59,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         ruca_terminal::agents::program(&boot.argv).and_then(ruca_terminal::agents::agent_id);
     session.bind_activity(boot.interactive_workspace, agent)?;
     if boot.interactive_workspace {
-        session.bind_control_workspace(Path::new(&boot.profile))?;
+        session.bind_control_workspace(Path::new(&boot.profile), boot.private_names.is_empty())?;
     }
     if let Some(approval) = &boot.approval {
         let program = boot
@@ -95,11 +95,12 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     if session.stop_requested()? {
         return Err(io::Error::other("session startup cancelled"));
     }
-    let mut pty = PtySession::open_recording_with_keyboard(
+    let mut pty = PtySession::open_masked(
         Path::new("."),
         &boot.argv,
         boot.interactive_workspace && session.has_keyboard,
         view(shown.as_deref()),
+        &boot.private_names,
         move |bytes| {
             // The program goes on when its output cannot be saved. The next snapshot that can
             // be written names what is missing, and only then are the bytes after it saved.

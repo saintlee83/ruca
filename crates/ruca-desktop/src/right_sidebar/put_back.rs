@@ -11,7 +11,27 @@ use std::sync::Arc;
 type PutBack = Arc<dyn Fn(&Dir) -> io::Result<()> + Send + Sync>;
 /// Moves the item at this path, in this open folder, to the trash. The system's trash takes
 /// only a path. Tests use a temporary folder, never the user's trash.
-pub(crate) type Bin = Arc<dyn Fn(&Dir, &Path) -> io::Result<PutBack> + Send + Sync>;
+pub(crate) type Bin =
+    Arc<dyn Fn(&Dir, &Path, Option<same_file::Handle>) -> io::Result<PutBack> + Send + Sync>;
+
+/// A transcript or skill review holds the original item open until the system operation.
+/// Compare the named item in the pinned parent to that handle before handing over the path.
+fn reviewed(folder: &Dir, path: &Path, expected: Option<&same_file::Handle>) -> io::Result<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let changed = || io::Error::other("The reviewed file or its folder changed. Review it again.");
+    let parent = path.parent().ok_or_else(changed)?;
+    let name = path.file_name().ok_or_else(changed)?;
+    let dir = same_file::Handle::from_file(folder.try_clone()?.into_std_file())?;
+    if dir != same_file::Handle::from_path(parent)?
+        || folder.symlink_metadata(name)?.is_symlink()
+        || *expected != same_file::Handle::from_path(path)?
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
 
 /// An entry that was renamed or moved.
 #[derive(Clone)]
@@ -60,7 +80,7 @@ impl Trashed {
             .join(path.file_name().unwrap_or_default());
         Ok(Self {
             path: path.to_owned(),
-            put_back: bin(&dir, &at)?,
+            put_back: bin(&dir, &at, None)?,
             folder,
         })
     }
@@ -535,12 +555,13 @@ fn keep_only(at: &Path, id: Identity, folder: &Dir, name: &std::ffi::OsStr) -> i
 #[cfg(target_os = "macos")]
 pub(crate) fn system() -> Bin {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
-    Arc::new(|folder, path| {
+    Arc::new(|folder, path, expected| {
         let text = path
             .to_str()
             .ok_or_else(|| io::Error::other("That name is not valid Unicode."))?;
         let name = path.file_name().unwrap_or_default().to_owned();
         let (id, at) = trash_checked(folder, &name, || {
+            reviewed(folder, path, expected.as_ref())?;
             let mut at = None;
             NSFileManager::defaultManager()
                 .trashItemAtURL_resultingItemURL_error(
@@ -558,9 +579,10 @@ pub(crate) fn system() -> Bin {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn system() -> Bin {
-    Arc::new(|folder, path| {
+    Arc::new(|folder, path, expected| {
         let to = path.file_name().unwrap_or_default().to_owned();
         let (id, _) = trash_checked(folder, &to, || {
+            reviewed(folder, path, expected.as_ref())?;
             trash::delete(path).map_err(io::Error::other)?;
             Ok(None)
         })?;
@@ -594,8 +616,11 @@ pub(crate) fn system() -> Bin {
 pub(crate) fn system() -> Bin {
     let now = || jiff::Timestamp::now().as_second();
     // The caller holds the folder open, which pins the path as it does for the way back.
-    Arc::new(move |_, path| {
+    Arc::new(move |folder, path, expected| {
         let from = now();
+        reviewed(folder, path, expected.as_ref())?;
+        // The shell must be able to move the item with no other handles on it.
+        drop(expected);
         trash::delete(path).map_err(io::Error::other)?;
         let when = from..=now();
         let to = path.file_name().unwrap_or_default().to_owned();

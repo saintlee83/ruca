@@ -123,6 +123,7 @@ pub(super) fn available(ui: &mut Ui, installed: &[Agent]) {
                                 // Clear of the scroll bar.
                                 ui.add_space(12.0);
                                 button(ui, id, page);
+                                super::install::button(ui, id, false);
                             });
                         });
                     }

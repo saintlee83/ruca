@@ -436,7 +436,7 @@ impl ArtifactsPage {
         None
     }
 
-    fn remove(&mut self, ctx: &egui::Context, store: &Artifacts, skipped: &mut Vec<String>) {
+    fn remove(&mut self, ctx: &egui::Context, store: &Artifacts) {
         if self.deleting.is_empty() {
             return;
         }
@@ -455,19 +455,23 @@ impl ArtifactsPage {
                 "Remove {count} published snapshots and their public links. The original files stay on disk."
             )
         };
-        if !skipped.iter().any(|k| k == DELETE_KEY) {
-            match controls::confirm(ctx, DELETE_KEY, title, &body, "Delete") {
-                Some(controls::Answer::Confirm { remember }) => {
-                    if remember {
-                        skipped.push(DELETE_KEY.to_owned());
-                    }
-                }
-                Some(controls::Answer::Cancel) => {
-                    self.deleting.clear();
-                    return;
-                }
-                None => return,
+        let mut body = body;
+        for (slug, revision) in &self.deleting {
+            let name = self
+                .listed
+                .iter()
+                .find(|row| row.slug == *slug && row.revision == *revision)
+                .map(|row| crate::chat::hidden::reveal(self::title(row)))
+                .unwrap_or_default();
+            body.push_str(&format!("\n• {name} ({slug}, revision {revision})"));
+        }
+        match controls::confirm_always(ctx, DELETE_KEY, title, &body, "Delete") {
+            Some(controls::Answer::Confirm { .. }) => {}
+            Some(controls::Answer::Cancel) => {
+                self.deleting.clear();
+                return;
             }
+            None => return,
         }
         let mut gone = 0;
         self.error = None;
@@ -555,7 +559,7 @@ impl Desktop {
         {
             open = page.request(ui.ctx(), store.clone(), action);
         }
-        page.remove(ui.ctx(), &store, &mut self.settings.skipped_confirmations);
+        page.remove(ui.ctx(), &store);
         if let Some(reader) = open {
             self.benches
                 .entry(workspace.to_owned())

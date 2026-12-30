@@ -108,3 +108,134 @@ impl Store {
         Ok(key)
     }
 }
+
+/// A local desktop review. Neither a serialized grant nor a key value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LocalSigningKey {
+    pub hook: String,
+    pub name: String,
+    pub bot: String,
+    pub generation: u64,
+    owner: String,
+    trigger: String,
+    id: String,
+}
+
+impl Chats {
+    /// Read only names and generations. Merely opening this list reads no secret.
+    pub fn local_webhook_keys(&self) -> io::Result<Vec<LocalSigningKey>> {
+        let mut query = self
+            .db
+            .prepare(
+                "SELECT h.id,t.name,json_extract(b.role,'$.name'),h.generation,b.id,t.id,h.key_id
+             FROM user_webhooks h JOIN bot_event_triggers t ON t.id=h.trigger_id
+             JOIN bots b ON b.id=t.bot WHERE t.source='webhook' AND t.event='call'
+             ORDER BY 3,t.name,h.id",
+            )
+            .map_err(db_err)?;
+        query
+            .query_map([], |row| {
+                Ok(LocalSigningKey {
+                    hook: row.get(0)?,
+                    name: row.get(1)?,
+                    bot: row.get(2)?,
+                    generation: row.get(3)?,
+                    owner: row.get(4)?,
+                    trigger: row.get(5)?,
+                    id: row.get(6)?,
+                })
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)
+    }
+
+    /// The local owner's explicit copy only. No command or shared API calls
+    /// this. Retired and changed keys are never substituted for the review.
+    pub fn copy_local_webhook_key(
+        &self,
+        reviewed: &LocalSigningKey,
+        copy: impl FnOnce(Zeroizing<String>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let changed = || invalid("This webhook changed. Check its current key before copying.");
+        let id = reviewed.id.parse().map_err(|_| changed())?;
+        let raw = self.store.webhook_secret(id)?;
+        let tx = transaction(&self.db)?;
+        if !self.local_webhook_keys()?.contains(reviewed) {
+            return Err(changed());
+        }
+        let matches: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_webhook_keys WHERE key_id=? AND hook=? AND fingerprint=?)",
+            params![reviewed.id,reviewed.hook,fingerprint(raw.as_ref())], |r|r.get(0)
+        ).map_err(db_err)?;
+        if !matches {
+            return Err(changed());
+        }
+        tx.commit().map_err(db_err)?;
+        let mut text = Zeroizing::new(String::with_capacity(64));
+        text.push_str("whsec_");
+        STANDARD.encode_string(raw.as_ref(), &mut text);
+        drop(raw);
+        copy(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn copying_requires_the_same_hook_owner_and_generation() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::at(&tmp.path().join("profile"))?;
+        let chats = store.chats()?;
+        let bot = chats.register_bot(
+            tmp.path(),
+            Provider::Claude,
+            bots::Role {
+                name: "Local".into(),
+                purpose: "Test".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            },
+        )?;
+        chats.save_prompt(bot, "test", "test")?;
+        let trigger = chats.register_event_trigger(bot, "test", "webhook.call", None, false)?;
+        let new = || -> io::Result<Uuid> {
+            Ok(serde_json::from_value(
+                store.generate_webhook_key()?["keyId"].clone(),
+            )?)
+        };
+        let first = new()?;
+        chats.register_webhook(trigger, first)?;
+        let shown = chats.local_webhook_keys()?.pop().unwrap();
+        assert_eq!(shown.bot, "Local");
+        let valid = |text: Zeroizing<String>| {
+            assert!(text.starts_with("whsec_") && text.len() == 50);
+            Ok(())
+        };
+        chats.copy_local_webhook_key(&shown, valid)?;
+        chats.rotate_webhook(&shown.hook, new()?, shown.generation)?;
+        assert!(
+            chats
+                .copy_local_webhook_key(&shown, |_| panic!("retired key"))
+                .is_err()
+        );
+        let next = chats.local_webhook_keys()?.pop().unwrap();
+        chats.copy_local_webhook_key(&next, valid)?;
+        chats.rename_bot(bot, "Changed")?;
+        assert!(
+            chats
+                .copy_local_webhook_key(&next, |_| panic!("changed owner"))
+                .is_err()
+        );
+        let current = chats.local_webhook_keys()?.pop().unwrap();
+        chats.delete_webhook(&current.hook, None)?;
+        assert!(
+            chats
+                .copy_local_webhook_key(&current, |_| panic!("deleted hook"))
+                .is_err()
+        );
+        Ok(())
+    }
+}

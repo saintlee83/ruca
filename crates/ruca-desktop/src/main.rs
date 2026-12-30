@@ -67,6 +67,7 @@ mod ports;
 mod program;
 mod provision;
 mod pulls;
+mod quit_all;
 mod rail;
 mod reach;
 mod recipes;
@@ -97,6 +98,7 @@ mod terminal_themes;
 mod text_menu;
 mod theme;
 mod toast;
+mod tray;
 mod unsaved_files;
 mod unsent;
 mod updated_on_disk;
@@ -162,6 +164,11 @@ fn main() -> eframe::Result {
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
         .map(|arg| open_files::Open::argument(&arg));
+    // Windows launches the protocol handler outside the sending process's environment.
+    #[cfg(windows)]
+    if !notify::windows::select_profile(open.as_ref()) {
+        return Ok(());
+    }
     // Before an upgrade can put another one in its place.
     let program = ruca_workspace::program::remember().ok();
     // An error is reported in the window.
@@ -270,8 +277,9 @@ fn run_desktop(
             // Work on Ruca replaces a debug build all the time.
             let watched = program.filter(|_| !cfg!(debug_assertions));
             desktop.updated_on_disk = updated_on_disk::Watch::of(watched);
+            ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
+            // A PowerShell profile can run programs. On Windows it is read only on request.
             if !cfg!(windows) {
-                ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
                 let ctx = cc.egui_ctx.clone();
                 ruca_sessions::chat::shell_env::read(move || ctx.request_repaint());
             }
@@ -279,6 +287,9 @@ fn run_desktop(
             ruca_workspace::accounts::gh_sign_in::use_in_window(
                 ruca_sessions::chat::shell_env::variable,
             );
+            notify::routes::load(&cc.egui_ctx, &desktop.saved.notification_links);
+            #[cfg(windows)]
+            notify::windows::install_profile(&cc.egui_ctx, desktop.store.profile_dir());
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
                 #[cfg(windows)]
@@ -995,6 +1006,8 @@ struct Desktop {
     #[cfg(target_os = "macos")]
     mac_menu: Option<mac_menu::Bar>,
     app_menu: app_menu::AppMenu,
+    quit_all: quit_all::QuitAll,
+    tray: tray::Tray,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The user said that Ruca may end without the text that was not sent.
@@ -1075,7 +1088,9 @@ struct Desktop {
     updated_on_disk: updated_on_disk::Watch,
     remote: remote::Remote,
     next: Option<Navigation>,
-    file_launched: Option<job::Job<Navigation>>,
+    file_launched: Option<job::Job<open_files::Ready>>,
+    floating: open_files::Floating,
+    installer: settings::install::Installer,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
     workspace_naming: creation::naming::Naming,
@@ -1225,7 +1240,7 @@ struct Desktop {
     git_username: Option<Option<String>>,
     reading_username: Option<Job<Option<String>>>,
     /// The group Delete group waits to be confirmed for, by id and name.
-    deleting_group: Option<(String, String)>,
+    deleting_group: Option<(String, sidebar::GroupNames)>,
     /// Orca's nested repository import while its dialog is open.
     nested: Option<sidebar::NestedImport>,
     /// Orca's sparse preset editor in the create dialog: the preset changed, if any, then its
@@ -1415,6 +1430,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             mac_menu: None,
             app_menu: app_menu::AppMenu::new(!cfg!(target_os = "macos")),
+            quit_all: Default::default(),
+            tray: Default::default(),
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -1482,6 +1499,8 @@ impl Desktop {
             updated_on_disk: Default::default(),
             next: None,
             file_launched: None,
+            floating: Default::default(),
+            installer: Default::default(),
             chat_panes: HashMap::new(),
             chat_naming: Default::default(),
             workspace_naming: Default::default(),
@@ -2504,6 +2523,7 @@ impl Desktop {
             pane_names,
             chats_read,
             waited_told: self.unopened.told.clone(),
+            notification_links: notify::routes::saved(ctx, &self.saved.notification_links),
             review_comparisons: self
                 .review
                 .comparisons
@@ -3953,18 +3973,18 @@ impl Desktop {
             return;
         }
         focus::begin(ctx);
+        self.floating.shortcuts(ctx, &self.settings.shortcuts);
         self.front_escape(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
             single_instance::bring_forward(ctx);
-            if let Some(target) = target
-                && !self.open_notified(target)
-            {
-                toast::info(ctx, "The workspace of this notification is no longer here.");
+            if let Some(target) = target {
+                self.queue_notification(ctx, target);
             }
         }
+        self.follow_clicked(ctx);
         self.poll_keybindings(ctx);
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);
@@ -4224,7 +4244,11 @@ impl Desktop {
         toast::show(ctx, &mut self.error, quiet);
         chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
-        self.updates.show(ctx);
+        self.port_forwards(ctx);
+        self.update_frame(ctx);
+        self.install_frame(ctx);
+        self.floating
+            .show(ctx, &mut self.unsaved_files, &mut self.next);
         self.dialog(ctx);
         self.prompt_dialog(ctx);
         self.cleanup_frame(ctx);
@@ -4234,7 +4258,9 @@ impl Desktop {
         self.terminal_preview(ctx);
         self.agent_session_dialogs(ctx);
         self.finish_file_drop(ctx);
-        self.finish_navigation(ctx);
+        if !self.updates.installing() && !self.quit_all_frame(ctx) {
+            self.finish_navigation(ctx);
+        }
         self.finish_chat_drafts(ctx);
         self.open_side_chats(ctx);
         self.name_chats(ctx);
@@ -4270,6 +4296,8 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.finish_forwards();
+        self.finish_webhook_copy();
         self.finish_project_saves();
         self.finish_look_focus();
         self.poll_formatting(format::LIMIT);
@@ -4315,12 +4343,13 @@ impl eframe::App for Desktop {
                 self.window_view = right_sidebar::tree_drag::finder::view(frame);
             }
             self.mac_menu_action(ctx);
-            if lifecycle::quit_asked() {
+            if lifecycle::quit_asked() && !self.quit_all.open() && !self.updates.installing() {
                 single_instance::bring_forward(ctx);
                 self.put_form_aside();
                 self.next = Some(Navigation::Quit);
             }
         }
+        self.tray_frame(ctx, frame);
         motion::follow(ctx);
         self.show(ctx);
         self.window_writes.remember_context(ctx);
@@ -4338,7 +4367,10 @@ impl eframe::App for Desktop {
                     .embed(ctx, frame, self.settings.browser_idle_hours);
             }
             self.window_close.finish_frame();
-            lifecycle::hold_quit(ctx, self.asks_before_quit(ctx));
+            lifecycle::hold_quit(
+                ctx,
+                self.quit_all.open() || self.updates.installing() || self.asks_before_quit(ctx),
+            );
             self.sync_mac_menu(ctx);
         }
     }
@@ -8171,13 +8203,20 @@ mod tests {
         app.settings_pane = settings::Pane::Shortcuts;
         harness.run_steps(3);
         // Listed with no keys, only a way to add some; a new profile has no board to toggle.
-        for title in [
-            "Open tasks",
-            "Send review notes to agent",
-            "Switch input source / language (native)",
-        ] {
+        for title in ["Open tasks", "Send review notes to agent"] {
             harness.get_by_label(title);
             harness.get_by_label(&format!("Add shortcut for {title}"));
+        }
+        let input = "Switch input source / language (native)";
+        harness.get_by_label(input);
+        assert_eq!(
+            harness
+                .query_by_label(&format!("Add shortcut for {input}"))
+                .is_some(),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        if !cfg!(any(windows, target_os = "macos")) {
+            harness.get_by_label_contains("Use your system keyboard settings");
         }
         assert!(harness.query_by_label("Toggle workspace board").is_none());
         harness.state_mut().settings.workspace_board = true;
@@ -8277,16 +8316,18 @@ mod tests {
         harness.get_by_label(&format!("Double-tap {once}"));
         harness.input_mut().events.push(egui::Event::PointerGone);
         harness.run_steps(1);
-        // Shift with a key: Switch input source takes it, Open tasks does not.
-        click(
-            &mut harness,
-            "Add shortcut for Switch input source / language (native)",
-        );
-        harness.key_press_modifiers(shift, Key::Space);
-        harness.run_steps(2);
-        let space = egui::KeyboardShortcut::new(shift, Key::Space);
-        harness.get_by_label(&harness.ctx.format_shortcut(&space));
-        assert_eq!(harness.state().error, None);
+        // Only platforms with native switching can assign Shift+Space here.
+        if cfg!(any(windows, target_os = "macos")) {
+            click(
+                &mut harness,
+                "Add shortcut for Switch input source / language (native)",
+            );
+            harness.key_press_modifiers(shift, Key::Space);
+            harness.run_steps(2);
+            let space = egui::KeyboardShortcut::new(shift, Key::Space);
+            harness.get_by_label(&harness.ctx.format_shortcut(&space));
+            assert_eq!(harness.state().error, None);
+        }
         click(&mut harness, "Add another shortcut for Open tasks");
         harness.key_press_modifiers(shift, Key::Space);
         harness.run_steps(2);

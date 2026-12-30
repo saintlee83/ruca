@@ -42,10 +42,13 @@ impl Desktop {
         }
         // An Enter meant for the web page must not send a draft.
         ctx.memory_mut(|m| m.stop_text_input());
+        if let Link::Notification(id) = link {
+            self.follow_notification(ctx, id);
+            return;
+        }
         let Link::Bot { bot, chat } = link else {
-            self.error = Some(
-                "Ruca can't open this link. It opens only links to a bot or a bot's chat.".into(),
-            );
+            self.error =
+                Some("Ruca can't open this link. Check its address and open it again.".into());
             return;
         };
         if !self.settings.bots.enabled {
@@ -55,7 +58,8 @@ impl Desktop {
         }
         let sessions = self.sessions.clone();
         self.file_launched = Some(Job::start(ctx, move || {
-            find(&sessions, bot, chat).map(Navigation::Bot)
+            find(&sessions, bot, chat)
+                .map(|visit| crate::open_files::Ready::Navigate(Box::new(Navigation::Bot(visit))))
         }));
     }
 

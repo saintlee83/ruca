@@ -300,6 +300,166 @@ fn installed(folders: &[PathBuf], projects: &[PathBuf]) -> io::Result<Vec<PathBu
     Ok(trusted)
 }
 
+/// The runtime on the checked PATH is part of the review even on Unix,
+/// where the package manager starts it via the executable's own shebang.
+pub fn npm_installer(store: &Store) -> io::Result<(std::process::Command, PathBuf)> {
+    let projects: Vec<_> = store.list()?.into_iter().map(|p| p.path).collect();
+    npm_from(&folders(), &projects, cfg!(windows))
+}
+
+fn npm_from(
+    folders: &[PathBuf],
+    projects: &[PathBuf],
+    windows: bool,
+) -> io::Result<(std::process::Command, PathBuf)> {
+    let runtime = if windows { "node.exe" } else { "node" };
+    let dirs: Vec<_> = folders
+        .iter()
+        .filter_map(|p| crate::canonical_path(p).ok())
+        .filter(|p| gh_login::out_of_reach(&p.join(runtime), projects))
+        .collect();
+    let search = env::join_paths(&dirs).map_err(io::Error::other)?;
+    let missing = || {
+        invalid(
+            "Could not find Node.js and npm outside the project folders. Install Node.js or use the agent’s own instructions.",
+        )
+    };
+    // PATHEXT may prefer a node.cmd shim or another interpreter. Windows
+    // installations need the actual node.exe beside their copy of npm.
+    let node = if windows {
+        dirs.iter()
+            .map(|dir| dir.join(runtime))
+            .find(|file| file.is_file())
+    } else {
+        crate::diagnostics::locate(runtime, &search)
+    }
+    .filter(|p| gh_login::trusted(p, projects))
+    .ok_or_else(missing)?;
+    let mut cmd = if windows {
+        let npm = node
+            .parent()
+            .map(|parent| parent.join("node_modules/npm/bin/npm-cli.js"))
+            .and_then(|p| crate::canonical_path(&p).ok())
+            .filter(|p| p.is_file() && gh_login::out_of_reach(p, projects))
+            .ok_or_else(missing)?;
+        let mut cmd = std::process::Command::new(&node);
+        cmd.arg(npm);
+        cmd
+    } else {
+        // An npm executable can be a version manager's shell wrapper. Leave
+        // its interpreter and original invocation name to the OS.
+        let npm = crate::diagnostics::locate("npm", &search)
+            .filter(|p| gh_login::trusted(p, projects))
+            .ok_or_else(missing)?;
+        std::process::Command::new(npm)
+    };
+    cmd.env_clear().env("PATH", search);
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "SystemRoot",
+        "SystemDrive",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "LANG",
+        "USER",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    Ok((cmd, node))
+}
+
+/// A user-configured temp directory can be inside a project. Check the
+/// resolved parent before creating anything and the private child before
+/// writing either npm configuration file.
+pub fn npm_directory(store: &Store, base: &Path) -> io::Result<tempfile::TempDir> {
+    let refused = || {
+        invalid(
+            "The temporary folder must be outside projects and Git worktrees. Choose another temporary folder or use the installation guide.",
+        )
+    };
+    let base = crate::canonical_path(base).map_err(|_| refused())?;
+    let projects: Vec<_> = store
+        .list()?
+        .into_iter()
+        .map(|project| project.path)
+        .collect();
+    for dir in base.ancestors() {
+        if projects.iter().any(|p| p == dir)
+            || dir.join(".git").try_exists().map_err(|_| refused())?
+        {
+            return Err(refused());
+        }
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("ruca-agent-install-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let cwd = builder.tempdir_in(&base)?;
+    if crate::canonical_path(cwd.path())? != cwd.path()
+        || !gh_login::out_of_reach(&cwd.path().join("user.npmrc"), &projects)
+    {
+        return Err(refused());
+    }
+    Ok(cwd)
+}
+
+/// Prepare the CLI with the same environment used to check its active login. A selected
+/// account may be different from gh's default, which needs an explicit switch by the owner.
+pub(crate) fn stack_program(expected: &super::Access) -> io::Result<(PathBuf, OsString)> {
+    let store = Store::open_default()?;
+    let projects = projects(&store)?;
+    let folders = folders();
+    let gh = installed(&folders, &projects)?.swap_remove(0);
+    let safe = folders
+        .iter()
+        .filter_map(|dir| crate::canonical_path(dir).ok())
+        .filter(|dir| gh_login::out_of_reach(&dir.join("gh"), &projects));
+    let search = env::join_paths(safe).map_err(io::Error::other)?;
+    let active = gh_login::start(
+        &gh,
+        &["auth", "token", "--hostname", GITHUB],
+        Some(&search),
+        4096,
+        WAIT,
+    )
+    .and_then(gh_login::token_in)?;
+    same_stack_login(expected, &active)?;
+    Ok((gh, search))
+}
+
+fn same_stack_login(expected: &super::Access, current: &str) -> io::Result<()> {
+    if current.is_empty() || expected.token.as_deref() != Some(current) {
+        return Err(invalid(
+            "Use the same GitHub CLI login for this project and gh stack. Switch logins in gh, then review the stack again.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn stack_command(
+    program: &Path,
+    search: &std::ffi::OsStr,
+    path: &Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    gh_login::login_environment(&mut cmd);
+    cmd.current_dir(path)
+        .env("PATH", search)
+        .env("GH_HOST", GITHUB)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    if let Some(socket) = variable("SSH_AUTH_SOCK") {
+        cmd.env("SSH_AUTH_SOCK", socket);
+    }
+    cmd
+}
+
 fn ask_gh(folders: &[PathBuf], projects: &[PathBuf], wait: Duration) -> io::Result<String> {
     let gh = installed(folders, projects)?.swap_remove(0);
     // A version manager's stand-in for `gh` looks for the program itself here.

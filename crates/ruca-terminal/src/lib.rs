@@ -27,7 +27,7 @@ pub use view::{View, ViewColors, fixed_color};
 #[cfg(feature = "pty")]
 pub use vt100::{
     Callbacks, Cell, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser,
-    PictureString, Screen, Strip, normalize_osc_terminators, picture_rest,
+    PictureString, Screen, Strip, normalize_osc_terminators, picture_rest, printed_after,
 };
 
 /// Run a command (or the system shell for empty argv) on the caller's terminal.

@@ -136,3 +136,49 @@ fn what_stands_in_two_places_is_no_text_in_one_line() -> io::Result<()> {
         io::Result::Ok(())
     })
 }
+
+#[test]
+fn a_byte_cursor_reads_new_lines_without_repeating_a_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let it = start(root.path(), "printf 'one\\n\\033[32m둘\\033[0m\\nthree\\n'")?;
+    it.0.wait_for(None, LONG)?;
+    let (_, _, end, _) = it.0.read_lines(None, 1)?;
+    let (page, gap, next, more) = it.0.read_lines(Some(0), 2)?;
+    assert_eq!(page, ["one", "둘"]);
+    assert!(!gap && more && next < end);
+    let (page, gap, next, more) = it.0.read_lines(Some(next), 2)?;
+    assert_eq!(page, ["three"]);
+    assert!(!gap && !more && next == end);
+    assert!(it.0.read_lines(Some(end), 2)?.0.is_empty());
+    assert!(it.0.read_lines(Some(end + 1), 2).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_live_cursor_can_end_inside_a_korean_character() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    // "A한글" with the first byte of 한 in one PTY write and the rest in another.
+    let it = start(
+        root.path(),
+        "printf 'A\\355'; while [ ! -e go ]; do sleep 0.1; done; printf '\\225\\234\\352\\270\\200'",
+    )?;
+    let until = Instant::now() + LONG;
+    loop {
+        let (lines, gap, next, more) = it.0.read_lines(Some(0), 1)?;
+        if next >= 2 {
+            assert_eq!(next, 2);
+            assert_eq!(lines, ["A"]);
+            assert!(!gap && !more);
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for the first two bytes");
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(root.path().join("go"), "")?;
+    assert!(matches!(it.0.wait_for(None, LONG)?, Waited::Ended(_)));
+    let (lines, gap, next, more) = it.0.read_lines(Some(2), 1)?;
+    assert_eq!(lines, ["한글"]);
+    assert_eq!(next, 7);
+    assert!(!gap && !more);
+    Ok(())
+}

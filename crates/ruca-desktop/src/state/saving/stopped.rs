@@ -287,7 +287,10 @@ impl Desktop {
     pub(crate) fn asks_before_quit(&self, ctx: &egui::Context) -> bool {
         let writes = &self.window_writes;
         let stopped = self.save_locked && !writes.recovery.applied || writes.trouble.is_some();
-        stopped || self.has_edits() || self.loses_unsent(ctx, &Navigation::Quit)
+        stopped
+            || self.floating.dirty()
+            || self.has_edits()
+            || self.loses_unsent(ctx, &Navigation::Quit)
     }
 
     pub(crate) fn saving_dialog(&mut self, ctx: &egui::Context) {

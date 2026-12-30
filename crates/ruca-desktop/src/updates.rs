@@ -1,20 +1,40 @@
-use crate::{controls, job::Job};
+use crate::{Desktop, Navigation, controls, job::Job, toast};
+mod install;
+pub(crate) const AUTO: &str = "Download updates automatically";
+const NOTICE: &str = "ruca-update-notice";
+const CANCEL: &str = "ruca-update-cancel";
+const INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 use eframe::egui;
 use ruca_update::{Download, Publisher, Update};
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 enum Reply {
-    Checked(Update),
+    Checked(Update, bool),
     Downloaded(PathBuf),
+    Ready(install::Ready),
+    Installed(install::Next),
 }
+fn checked(update: Update) -> Reply {
+    let can_install = install::supported(&update);
+    Reply::Checked(update, can_install)
+}
+
 #[derive(Default)]
 pub(super) struct Updates {
     open: bool,
     checked: Option<Arc<Update>>,
+    can_install: bool,
     pending: Option<Job<Reply>>,
     /// What `pending` downloads, if it is not a check.
     download: Option<Arc<Download>>,
     message: Option<String>,
+    last_check: Option<std::time::Instant>,
+    automatic: bool,
+    ready: Option<install::Ready>,
+    confirm: bool,
+    approved: bool,
+    installing: bool,
+    installed: Option<install::Next>,
 }
 
 impl Updates {
@@ -35,12 +55,14 @@ impl Updates {
             return;
         };
         self.open = true;
-        if self.pending.is_none() {
+        if self.pending.is_none() && self.ready.is_none() {
+            self.last_check = Some(std::time::Instant::now());
+            self.automatic = false;
             self.checked = None;
             self.start(ctx, move || {
                 publisher
                     .check()
-                    .map(Reply::Checked)
+                    .map(checked)
                     .map_err(|e| io::Error::other(format!("{e:#}")))
             });
         }
@@ -52,6 +74,8 @@ impl Updates {
         };
         let download = Arc::new(Download::default());
         self.download = Some(download.clone());
+        self.automatic = false;
+        self.downloading(ctx, update.version());
         self.start(ctx, move || {
             let saved = update.download(&dir, &download);
             saved.map(Reply::Downloaded).map_err(|e| {
@@ -67,6 +91,9 @@ impl Updates {
     fn cancel(&mut self, ctx: &egui::Context) -> Option<Job<()>> {
         let download = self.download.take_if(|download| download.cancel())?;
         self.pending = None;
+        self.automatic = false;
+        toast::dismiss(ctx, NOTICE);
+        toast::dismiss(ctx, CANCEL);
         self.message = Some("The download was cancelled. Nothing was saved.".into());
         Some(Job::start(ctx, move || {
             download.remove();
@@ -83,26 +110,192 @@ impl Updates {
             saving.settle(LIMIT);
         }
     }
-    pub fn show(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.pending
-            && let Some(reply) = job.poll()
-        {
-            self.pending = None;
-            self.download = None;
-            match reply {
-                Ok(Reply::Checked(u)) => self.checked = Some(Arc::new(u)),
-                Ok(Reply::Downloaded(p)) => {
-                    self.checked = None;
-                    self.message = Some(format!("Verified installer saved to {}", p.display()));
+    pub(super) fn installing(&self) -> bool {
+        self.installing
+    }
+
+    fn downloading(&self, ctx: &egui::Context, version: &ruca_update::Version) {
+        toast::action(
+            ctx,
+            format!("Downloading Ruca {version}…"),
+            "Verifying the installer before use.",
+            "Cancel download",
+            CANCEL,
+            f64::INFINITY,
+        );
+    }
+
+    /// Only an embedded source may be contacted without a click. Turning the
+    /// setting off while a check is outstanding also prevents its download.
+    fn background(&mut self, ctx: &egui::Context, enabled: bool) {
+        if !enabled {
+            if self.automatic {
+                if self.download.is_some() {
+                    self.cancel(ctx);
+                } else {
+                    self.pending = None;
+                    self.automatic = false;
                 }
-                Err(e) => self.message = Some(e.to_string()),
             }
-            // The dialog was closed for the wait, to go on working.
-            if !self.open
-                && let Some(message) = &self.message
-            {
-                crate::toast::info(ctx, message);
+            return;
+        }
+        if self.pending.is_some()
+            || self.open
+            || self.ready.is_some()
+            || self.installing
+            || self.confirm
+        {
+            return;
+        }
+        let Some(publisher) = Publisher::built_in() else {
+            return;
+        };
+        if let Some(left) = self
+            .last_check
+            .and_then(|t| INTERVAL.checked_sub(t.elapsed()))
+        {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.last_check = Some(std::time::Instant::now());
+        self.automatic = true;
+        self.start(ctx, move || {
+            publisher
+                .check()
+                .map(checked)
+                .map_err(|e| io::Error::other(format!("{e:#}")))
+        });
+    }
+
+    fn stage(&mut self, ctx: &egui::Context, update: Arc<Update>) {
+        let download = Arc::new(Download::default());
+        self.downloading(ctx, update.version());
+        self.download = Some(download.clone());
+        self.start(ctx, move || {
+            install::stage(update, &download).map(Reply::Ready)
+        });
+    }
+
+    /// Only the normal exit path calls this, after the confirmation and all
+    /// unsaved work have been dealt with.
+    pub(super) fn install(&mut self, ctx: &egui::Context) {
+        let Some(ready) = self.ready.take() else {
+            return;
+        };
+        self.installing = true;
+        self.automatic = false;
+        toast::dismiss(ctx, NOTICE);
+        toast::card(
+            ctx,
+            NOTICE,
+            format!("Installing Ruca {}…", ready.version()),
+            "Ruca will restart automatically.",
+            None,
+            Default::default(),
+            f64::INFINITY,
+        );
+        self.start(ctx, move || ready.install().map(Reply::Installed));
+    }
+
+    fn follow(&mut self, ctx: &egui::Context) {
+        let Some(reply) = self.pending.as_ref().and_then(Job::poll) else {
+            return;
+        };
+        self.pending = None;
+        self.download = None;
+        self.installing = false;
+        let automatic = std::mem::take(&mut self.automatic);
+        toast::dismiss(ctx, CANCEL);
+        toast::dismiss(ctx, NOTICE);
+        match reply {
+            Ok(Reply::Checked(u, can_install)) => {
+                self.can_install = can_install;
+                let u = Arc::new(u);
+                self.checked = Some(u.clone());
+                if automatic && u.available() && can_install {
+                    self.automatic = true;
+                    self.stage(ctx, u);
+                } else if !self.open && u.available() {
+                    toast::action(
+                        ctx,
+                        format!("Ruca {} is available", u.version()),
+                        "Save the verified installer to update.",
+                        "View update",
+                        NOTICE,
+                        f64::INFINITY,
+                    );
+                }
             }
+            Ok(Reply::Downloaded(p)) => {
+                self.checked = None;
+                self.message = Some(format!("Verified installer saved to {}", p.display()));
+            }
+            Ok(Reply::Ready(staged)) => {
+                if !self.open {
+                    toast::action(
+                        ctx,
+                        format!("Ruca {} is ready to install", staged.version()),
+                        "Review the verified download before restarting.",
+                        "View update",
+                        NOTICE,
+                        f64::INFINITY,
+                    );
+                }
+                self.ready = Some(staged);
+            }
+            Ok(Reply::Installed(next)) => self.installed = Some(next),
+            Err(e) => self.message = Some(e.to_string()),
+        }
+        if !self.open
+            && let Some(message) = &self.message
+        {
+            toast::info(ctx, message);
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) {
+        if toast::acted(ctx, CANCEL) {
+            self.cancel(ctx);
+        }
+        if toast::acted(ctx, NOTICE) && !self.installing {
+            self.open = true;
+        }
+        self.follow(ctx);
+        if self.confirm {
+            if let Some(ready) = &self.ready {
+                let title = format!("Install Ruca {} and restart?", ready.version());
+                if let Some(answer) = controls::confirm_always(
+                    ctx,
+                    "install-ruca",
+                    &title,
+                    &ready.explain(),
+                    "Install and restart",
+                ) {
+                    self.approved = matches!(answer, controls::Answer::Confirm { .. });
+                    self.confirm = false;
+                    self.open = !self.approved;
+                    ctx.request_repaint();
+                }
+            } else {
+                self.confirm = false;
+            }
+            return;
+        }
+        if self.installing {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            egui::Modal::new("installing-update".into())
+                .frame(controls::dialog_frame(ctx))
+                .show(ctx, |ui| {
+                    controls::dialog_width(ui, 360.);
+                    ui.horizontal(|ui| {
+                        crate::motion::spinner(ui);
+                        ui.label("Installing the verified update…");
+                    });
+                    ui.weak("Ruca will restart automatically.");
+                });
+            return;
         }
         if !self.open {
             return;
@@ -135,11 +328,22 @@ impl Updates {
                             ui.label("This version is up to date.");
                         } else {
                             ui.label(format!("Version {} · {}", u.version(), u.artifact().file));
-                            if let Some(dir) = crate::picker::folder(
-                                &ui.button("Save verified installer…"),
-                                ("verified-installer", u.version(), &u.artifact().file),
-                                None,
-                            ) {
+                            if self.ready.is_some() {
+                                ui.label("Verified and ready to install.");
+                                if ui.button("Install and restart…").clicked() {
+                                    self.confirm = true;
+                                }
+                            } else if self.can_install && ui.button("Download update").clicked() {
+                                self.stage(ctx, u.clone());
+                            }
+                            if self.pending.is_none()
+                                && let Some(dir) = crate::picker::folder(
+                                    &ui.button("Save verified installer…"),
+                                    ("verified-installer", u.version(), &u.artifact().file),
+                                    None,
+                                )
+                            {
+                                self.ready = None;
                                 self.save(ctx, dir);
                             }
                         }
@@ -165,6 +369,28 @@ impl Updates {
     }
 }
 
+impl Desktop {
+    pub(super) fn update_frame(&mut self, ctx: &egui::Context) {
+        self.updates
+            .background(ctx, self.settings.background_updates);
+        self.updates.show(ctx);
+        if std::mem::take(&mut self.updates.approved) {
+            if self.next.is_none() {
+                self.next = Some(Navigation::InstallUpdate);
+            } else {
+                self.updates.open = true;
+            }
+        }
+        if let Some(next) = self.updates.installed.take() {
+            self.next = Some(match next {
+                install::Next::Restart => Navigation::Restart,
+                #[cfg(windows)]
+                install::Next::InstallerRestarts => Navigation::Quit,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,9 +403,13 @@ mod tests {
     use std::{fs, path::Path, sync::mpsc, time::Instant};
 
     /// A newer version, whose installer is `ruca-test.zip` in `folder`.
-    fn offered(folder: &Path) -> io::Result<Update> {
+    pub(super) fn offered(folder: &Path) -> io::Result<Update> {
         let package = folder.join("ruca-test.zip");
         fs::write(&package, "installer")?;
+        offer_file(folder, &package)
+    }
+
+    pub(super) fn offer_file(folder: &Path, package: &Path) -> io::Result<Update> {
         let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let secret = Ed25519KeyPair::from_pkcs8(secret.as_ref()).unwrap();
         let key = folder.join("publisher.pub");
@@ -188,7 +418,7 @@ mod tests {
             version: ruca_update::Version::new(99, 0, 0),
             artifacts: [(
                 ruca_update::target(),
-                ruca_update::describe(&package).map_err(io::Error::other)?,
+                ruca_update::describe(package).map_err(io::Error::other)?,
             )]
             .into(),
         };
@@ -300,5 +530,22 @@ mod tests {
         let said = crate::toast::said(&h.ctx);
         assert!(said[0].contains("saved to"), "{said:?}");
         Ok(())
+    }
+    #[test]
+    fn automatic_download_is_opt_in_and_does_not_follow_runtime_feeds() {
+        let ctx = egui::Context::default();
+        assert!(!crate::state::Settings::default().background_updates);
+        let mut updates = Updates::default();
+        updates.background(&ctx, false);
+        assert!(updates.pending.is_none());
+        if Publisher::built_in().is_none() {
+            updates.background(&ctx, true);
+            assert!(updates.pending.is_none());
+        }
+        // An outstanding check cannot start a download once consent ends.
+        updates.automatic = true;
+        updates.pending = Some(Job::start(&ctx, || Err(io::Error::other("stale"))));
+        updates.background(&ctx, false);
+        assert!(updates.pending.is_none() && !updates.automatic);
     }
 }

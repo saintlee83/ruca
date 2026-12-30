@@ -777,7 +777,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The confirmation Delete group asks, by the key Don't ask again keeps.
+/// One confirmation for the whole named subtree. Older preferences never bypass it.
 pub(crate) const DELETE_GROUP_KEY: &str = "delete-group";
 
 /// How many groups a group sits inside.
@@ -986,7 +986,36 @@ fn project_menu(
 enum GroupChange {
     New(Project),
     Move(PathBuf, Option<String>),
-    Delete(String),
+    Delete(String, GroupNames),
+}
+
+pub(crate) type GroupNames = std::collections::BTreeMap<String, String>;
+
+/// The store removes every descendant with its parent. Bind consent to those exact names and IDs.
+fn named_subtree<'a>(
+    id: &str,
+    groups: impl Iterator<Item = &'a ruca_workspace::groups::Group>,
+) -> GroupNames {
+    let mut children = std::collections::HashMap::<&str, Vec<_>>::new();
+    let mut root = None;
+    for g in groups {
+        if g.id == id {
+            root = Some(g);
+        }
+        if let Some(parent) = g.parent_group_id.as_deref() {
+            children.entry(parent).or_default().push(g);
+        }
+    }
+    let mut found = GroupNames::new();
+    let mut work: Vec<_> = root.into_iter().collect();
+    while let Some(g) = work.pop() {
+        if found.insert(g.id.clone(), g.name.clone()).is_none()
+            && let Some(rows) = children.remove(g.id.as_str())
+        {
+            work.extend(rows);
+        }
+    }
+    found
 }
 
 /// The key a group's folding is kept under, beside the folded projects' paths.
@@ -2915,7 +2944,10 @@ impl Desktop {
                         ui.separator();
                         let delete = RichText::new("Delete group").color(p.destructive);
                         if ui.button(delete).clicked() {
-                            delete_group = Some((group.id.clone(), group.name.clone()));
+                            delete_group = Some((
+                                group.id.clone(),
+                                named_subtree(&group.id, self.groups.iter()),
+                            ));
                             ui.close();
                         }
                     });
@@ -3709,33 +3741,25 @@ impl Desktop {
         if refresh {
             self.next = Some(Navigation::Refresh);
         }
-        // Orca's Delete group, asked first unless Don't ask again was ticked: the projects
-        // stay, out of the group.
-        let skipped = self
-            .settings
-            .skipped_confirmations
-            .iter()
-            .any(|k| k == DELETE_GROUP_KEY);
-        if skipped && let Some((id, _)) = self.deleting_group.take() {
-            group_change = Some(GroupChange::Delete(id));
-        }
-        if let Some((id, name)) = self.deleting_group.clone() {
-            let body = format!("{name} goes away; its projects stay, out of the group.");
-            match controls::confirm(
+        if let Some((id, names)) = self.deleting_group.as_ref() {
+            let list = names
+                .iter()
+                .map(|(key, name)| crate::chat::hidden::reveal(&format!("• {name} ({key})")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let body = format!(
+                "Remove these groups and their group settings? The projects stay in the sidebar.\n\n{list}"
+            );
+            match controls::confirm_always(
                 ui.ctx(),
                 DELETE_GROUP_KEY,
                 "Delete group?",
                 &body,
                 "Delete group",
             ) {
-                Some(controls::Answer::Confirm { remember }) => {
-                    if remember {
-                        self.settings
-                            .skipped_confirmations
-                            .push(DELETE_GROUP_KEY.to_owned());
-                    }
+                Some(controls::Answer::Confirm { .. }) => {
+                    group_change = Some(GroupChange::Delete(id.clone(), names.clone()));
                     self.deleting_group = None;
-                    group_change = Some(GroupChange::Delete(id));
                 }
                 Some(controls::Answer::Cancel) => self.deleting_group = None,
                 None => {}
@@ -3904,9 +3928,27 @@ impl Desktop {
                 GroupChange::Move(path, group) => store
                     .move_group_project(&path, group.as_deref(), None)
                     .map(drop),
-                GroupChange::Delete(id) => store.delete_group(&id).inspect(|()| {
-                    self.settings.setup_scripts.remove(&scripts::group_key(&id));
-                }),
+                GroupChange::Delete(id, names) => store
+                    .delete_group_checked(&id, |groups| {
+                        !names.is_empty() && named_subtree(&id, groups.values()) == names
+                    })
+                    .and_then(|removed| {
+                        if removed {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::other(
+                                "This group changed. Review it again.",
+                            ))
+                        }
+                    })
+                    .inspect(|()| {
+                        for id in names.keys() {
+                            self.settings.setup_scripts.remove(&scripts::group_key(id));
+                            self.settings
+                                .project_variables
+                                .remove(&format!("group:{id}"));
+                        }
+                    }),
             };
             match done.and_then(|()| store.groups()) {
                 Ok(groups) => self.groups = groups,
@@ -4566,6 +4608,9 @@ impl Desktop {
                 let key = project.path.to_string_lossy();
                 self.settings.project_marks.remove(key.as_ref());
                 self.settings.setup_scripts.remove(key.as_ref());
+                self.settings
+                    .project_variables
+                    .remove(&format!("project:{}", project.runtime_id()));
                 self.settings.archive_scripts.remove(key.as_ref());
                 self.settings.local_setup.remove(key.as_ref());
                 self.settings.skip_setup.remove(key.as_ref());

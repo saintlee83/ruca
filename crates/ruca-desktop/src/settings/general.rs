@@ -13,6 +13,10 @@ const REVIEW: &str = "Review workspaces";
 const CHECK: &str = "Check for updates…";
 pub(super) const ENTRIES: &[&str] = &[
     CHECK,
+    crate::updates::AUTO,
+    crate::tray::LABEL,
+    #[cfg(windows)]
+    crate::tray::MINIMIZE,
     "Getting started",
     WORKSPACE_FOLDER,
     "Workspace directory",
@@ -37,6 +41,10 @@ pub(super) fn destination(pane: Pane, setting: &str) -> Option<&'static str> {
 pub(super) fn matches(setting: &str, wanted: &str) -> bool {
     let words = match setting {
         CHECK => "version about ruca software update",
+        crate::updates::AUTO => "background automatic update installer download",
+        crate::tray::LABEL => "show status icon system tray menu bar",
+        #[cfg(windows)]
+        crate::tray::MINIMIZE => "close window hide minimize system tray",
         "Getting started" => "checklist onboarding setup guide",
         "Workspace directory" => "workspace path worktree location worktree directory",
         "Folder per project" => "per project folders project subfolder",
@@ -91,6 +99,47 @@ impl Desktop {
             if update_row(ui, Updates::configured()) {
                 self.updates.open(ui.ctx());
             }
+            let signed = ruca_update::Publisher::built_in().is_some();
+            ui.add_enabled_ui(signed, |ui| {
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.background_updates,
+                    crate::updates::AUTO,
+                );
+            });
+            quiet(
+                ui,
+                if signed {
+                    "Check at startup and every 12 hours. Ruca verifies the download and asks before installing and restarting."
+                } else {
+                    "Automatic updates require a publisher built into Ruca."
+                },
+            );
+        });
+        group(ui, "Window", |ui| {
+            controls::switch_row(ui, &mut self.settings.show_tray, crate::tray::LABEL);
+            quiet(
+                ui,
+                "The icon turns amber when an agent needs your attention.",
+            );
+            if self.tray.unavailable {
+                quiet(
+                    ui,
+                    "This desktop could not show the icon. Turn the setting off and on to try again.",
+                );
+            }
+            #[cfg(windows)]
+            ui.add_enabled_ui(self.settings.show_tray && !self.tray.unavailable, |ui| {
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.minimize_to_tray,
+                    crate::tray::MINIMIZE,
+                );
+                quiet(
+                    ui,
+                    "Closing the window keeps Ruca running. Click the tray icon to bring it back.",
+                );
+            });
         });
         group(ui, "Workspaces", |ui| {
             if nav_row(ui, "Getting started", "Open the setup checklist").clicked() {
@@ -201,6 +250,12 @@ impl Desktop {
             ui.data_mut(|d| d.insert_temp(id, (name, command)));
         });
         group(ui, "Confirmations", |ui| {
+            self.settings.skipped_confirmations.retain(|key| {
+                !matches!(
+                    key.as_str(),
+                    crate::sidebar::DELETE_GROUP_KEY | "delete-artifact"
+                )
+            });
             if self.settings.skipped_confirmations.is_empty() {
                 quiet(ui, "Every confirmation is asked.");
             }
@@ -209,7 +264,6 @@ impl Desktop {
                 let name = match key.as_str() {
                     crate::automations::DELETE_KEY => "Delete automation",
                     crate::workbench::CLOSE_PINNED_KEY => "Confirm before closing pinned tabs",
-                    crate::sidebar::DELETE_GROUP_KEY => "Delete group",
                     other => other,
                 };
                 ui.horizontal_wrapped(|ui| {

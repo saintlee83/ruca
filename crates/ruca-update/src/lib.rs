@@ -1,4 +1,8 @@
 //! Verification and local staging of signed platform installers.
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(any(test, windows))]
+pub mod msi;
 pub mod runtime;
 #[cfg(test)]
 mod tests;
@@ -239,6 +243,12 @@ impl Publisher {
     pub fn configured() -> Option<Self> {
         Self::choose(BUILT_IN, |name| std::env::var_os(name))
     }
+    /// Only a release source and key fixed by the builder can authorize
+    /// a background download or an installation from the desktop.
+    pub fn built_in() -> Option<Self> {
+        Self::choose(BUILT_IN, |_| None)
+    }
+
     /// A build with a source of its own reads no variable: one from a project, a login script or
     /// another program must not decide whose installer is offered as verified.
     fn choose(
@@ -324,9 +334,22 @@ pub struct Update {
     artifact: Artifact,
     available: bool,
     publisher: String,
+    // The installed Linux helper authenticates the release independently.
+    #[cfg(target_os = "linux")]
+    signed_manifest: Vec<u8>,
 }
 
 impl Update {
+    /// Only an update verified with this binary's own publisher key may
+    /// proceed from a download to installation inside the application.
+    pub fn signed_by_builder(&self) -> bool {
+        BUILT_IN.is_some_and(|(_, key)| {
+            STANDARD.decode(key).is_ok_and(|public| {
+                self.publisher == hex::encode(digest::digest(&digest::SHA256, &public))
+            })
+        })
+    }
+
     pub fn available(&self) -> bool {
         self.available
     }
@@ -343,8 +366,19 @@ impl Update {
         Self::verified(Source::parse(feed)?, &read_key(key)?, true, &target())
     }
     fn verified(source: Source, key: &str, runtime: bool, platform: &str) -> Result<Self> {
+        let manifest = bounded(source.reader(None)?, MAX_MANIFEST)?;
+        Self::from_manifest(source, key, runtime, platform, manifest)
+    }
+
+    fn from_manifest(
+        source: Source,
+        key: &str,
+        runtime: bool,
+        platform: &str,
+        manifest: Vec<u8>,
+    ) -> Result<Self> {
         let public = STANDARD.decode(key.trim())?;
-        let signed: Signed = serde_json::from_slice(&bounded(source.reader(None)?, MAX_MANIFEST)?)?;
+        let signed: Signed = serde_json::from_slice(&manifest)?;
         let payload = STANDARD.decode(signed.payload)?;
         signature::UnparsedPublicKey::new(&signature::ED25519, &public)
             .verify(&payload, &STANDARD.decode(signed.signature)?)
@@ -366,6 +400,8 @@ impl Update {
         );
         let available = release.version > Version::parse(env!("CARGO_PKG_VERSION"))?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            signed_manifest: manifest,
             publisher: hex::encode(digest::digest(&digest::SHA256, &public)),
             source,
             version: release.version,
@@ -385,17 +421,39 @@ impl Update {
         self.store(body, &path, download)?;
         Ok(path)
     }
+    fn copy_verified(&self, body: impl Read, out: &mut impl Write) -> Result<()> {
+        let (size, hash) = copy_hash(&mut body.take(self.artifact.size + 1), out)?;
+        ensure!(
+            size == self.artifact.size && hash.eq_ignore_ascii_case(&self.artifact.sha256),
+            "Installer checksum or size mismatch"
+        );
+        Ok(())
+    }
+
+    /// Give a local extractor the verified bytes on an anonymous file descriptor.
+    /// The extractor never reopens the user-visible staging path.
+    #[cfg(target_os = "macos")]
+    pub fn verified_snapshot(&self, source: &Path) -> Result<File> {
+        use std::{io::Seek, os::unix::fs::MetadataExt};
+        let file = File::open(source)?;
+        ensure!(file.metadata()?.is_file(), "Expected a regular installer");
+        let mut snapshot = tempfile::tempfile()?;
+        ensure!(
+            snapshot.metadata()?.nlink() == 0,
+            "Cannot obtain an anonymous installer copy"
+        );
+        self.copy_verified(file, &mut snapshot)?;
+        snapshot.rewind()?;
+        Ok(snapshot)
+    }
+
     /// Gives what `body` holds the name `path` once it is what the publisher signed. Until then it
     /// has a hidden name beside it, and nothing of it stays if it is not.
     fn store(&self, body: impl Read, path: &Path, download: &Download) -> Result<()> {
         let directory = path.parent().context("Expected a folder")?;
         let saved = download.start(directory).and_then(|file| {
             let mut out = Arriving(file, download);
-            let (size, hash) = copy_hash(&mut body.take(self.artifact.size + 1), &mut out)?;
-            ensure!(
-                size == self.artifact.size && hash.eq_ignore_ascii_case(&self.artifact.sha256),
-                "Installer checksum or size mismatch"
-            );
+            self.copy_verified(body, &mut out)?;
             out.0.sync_all()?;
             download.finish(path)
         });

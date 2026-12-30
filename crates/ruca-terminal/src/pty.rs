@@ -3,6 +3,7 @@ use crate::{KeyboardModes, Pictures, View, foreground_command};
 use portable_pty::PtySize;
 #[cfg(unix)]
 use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
+mod secret;
 #[cfg(windows)]
 mod windows;
 use std::ffi::OsString;
@@ -14,6 +15,32 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+/// A queued answer is for a particular VT client. It must not become
+/// keyboard input if that client exits before the writer catches up.
+struct Input {
+    bytes: Vec<u8>,
+    #[cfg(windows)]
+    answer_to: Option<i32>,
+}
+
+impl Input {
+    fn keys(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            #[cfg(windows)]
+            answer_to: None,
+        }
+    }
+
+    fn answer(bytes: Vec<u8>, _reader: &Reader) -> Option<Self> {
+        Some(Self {
+            bytes,
+            #[cfg(windows)]
+            answer_to: Some(_reader()?),
+        })
+    }
+}
+
 pub struct PtySession {
     #[cfg(unix)]
     master: Box<dyn MasterPty + Send>,
@@ -23,7 +50,7 @@ pub struct PtySession {
     child: Box<dyn Child + Send + Sync>,
     #[cfg(windows)]
     child: windows::Process,
-    input: SyncSender<Vec<u8>>,
+    input: SyncSender<Input>,
     screen: Arc<Mutex<vt100::Parser<Replies>>>,
     io_error: Arc<Mutex<Option<String>>>,
     closing: Arc<AtomicBool>,
@@ -211,9 +238,24 @@ impl PtySession {
         argv: &[OsString],
         keyboard: bool,
         view: View,
+        record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+        updated: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::open_masked(cwd, argv, keyboard, view, &[], record, updated)
+    }
+
+    /// Mask the literal values of named variables in this worker's environment
+    /// before parsing or saving output. Only approved project terminals name any.
+    pub fn open_masked(
+        cwd: &Path,
+        argv: &[OsString],
+        keyboard: bool,
+        view: View,
+        private_names: &[String],
         mut record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        let mut mask = secret::Mask::for_names(private_names)?;
         #[cfg(unix)]
         let inherit_cwd = cwd == Path::new(".");
         let command = foreground_command(cwd, argv)?;
@@ -227,9 +269,8 @@ impl PtySession {
         let closing = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let (master, child, mut reader, mut writer) = windows::open(&command, size)?;
-        // shortcut: a Windows console does not tell who reads it, so nobody hears of the view.
         #[cfg(windows)]
-        let keys: Reader = Arc::new(|| None);
+        let keys = windows::view::reader(&child, shell);
         #[cfg(unix)]
         let (master, child, mut reader, mut writer, keys) = {
             let cwd = command.get_current_dir().unwrap_or(cwd);
@@ -275,7 +316,9 @@ impl PtySession {
         // would stand there as if it was typed.
         let shell = child.process_id().filter(|_| shell);
         let keys: Reader = Arc::new(move || keys().filter(|group| shell != Some(*group as u32)));
-        let (input, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        #[cfg(windows)]
+        let recipient = keys.clone();
+        let (input, rx) = mpsc::sync_channel::<Input>(16);
         let parser = vt100::Parser::new_with_callbacks(
             NonZeroU16::new(size.rows).unwrap(),
             NonZeroU16::new(size.cols).unwrap(),
@@ -301,8 +344,12 @@ impl PtySession {
         thread::Builder::new()
             .name("ruca-pty-input".into())
             .spawn(move || {
-                for bytes in rx {
-                    match writer.write_all(&bytes) {
+                for input in rx {
+                    #[cfg(windows)]
+                    if input.answer_to.is_some() && input.answer_to != recipient() {
+                        continue;
+                    }
+                    match writer.write_all(&input.bytes) {
                         Ok(()) => {}
                         // The program is ending or closed its terminal: what was typed is
                         // lost, but the session ends with the program's own exit code.
@@ -322,10 +369,19 @@ impl PtySession {
                 let mut buf = [0; 8192];
                 loop {
                     match reader.read(&mut buf) {
-                        Ok(0) => break,
                         Ok(n) => {
+                            let mut bytes = if n == 0 {
+                                mask.finish()
+                            } else {
+                                mask.apply(&buf[..n])
+                            };
+                            if bytes.is_empty() {
+                                if n == 0 {
+                                    break;
+                                }
+                                continue;
+                            }
                             let mut parser = screen.lock().unwrap();
-                            let mut bytes = &buf[..n];
                             let reset;
                             let cursor = &mut parser.callbacks_mut().watch.cursor;
                             if cursor.is_some_and(ended)
@@ -345,11 +401,16 @@ impl PtySession {
                                     set.then(|| (replies.watch.reader)()).flatten();
                             }
                             let answer = std::mem::take(&mut replies.answer);
-                            if !answer.is_empty() {
+                            if !answer.is_empty()
+                                && let Some(answer) = Input::answer(answer, &replies.watch.reader)
+                            {
                                 let _ = answers.try_send(answer);
                             }
                             if let Err(err) = record(bytes) {
                                 *io_error.lock().unwrap() = Some(err.to_string());
+                                break;
+                            }
+                            if n == 0 {
                                 break;
                             }
                         }
@@ -374,16 +435,18 @@ impl PtySession {
                 "terminal input exceeds 1 MiB",
             ));
         }
-        self.input
-            .try_send(input.to_owned())
-            .map_err(|err| match err {
-                TrySendError::Full(_) => {
-                    io::Error::new(io::ErrorKind::WouldBlock, "terminal input buffer is full")
-                }
-                TrySendError::Disconnected(_) => {
-                    io::Error::new(io::ErrorKind::BrokenPipe, "terminal input closed")
-                }
-            })
+        self.queue(Input::keys(input.to_owned()))
+    }
+
+    fn queue(&self, input: Input) -> io::Result<()> {
+        self.input.try_send(input).map_err(|err| match err {
+            TrySendError::Full(_) => {
+                io::Error::new(io::ErrorKind::WouldBlock, "terminal input buffer is full")
+            }
+            TrySendError::Disconnected(_) => {
+                io::Error::new(io::ErrorKind::BrokenPipe, "terminal input closed")
+            }
+        })
     }
 
     /// Takes over how the terminal is shown now, and tells a program that follows it. Where the
@@ -393,8 +456,10 @@ impl PtySession {
         let (rows, cols) = parser.screen().size();
         let replies = parser.callbacks_mut();
         let news = replies.watch.news(&view);
-        if !news.is_empty() {
-            self.send(news.as_bytes())?;
+        if !news.is_empty()
+            && let Some(report) = Input::answer(news.into_bytes(), &replies.watch.reader)
+        {
+            self.queue(report)?;
         }
         if replies.watch.view.cell != view.cell {
             replies.pictures.set_cell(view.cell);
@@ -500,6 +565,59 @@ fn with_own_cursor(output: &[u8]) -> Option<Vec<u8>> {
     Some([&output[..at], b"\x1b[0 q", &output[at..]].concat())
 }
 
+/// ConPTY has no Unix-style foreground group. Only speak to one
+/// unambiguous raw input client, never to a shell or a background sibling.
+#[cfg(any(windows, test))]
+fn console_reader(
+    clients: &[u32],
+    worker: u32,
+    root: u32,
+    own_shell: bool,
+    raw: bool,
+    shell: impl Fn(u32) -> Option<bool>,
+) -> Option<i32> {
+    if !raw || worker == root || !clients.contains(&worker) || !clients.contains(&root) {
+        return None;
+    }
+    let candidate = match (clients.len(), own_shell || shell(root)?) {
+        (2, false) => root,
+        (3, true) => {
+            let other = *clients.iter().find(|&&pid| pid != worker && pid != root)?;
+            if shell(other)? {
+                return None;
+            }
+            other
+        }
+        _ => return None,
+    };
+    i32::try_from(candidate).ok().filter(|&pid| pid > 1)
+}
+
+#[test]
+fn a_console_report_has_one_raw_client_and_never_the_shell() {
+    let client = |ids: &[u32], own_shell: bool, raw: bool| {
+        console_reader(ids, 42, 10, own_shell, raw, |id| match id {
+            11 => Some(true),
+            12 => None,
+            _ => Some(false),
+        })
+    };
+    assert_eq!(client(&[42, 10], false, true), Some(10));
+    assert_eq!(client(&[42, 10], true, true), None);
+    assert_eq!(client(&[10, 42, 13], true, true), Some(13));
+    assert_eq!(client(&[10, 42, 13], true, false), None);
+    for ids in [
+        &[10, 42, 11][..],
+        &[10, 42, 12],
+        &[10, 42, 13, 14],
+        &[42, 13],
+        &[10, 13],
+    ] {
+        assert_eq!(client(ids, true, true), None, "{ids:?}");
+    }
+    assert_eq!(client(&[10, 42, 13], false, true), None);
+}
+
 /// Whether nothing is left of a process group.
 #[cfg(unix)]
 fn ended(group: i32) -> bool {
@@ -509,8 +627,8 @@ fn ended(group: i32) -> bool {
 }
 
 #[cfg(windows)]
-fn ended(_: i32) -> bool {
-    false
+fn ended(pid: i32) -> bool {
+    windows::view::ended(pid)
 }
 
 /// Whether this child has ended. It is not reaped, so its number stays its own, as does that of

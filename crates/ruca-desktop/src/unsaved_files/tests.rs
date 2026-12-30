@@ -209,6 +209,137 @@ fn typing_without_a_pause_is_written_too_and_a_large_text_less_often() -> io::Re
     Ok(())
 }
 
+fn loose_file(root: &Path) -> io::Result<(Keeper, PathBuf, Document, FloatingDraft)> {
+    let root = ruca_workspace::canonical_path(root)?;
+    let profile = ruca_sessions::owner_directory(&root.join("state"))?;
+    let folder = root.join("outside");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("plan.md"), "original")?;
+    let dir = crate::explorer::open_root(&folder)?;
+    let doc = Document::open(&dir, "plan.md".into())?;
+    Ok((Keeper::new(&profile), folder, doc, FloatingDraft::default()))
+}
+
+#[test]
+fn floating_recovery_waits_for_idle_but_not_forever_during_typing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut keeper, folder, mut doc, mut draft) = loose_file(root.path())?;
+    let start = Instant::now();
+    let changed = start + STILL / 2;
+    for (text, at) in [("first", start), ("second", changed)] {
+        doc.text = text.into();
+        let due = keeper.keep_floating(&folder, &mut doc, &mut draft, at, false);
+        assert_eq!(due, Some(at + STILL));
+        keeper.worker.settle();
+        assert!(files(root.path()).is_empty());
+    }
+    assert_eq!(
+        keeper.keep_floating(&folder, &mut doc, &mut draft, changed + STILL, false),
+        None
+    );
+    keeper.worker.settle();
+    assert_eq!(texts(root.path()), ["second"]);
+
+    let start = start + LATEST;
+    let mut at = start;
+    while at < start + LATEST {
+        doc.text.push('!');
+        let due = keeper.keep_floating(&folder, &mut doc, &mut draft, at, false);
+        assert_eq!(due, Some((at + STILL).min(start + LATEST)));
+        at += STILL / 2;
+    }
+    keeper.worker.settle();
+    assert_eq!(texts(root.path()), ["second"]);
+    doc.text.push('?');
+    assert_eq!(
+        keeper.keep_floating(&folder, &mut doc, &mut draft, at, false),
+        None
+    );
+    keeper.worker.settle();
+    assert_eq!(texts(root.path()), [doc.text.to_string()]);
+    Ok(())
+}
+
+#[test]
+fn floating_recovery_observes_the_byte_budget_and_flushes_on_focus_loss() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut keeper, folder, mut doc, mut draft) = loose_file(root.path())?;
+    let start = Instant::now();
+    doc.text = "x".repeat(3 * BYTES_A_SECOND).into();
+    assert_eq!(
+        keeper.keep_floating(&folder, &mut doc, &mut draft, start, false),
+        Some(start + STILL)
+    );
+    keeper.away = true;
+    assert_eq!(
+        keeper.keep_floating(&folder, &mut doc, &mut draft, start, false),
+        None
+    );
+    keeper.worker.settle();
+    assert_eq!(texts(root.path())[0].len(), 3 * BYTES_A_SECOND);
+
+    doc.text = "latest".into();
+    let next = start + 3 * SECOND;
+    for now in [start + SECOND, next - Duration::from_millis(1)] {
+        assert_eq!(
+            keeper.keep_floating(&folder, &mut doc, &mut draft, now, false),
+            Some(next)
+        );
+    }
+    keeper.worker.settle();
+    assert_eq!(texts(root.path())[0].len(), 3 * BYTES_A_SECOND);
+    assert_eq!(
+        keeper.keep_floating(&folder, &mut doc, &mut draft, next, false),
+        None
+    );
+    keeper.worker.settle();
+    assert_eq!(texts(root.path()), ["latest"]);
+    Ok(())
+}
+
+#[test]
+fn floating_recovery_cancels_pending_edits_on_undo_discard_or_exclusion() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut keeper, folder, mut doc, mut draft) = loose_file(root.path())?;
+    let now = Instant::now();
+    doc.text = "temporary".into();
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, false);
+    doc.discard();
+    assert_eq!(
+        keeper.keep_floating(&folder, &mut doc, &mut draft, now, true),
+        None
+    );
+    keeper.worker.settle();
+    assert!(files(root.path()).is_empty());
+
+    doc.text = "previous version".into();
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, true);
+    keeper.worker.settle();
+    assert_eq!(texts(root.path()), ["previous version"]);
+    doc.text = "pending".into();
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, false);
+    keeper.close_floating(std::mem::take(&mut draft));
+    keeper.worker.settle();
+    assert!(files(root.path()).is_empty());
+
+    doc.text = "private".into();
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, false);
+    doc.real = Some(".env".into());
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, true);
+    keeper.worker.settle();
+    assert!(files(root.path()).is_empty());
+    doc.real = None;
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, false);
+    keeper.switch(false);
+    keeper.keep_floating(&folder, &mut doc, &mut draft, now, true);
+    keeper.worker.settle();
+    let found = store::read(keeper.worker.folder())?;
+    assert!(found.off && found.kept.is_empty());
+    assert_eq!(doc.text, "private");
+    assert_eq!(fs::read_to_string(folder.join("plan.md"))?, "original");
+    Ok(())
+}
+
 #[test]
 fn a_window_that_loses_the_keyboard_writes_at_once() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -604,6 +735,8 @@ fn a_file_that_can_hold_secrets_is_not_kept_and_its_mark_says_so() -> io::Result
         "prod.kubeconfig",
         "kubeconfig-prod",
         "credentials.csv",
+        "credentials.tsv",
+        "config/SECRETS.TsV",
         "Credentials-prod.YML",
         "config/secrets.yml",
         "client_secret_1.json",

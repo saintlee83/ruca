@@ -1,5 +1,6 @@
 //! A detached worker has no parent terminal cursor to inherit. Open the system ConPTY
 //! with its standard flags and attach the exact executable selected by the caller.
+pub(super) mod view;
 use portable_pty::{ExitStatus, PtySize};
 use std::{
     ffi::OsStr,

@@ -1,5 +1,7 @@
 //! The records of a workspace's terminals, which go with the workspace.
 use super::*;
+mod earlier;
+pub use earlier::Earlier;
 use ruca_workspace::{canonical_path, simplified_path};
 
 /// Stands before the ID in the name of a record on its way out. Nobody reads one.
@@ -52,10 +54,8 @@ impl Store {
     /// automation or a paired device.
     fn is_plain_terminal_of(&self, info: &Info) -> io::Result<bool> {
         let session = self.open(info.id)?;
-        for table in ["terminal_chat", "followed_agent", "approved_start"] {
-            if session.db.table_exists(None, table).map_err(db_err)? {
-                return Ok(false);
-            }
+        if !plain(&session)? {
+            return Ok(false);
         }
         let folder = control::open_directory(&info.cwd)?;
         let bound = session.activity_binding(&folder)?;
@@ -79,14 +79,19 @@ impl Store {
         // Nobody can mention one that has ended. A message since the confirmation could.
         let used = self.chats()?.terminals_in_use(&ended)?;
         for id in ended.iter().filter(|id| !used.contains(id)) {
-            if let Err(e) = self.delete_record(*id, until) {
+            if let Err(e) = self.delete_record(*id, until, |from, to| fs::rename(from, to)) {
                 trouble.get_or_insert(e);
             }
         }
         trouble.map_or(Ok(()), Err)
     }
 
-    fn delete_record(&self, id: Uuid, until: Instant) -> io::Result<()> {
+    fn delete_record(
+        &self,
+        id: Uuid,
+        until: Instant,
+        move_away: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let folder = self.root.join(id.to_string());
         private::existing_directory(&folder)?;
         let owner = fs::File::options()
@@ -108,9 +113,12 @@ impl Store {
         drop(owner);
         // At once, so that nobody meets half a record.
         let gone = self.root.join(format!("{GONE}{id}"));
-        while let Err(e) = fs::rename(&folder, &gone) {
+        while let Err(e) = move_away(&folder, &gone) {
             // Windows lets no folder go while someone reads a file in it.
-            if !cfg!(windows) || Instant::now() >= until {
+            if !cfg!(windows)
+                || Instant::now() >= until
+                || !matches!(e.raw_os_error(), Some(5 | 32 | 33))
+            {
                 return Err(e);
             }
             thread::sleep(Duration::from_millis(20));
@@ -122,6 +130,15 @@ impl Store {
             done => done,
         }
     }
+}
+
+fn plain(session: &Session) -> io::Result<bool> {
+    for table in ["terminal_chat", "followed_agent", "approved_start"] {
+        if session.db.table_exists(None, table).map_err(db_err)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn size(folder: &Path) -> u64 {

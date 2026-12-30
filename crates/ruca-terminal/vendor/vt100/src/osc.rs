@@ -165,3 +165,43 @@ pub fn normalize_osc_terminators(bytes: &[u8]) -> Cow<'_, [u8]> {
     }
     result
 }
+
+/// Printable characters and line feeds completed in `next`, continuing
+/// the same terminal stream as `before`. The parser retains any partial
+/// UTF-8 character and terminal command across the boundary.
+#[must_use]
+pub fn printed_after(before: &[u8], next: &[u8]) -> alloc::string::String {
+    struct Discard;
+    impl vte::Perform for Discard {}
+
+    struct Text(alloc::string::String);
+    impl vte::Perform for Text {
+        fn print(&mut self, c: char) {
+            self.0.push(c);
+        }
+
+        fn execute(&mut self, byte: u8) {
+            if byte == b'\n' {
+                self.0.push('\n');
+            }
+        }
+    }
+
+    let mut parser = vte::Parser::new();
+    let mut boundaries = Boundaries::default();
+    let mut text = Text(alloc::string::String::new());
+    parser.advance(&mut Discard, &boundaries.feed(before));
+    let normalized = boundaries.feed(next);
+    let mut rest = normalized.as_ref();
+    // Finish a split scalar without letting the decoder's four-byte
+    // scratch buffer also consume a following ASCII byte and UTF-8 lead.
+    for _ in 0..3 {
+        if !matches!(rest.first(), Some(0x80..=0xbf)) {
+            break;
+        }
+        parser.advance(&mut text, &rest[..1]);
+        rest = &rest[1..];
+    }
+    parser.advance(&mut text, rest);
+    text.0
+}

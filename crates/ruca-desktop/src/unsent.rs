@@ -103,7 +103,7 @@ impl Desktop {
             body += &format!("\n{} more", places.len() - SHOWN);
         }
         let action = match self.next {
-            Some(Navigation::Close | Navigation::Quit) => "Quit Anyway",
+            Some(Navigation::Close | Navigation::Quit | Navigation::QuitAll(_)) => "Quit Anyway",
             _ => "Restart Anyway",
         };
         controls::confirm_always(ctx, "unsent-text", "Unsent Text", &body, action)

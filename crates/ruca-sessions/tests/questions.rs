@@ -326,6 +326,32 @@ fn only_a_provider_killed_from_outside_counts_as_cut_off() -> io::Result<()> {
 }
 
 #[test]
+fn refusing_the_first_answer_also_rolls_back_its_new_session() -> io::Result<()> {
+    let f = Fixture::new()?;
+    // Simulate a failed answer write in the private test database. A reader
+    // must never find a new provider thread with the first response missing.
+    let db = rusqlite::Connection::open(f.profile.join("sessions/chats.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_answer BEFORE UPDATE OF answer ON turns WHEN NEW.answer='So far'
+         BEGIN SELECT RAISE(ABORT,'test answer write failure'); END;",
+    )
+    .unwrap();
+    f.send("ended")?;
+    let stopped = f.settled()?;
+    assert_eq!(stopped.state, "failed");
+    assert!(
+        stopped
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("test answer write failure")),
+        "{stopped:?}"
+    );
+    assert!(stopped.answer.is_empty());
+    assert_eq!(f.chats.thread(f.chat)?, None);
+    Ok(())
+}
+
+#[test]
 fn a_first_turn_keeps_its_session_however_it_ends_after_a_response() -> io::Result<()> {
     for (mode, state, offered) in [
         ("provider-killed", "interrupted", 1),

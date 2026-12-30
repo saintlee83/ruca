@@ -129,7 +129,14 @@ impl Live {
                     let room = THOUGHTS.saturating_sub(thought.words.len());
                     thought.words.push_str(start(&more.words, room));
                 }
-                thought => *thought = Some(more.clone()),
+                thought => {
+                    *thought = Some(Thought {
+                        words: start(&more.words, THOUGHTS).to_owned(),
+                        id: more.id.clone(),
+                        after: more.after,
+                        started_ms: more.started_ms,
+                    });
+                }
             },
             Op::Printed { id, text, anew } => {
                 self.printed.retain(|(known, _)| !anew || known != id);
@@ -365,6 +372,7 @@ pub(super) fn unknown(failed: &io::Error) -> bool {
 struct State {
     live: Live,
     new: Vec<Op>,
+    queued: usize,
     /// Everything has to be written again.
     whole: bool,
     over: bool,
@@ -384,6 +392,23 @@ impl Shared {
     fn tell(&self, op: Op) {
         let mut state = self.state();
         state.live.apply(&op);
+        // A busy writer can miss several beats. Bound all pending text, including
+        // messages and thoughts that have already filled their live previews.
+        // The snapshot includes this entire batch even on the final write.
+        let bytes = match &op {
+            Op::Message(id, text) | Op::Printed { id, text, .. } => id.len() + text.len(),
+            Op::Thought(thought) => thought.id.len() + thought.words.len(),
+            Op::Kept { gone, .. } => gone.iter().map(String::len).sum(),
+            Op::All(_) => PRINTED + 1,
+        };
+        state.queued = state.queued.saturating_add(bytes);
+        if state.whole || state.queued > PRINTED || state.new.len() >= 1024 {
+            state.new.clear();
+            state.whole = true;
+            drop(state);
+            self.changed.notify_all();
+            return;
+        }
         match (state.new.last_mut(), op) {
             (Some(Op::Message(id, text)), Op::Message(same, more)) if *id == same => {
                 text.push_str(&more);
@@ -402,15 +427,6 @@ impl Shared {
                 thought.words.push_str(&more.words);
             }
             (_, op) => state.new.push(op),
-        }
-        // A command can print without an end, faster than it is written.
-        let new = state.new.iter().map(|op| match op {
-            Op::Printed { text, .. } => text.len(),
-            _ => 0,
-        });
-        if new.sum::<usize>() > PRINTED {
-            state.new.clear();
-            state.whole = true;
         }
         drop(state);
         self.changed.notify_all();
@@ -449,6 +465,7 @@ fn write(shared: &Shared, path: &Path) {
             return;
         }
         let new = std::mem::take(&mut state.new);
+        state.queued = 0;
         let whole = std::mem::take(&mut state.whole);
         let most = LONG.max(4 * state.live.size() as u64);
         let known = file.take().filter(|(_, long)| !whole && *long < most);

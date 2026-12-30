@@ -374,3 +374,63 @@ fn without_a_shell() -> io::Result<()> {
     assert_eq!(agent().as_deref(), Some("/agent".as_ref()));
     Ok(())
 }
+
+/// Exercise the real worker with a synthetic shell in a disposable profile.
+/// The script deliberately prints the supplied value like a verbose build.
+#[test]
+fn project_shell_masks_its_output_before_the_journal_and_declines_paired_control() -> io::Result<()>
+{
+    const FIXTURE: &str = "RUCA_PROJECT_SHELL_FIXTURE";
+    let dir = env::current_dir()?;
+    if env::var_os(FIXTURE).as_deref() == Some(dir.as_os_str()) {
+        let profile = dir.join("state");
+        let store = Store::at(&profile)?;
+        let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let terminal =
+            store.start_project_shell(&dir, &[("SAMPLE_TOKEN".into(), SECRET.into())], worker)?;
+        if let Err(e) = terminal.wait_stopped(Instant::now() + Duration::from_secs(30)) {
+            terminal.stop()?;
+            return Err(e);
+        }
+        assert_eq!(terminal.info()?.exit_code, Some(0));
+        let text = ruca_sessions::plain_transcript(&terminal.transcript()?);
+        assert!(text.contains("received [hidden]"));
+        assert!(!text.contains(SECRET));
+        let root = ruca_sessions::control::open_directory(&dir)?;
+        assert_eq!(terminal.launch_directory_matches(&root)?, Some(false));
+        drop(terminal);
+        drop(store);
+        assert!(!stored(&profile)?);
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let shell = root.join("project-fixture");
+    fs::write(
+        &shell,
+        "#!/bin/sh\nprintf 'received %s\\n' \"$SAMPLE_TOKEN\"\n",
+    )?;
+    program::executable(&shell)?;
+    let output = Command::new(env::current_exe()?)
+        .env_clear()
+        .env(FIXTURE, &root)
+        .env("HOME", &root)
+        .env("SHELL", &shell)
+        .env("RUCA_HOME", root.join("state"))
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&root)
+        .args([
+            "--exact",
+            "project_shell_masks_its_output_before_the_journal_and_declines_paired_control",
+            "--nocapture",
+        ])
+        .output()?;
+    let combined = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&combined);
+    assert!(!text.contains(SECRET));
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{text}"
+    );
+    Ok(())
+}

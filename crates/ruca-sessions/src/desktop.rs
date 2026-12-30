@@ -73,6 +73,19 @@ pub enum Command {
         title: Option<String>,
         argv: Vec<OsString>,
     },
+    /// Open a new pane in the same tab as this terminal without taking focus.
+    Split {
+        worktree: PathBuf,
+        terminal: Uuid,
+        down: bool,
+        title: Option<String>,
+        argv: Vec<OsString>,
+    },
+    /// Select a specific terminal by its stable ID.
+    Switch {
+        worktree: PathBuf,
+        terminal: Uuid,
+    },
     /// Tell the terminals in the tabs of a workspace.
     List {
         worktree: PathBuf,

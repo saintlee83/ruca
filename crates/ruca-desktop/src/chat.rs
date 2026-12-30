@@ -1520,6 +1520,12 @@ impl Chat {
                                     retry = true;
                                 }
                             });
+                            let why=e.to_ascii_lowercase();
+                            if ["not installed","command not found","executable not found","no such file or directory"].iter().any(|s|why.contains(s)) {
+                                crate::settings::install::chat_button(ui,self.provider,false);
+                            } else if ["out of date","newer version","update the cli","upgrade","or later"].iter().any(|s|why.contains(s)) {
+                                crate::settings::install::chat_button(ui,self.provider,true);
+                            }
                             if more && self.error_details {
                                 egui::ScrollArea::vertical()
                                     .id_salt("composer-error")

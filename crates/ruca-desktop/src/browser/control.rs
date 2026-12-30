@@ -31,9 +31,11 @@ pub(super) fn opening(url: &super::Url, folder: Option<&std::path::Path>) -> io:
 }
 
 pub(super) fn read_opening(mut input: impl BufRead) -> io::Result<(String, Option<String>)> {
-    let mut line = || -> io::Result<String> {
+    let mut line = || -> io::Result<Option<String>> {
         let mut text = String::new();
-        (&mut input).take(8194).read_line(&mut text)?;
+        if (&mut input).take(8194).read_line(&mut text)? == 0 {
+            return Ok(None);
+        }
         if !text.ends_with('\n') {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -44,11 +46,18 @@ pub(super) fn read_opening(mut input: impl BufRead) -> io::Result<(String, Optio
         if text.len() > 8192 || text.contains('\r') {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(text)
+        Ok(Some(text))
     };
-    let url = line()?;
-    let root = line()?;
-    Ok((url, (!root.is_empty()).then_some(root)))
+    let url = line()?.ok_or(io::ErrorKind::InvalidInput)?;
+    // Older browser launchers close stdin after a single terminated web URL.
+    // Only a clean EOF can stand in for an empty folder line. A local preview
+    // must still receive its explicit workspace, and partial lines are invalid.
+    let folder = match line()? {
+        Some(root) => (!root.is_empty()).then_some(root),
+        None if address(&url).is_ok() => None,
+        None => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    Ok((url, folder))
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]

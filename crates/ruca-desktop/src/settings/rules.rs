@@ -170,6 +170,10 @@ const FOR_ALL: &[(&str, &str)] = &[
     (RECIPES, "source control ai instructions prompt template"),
     ("Formatter command", "format on save program"),
     ("Project icon", "color emoji"),
+    (
+        super::project_secrets::TITLE,
+        "environment variables group credentials terminal",
+    ),
 ];
 const FOR_GIT: &[(&str, &str)] = &[
     (DRAFT, "pull request defaults hosted review"),
@@ -229,6 +233,7 @@ pub(crate) fn found(wanted: &str) -> Vec<(For, &'static str)> {
 /// The rules on a project's page, saved with it.
 #[derive(Clone, Default)]
 pub(crate) struct Editor {
+    pub(super) secrets: super::project_secrets::Editor,
     rules: Rules,
     dirty: bool,
     pub(super) archive: Script,

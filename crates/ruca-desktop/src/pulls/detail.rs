@@ -51,7 +51,10 @@ impl Detail {
         self.conversation.collect(ctx);
         self.files.collect(ctx);
         self.runs.collect();
-        self.conversation.settled() && self.files.settled() && self.runs.settled()
+        !self.stack.actions.pending()
+            && self.conversation.settled()
+            && self.files.settled()
+            && self.runs.settled()
     }
 
     pub fn new(header: Header, tab: Tab) -> Self {

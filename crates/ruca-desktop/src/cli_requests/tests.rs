@@ -61,7 +61,7 @@ fn position(h: &Harness, workspace: &Path, path: &str) -> Option<SourcePosition>
 }
 
 /// A record of a session whose start failed, so nothing runs.
-fn pane(app: &Desktop, cwd: &Path) -> io::Result<Terminal> {
+pub(super) fn pane(app: &Desktop, cwd: &Path) -> io::Result<Terminal> {
     let before = app.sessions.list()?;
     assert!(app.sessions.start(cwd, &[], cwd).is_err());
     let info = app.sessions.list()?;

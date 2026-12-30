@@ -977,3 +977,40 @@ fn a_worktree_with_a_submodule_goes_once_what_is_lost_with_it_was_named() -> io:
     assert!(!path.exists());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn earlier_output_names_the_workspace_and_requires_a_separate_confirmation() -> io::Result<()> {
+    use crate::sidebar::records::tests::Terminal;
+    let root = tempfile::tempdir()?;
+    let (mut h, paths) = worktrees(root.path(), &[])?;
+    let topic = &paths["topic"];
+    let ended = Terminal::start(&h, topic, false)?;
+    let away = topic.with_file_name("moved");
+    fs::rename(topic, &away)?;
+    review(&mut h);
+    let review = format!("Review output for {}", topic.display());
+    press(&mut h, "Review saved output from missing workspaces…");
+    until(&mut h, |h| h.query_by_label(&review).is_some());
+    press(&mut h, &review);
+    until(&mut h, |h| {
+        h.query_by_label("Delete saved terminal output?").is_some()
+    });
+    assert!(says(&h, &topic.display().to_string()));
+    let delete = "Delete saved output";
+    assert!(h.get_by_label(delete).accesskit_node().is_disabled());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(ended.kept());
+    press(&mut h, &review);
+    until(&mut h, |h| {
+        h.query_by_label("Delete saved terminal output?").is_some()
+    });
+    press(&mut h, "I checked that this workspace was deleted");
+    h.run_steps(3);
+    press(&mut h, delete);
+    until(&mut h, |h| says(h, "Deleted saved output for"));
+    assert!(!ended.kept());
+    assert!(away.is_dir());
+    Ok(())
+}

@@ -270,7 +270,7 @@ impl Lifecycle {
             });
         let stacked = header.stacked();
         if can_merge && stacked {
-            hint = "In a stack. Merge it on GitHub, together with any open pull requests below it.";
+            hint = "Expand the stack on the pull request page to review and merge it together with the open pull requests below it.";
         }
         let mut can_merge = can_merge && !stacked;
         let no_method = self.methods().is_some_and(<[_]>::is_empty);
@@ -330,7 +330,7 @@ impl Lifecycle {
                         && controls::primary_button(ui, !header.stacked(), "Merge when ready")
                             .on_hover_text("Add this pull request to the GitHub merge queue")
                             .on_disabled_hover_text(
-                                "In a stack. Merge it on GitHub, together with any open pull requests below it.",
+                                "Expand the stack on the pull request page to review and merge it together with the open pull requests below it.",
                             )
                             .clicked()
                     {

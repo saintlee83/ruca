@@ -248,10 +248,12 @@ fn the_dialog_of_redo_still_looks_once_the_list_ended_or_a_part_is_done() -> io:
     redo(&mut h);
     let working = h.state().bin.clone();
     let bin = working.clone();
-    h.state_mut().bin = Arc::new(move |folder, path| match path.ends_with("notes") {
-        true => Err(io::Error::other("busy")),
-        false => bin(folder, path),
-    });
+    h.state_mut().bin = Arc::new(
+        move |folder, path, expected| match path.ends_with("notes") {
+            true => Err(io::Error::other("busy")),
+            false => bin(folder, path, expected),
+        },
+    );
     confirm(&mut h);
     assert!(error(&h).contains("busy"), "{}", error(&h));
     fs::write(dir.join("notes"), "and once more, longer")?;

@@ -66,6 +66,9 @@ impl Feed {
 }
 #[derive(Subcommand)]
 enum Action {
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    InstallSystemPackage,
     Check(Feed),
     /// Install, select and recover local versioned ruca backend tools.
     Runtime {
@@ -136,6 +139,8 @@ fn download(update: Update, directory: &Path) -> Result<PathBuf> {
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
+        #[cfg(target_os = "linux")]
+        Action::InstallSystemPackage => ruca_update::linux::install_from_stdin()?,
         Action::Runtime { root, operation } => match operation {
             RuntimeAction::Install(f) => {
                 let update = f.check(true)?;

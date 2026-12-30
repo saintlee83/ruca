@@ -4,17 +4,20 @@
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod mac;
+pub(crate) mod routes;
 pub(crate) mod sound;
 #[cfg(test)]
 mod test_button_tests;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(any(test, windows))]
+pub(crate) mod windows;
 
 use crate::{activity::ThreadKey, egui};
 use std::{path::PathBuf, sync::Mutex};
 
-/// The workspace and the pane or chat a notification is about. It stays in this process: what
-/// a notification hands back only says that it was clicked.
+/// A local destination. The operating system sees only an opaque ticket,
+/// and a recent target is kept in the profile for clicks on a later launch.
 pub(crate) type Target = (PathBuf, ThreadKey);
 
 /// The last click not followed yet, with its target when the notification has one.
@@ -39,7 +42,6 @@ thread_local! {
 
 /// Shows a notification, whose click leads to `target`. Best effort: on a machine without the
 /// platform's tool nothing is shown, and the dot on the tab still says what happened.
-// shortcut: macOS and Linux only; add Windows when its notifications are taken up.
 pub(crate) fn send(
     ctx: &egui::Context,
     title: &str,
@@ -82,9 +84,11 @@ pub(crate) fn send(
             }
         });
     }
+    #[cfg(all(windows, not(test)))]
+    windows::send(ctx, title, body, target);
     #[cfg(test)]
     SENT.with_borrow_mut(|sent| sent.push(body.to_owned()));
-    #[cfg(not(all(unix, not(test))))]
+    #[cfg(any(test, not(any(unix, windows))))]
     let _ = (ctx, title, body, sound, volume, target);
 }
 
@@ -156,6 +160,8 @@ fn notify_send(program: &std::ffi::OsStr, texts: &[String; 2], quiet: bool) -> b
 /// Orca's first notification on macOS, sent once so that the system asks for permission then.
 #[cfg(target_os = "macos")]
 pub(crate) fn introduce(ctx: &egui::Context, settings: &mut crate::state::Settings) {
+    #[cfg(not(test))]
+    mac::listen(ctx);
     if !settings.notifications || settings.notify_introduced || !mac::bundled() {
         return;
     }

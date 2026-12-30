@@ -238,6 +238,27 @@ impl Chats {
         Ok(notes(mentions))
     }
 
+    /// A reviewed record can only be moved away while no message or automation refers to it.
+    /// Serialize the final check with writers, after the terminal worker has let go of its lock.
+    pub(crate) fn when_unused(
+        &self,
+        id: Uuid,
+        take: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_err)?;
+        if !self.terminals_in_use(&[id])?.is_empty() {
+            return Err(invalid(
+                "Another message or automation now uses this terminal.",
+            ));
+        }
+        take()?;
+        tx.commit().map_err(db_err)
+    }
+
     /// Which of these terminals a message names, sent or still waiting, or a run of an automation
     /// works in.
     pub(crate) fn terminals_in_use(&self, ids: &[Uuid]) -> io::Result<Vec<Uuid>> {

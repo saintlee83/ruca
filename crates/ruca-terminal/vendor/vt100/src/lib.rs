@@ -68,7 +68,7 @@ mod term;
 pub use attrs::Color;
 pub use callbacks::Callbacks;
 pub use cell::Cell;
-pub use osc::normalize_osc_terminators;
+pub use osc::{normalize_osc_terminators, printed_after};
 pub use parser::Parser;
 pub use picture::{PictureCursor, PictureString, Strip, picture_rest};
 pub use screen::{

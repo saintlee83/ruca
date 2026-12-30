@@ -128,6 +128,8 @@ fn a_download_that_fails_or_is_cancelled_leaves_nothing_behind() -> Result<()> {
         },
         available: true,
         publisher: String::new(),
+        #[cfg(target_os = "linux")]
+        signed_manifest: Vec::new(),
     };
     let files = || fs::read_dir(dir.path()).unwrap().count();
     let store = |download: &Download, meanwhile: &dyn Fn() -> io::Result<()>| {

@@ -32,6 +32,7 @@ pub(crate) struct Integrations {
     gitlab: Quota,
     saving: Option<Job<Policy>>,
     save_error: Option<io::Error>,
+    webhooks: super::webhook_keys::Webhooks,
 }
 
 struct Snapshot {
@@ -333,6 +334,10 @@ impl Integrations {
 }
 
 impl Desktop {
+    pub(crate) fn finish_webhook_copy(&mut self) {
+        self.integrations.webhooks.finish();
+    }
+
     pub(super) fn integration_settings(&mut self, ui: &mut Ui) {
         let project = self
             .project
@@ -341,6 +346,7 @@ impl Desktop {
             .map(|p| p.path.as_path());
         let workspace = self.workspace.as_deref();
         let sign_in = self.integrations.show(ui, &self.store, workspace, project);
+        self.integrations.webhooks.show(ui, &self.sessions);
         if let Some(sign_in) = sign_in {
             self.sign_in_to_github(ui.ctx(), sign_in);
         }

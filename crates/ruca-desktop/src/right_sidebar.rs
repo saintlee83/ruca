@@ -1690,6 +1690,9 @@ impl Desktop {
             Some(SessionAsk::Transcript(row, Way::Chat)) => {
                 self.request_transcript_chat(ui.ctx(), workspace, &row);
             }
+            Some(SessionAsk::Transcript(row, Way::RemoveLog)) => {
+                self.review_transcript_removal(ui.ctx(), *row)
+            }
             Some(SessionAsk::Transcript(row, Way::Log)) => {
                 let title = row.title.clone();
                 self.agent_list.log = row.log.map(|log| Log::open(ui.ctx(), title, log));

@@ -10,6 +10,7 @@ use ruca_sessions::Uuid;
 use ruca_workspace::lineage::cleanup::{Evidence, Landed, Size};
 use std::sync::Arc;
 
+mod earlier;
 mod run;
 mod scan;
 use run::{Chosen, Confirm, Run, State};
@@ -228,6 +229,7 @@ impl Pick {
 #[derive(Default)]
 pub(crate) struct Cleanup {
     open: bool,
+    earlier: Option<earlier::Output>,
     pick: Option<Pick>,
     confirm: Option<Confirm>,
     run: Option<Run>,
@@ -236,9 +238,11 @@ pub(crate) struct Cleanup {
 impl Cleanup {
     /// Whether a worktree is being deleted right now.
     pub(crate) fn deleting(&self) -> bool {
-        self.run
-            .as_ref()
-            .is_some_and(|run| run.deleting().is_some())
+        self.earlier.as_ref().is_some_and(earlier::Output::busy)
+            || self
+                .run
+                .as_ref()
+                .is_some_and(|run| run.deleting().is_some())
     }
 
     /// Whether it goes by the worktrees as it has shown them.
@@ -303,6 +307,9 @@ impl Cleanup {
 
 /// What a click in the dialog asks for.
 enum Asked {
+    ShowOutput,
+    BackOutput,
+    DeleteOutput,
     Close,
     Refresh,
     Confirm,
@@ -394,6 +401,25 @@ impl Desktop {
             Some(Asked::Done) => self.cleanup = Cleanup::default(),
             Some(Asked::Branch(path)) => self.ask_about_branch(path),
             Some(Asked::Refresh) => self.scan_cleanup(ctx, None),
+            Some(Asked::ShowOutput) => {
+                self.cleanup.earlier = Some(earlier::Output::read(ctx, self))
+            }
+            Some(Asked::BackOutput)
+                if self
+                    .cleanup
+                    .earlier
+                    .as_mut()
+                    .is_some_and(earlier::Output::back) =>
+            {
+                self.cleanup.earlier = None;
+            }
+            Some(Asked::BackOutput) => (),
+            Some(Asked::DeleteOutput) => {
+                let owners = self.terminal_owners();
+                if let Some(output) = &mut self.cleanup.earlier {
+                    output.delete(ctx, self.sessions.clone(), owners);
+                }
+            }
             Some(Asked::Confirm) => {
                 let rows = self.cleanup.pick.iter().flat_map(|pick| &pick.rows);
                 let chosen = rows.filter(|row| row.chosen).map(|row| Chosen {
@@ -589,7 +615,9 @@ impl Desktop {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 // What the fixed parts leave of Orca's 720 points.
                 let height = (screen.height() * 0.9).min(720.0) - 40.0;
-                asked = if let Some(run) = &self.cleanup.run {
+                asked = if let Some(output) = &mut self.cleanup.earlier {
+                    output.show(ui, height)
+                } else if let Some(run) = &self.cleanup.run {
                     run_step(ui, run, height)
                 } else if let Some(confirm) = &mut self.cleanup.confirm {
                     confirm_step(ui, confirm, height)
@@ -600,6 +628,9 @@ impl Desktop {
                 };
             });
         if asked.is_none() && modal.should_close() {
+            if self.cleanup.earlier.is_some() {
+                return Some(Asked::BackOutput);
+            }
             asked = Some(match (&self.cleanup.run, &self.cleanup.confirm) {
                 (Some(run), _) if run.finished() => Asked::Done,
                 (None, Some(_)) => Asked::Back,
@@ -676,6 +707,13 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
             }
         },
     );
+    if pick.only.is_none()
+        && ui
+            .link("Review saved output from missing workspaces…")
+            .clicked()
+    {
+        asked = Some(Asked::ShowOutput);
+    }
     let query = pick.query.trim().to_lowercase();
     let found: Vec<usize> = (0..pick.rows.len())
         .filter(|at| pick.rows[*at].search.contains(&query))

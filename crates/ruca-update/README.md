@@ -1,6 +1,10 @@
 # Signed desktop releases
 
-`ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. Existing files and the installed application are preserved. Only the user's download action stores an installer.
+`ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. The download command preserves existing files and the installed application. The desktop can also stage a verified package when the owner enables automatic downloads and the running build has a built-in publisher. Installation requires a separate review and confirmation. For the platform requirements, see [Installers and updates](../../docs/usage.md#installers-and-updates).
+
+On macOS the desktop can replace the app from a DMG, ZIP or the standard single-component Ruca PKG. For a PKG the desktop checks the bytes while copying to an anonymous file and extracts the app from that file under the current user. It checks the bundle identifier, version and code signature before swapping. Package scripts and installer receipts require a separate manual installation.
+
+For DEB and RPM installations the desktop calls the installed `/usr/lib/ruca/ruca-update` through [pkexec](https://polkit.pages.freedesktop.org/polkit/pkexec.1.html) with the session's graphical authentication agent. The helper receives the signed release and installer bytes over standard input. It verifies the release against its own built-in publisher and stages the matching package under `/var/lib` in a private directory owned by root. The directory lasts until the package manager exits. Manual downloads and AppImage updates do not require polkit.
 
 The desktop offers **Software updates** when it knows a source, which it has from one of two places:
 

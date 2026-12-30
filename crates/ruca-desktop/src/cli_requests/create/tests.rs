@@ -27,6 +27,75 @@ fn the_command_is_always_in_the_name() {
     assert_eq!(long.chars().count(), TITLE_LIMIT + 1);
 }
 
+#[test]
+fn a_split_discovered_while_loading_is_placed_only_once() -> std::io::Result<()> {
+    use crate::cli_requests::tests::{front, owned, pane};
+    for (down, child_first, target_present) in [
+        (true, true, true),
+        (false, false, true),
+        (true, false, false),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (mut h, workspace) = owned(root.path())?;
+        h.state_mut().fill_all_now();
+        let before = front(&h, &workspace);
+        let app = h.state_mut();
+        let project = project_of(&app.store, &workspace)?;
+        // Simulate the two attachments without depending on worker timing.
+        let mut parent = pane(app, &workspace)?;
+        let target = parent.id();
+        parent.expanded = true;
+        let mut terminal = pane(app, &workspace)?;
+        let id = terminal.id();
+        let argv = [OsString::from("example"), OsString::from("two words")];
+        terminal.started_with(&argv);
+        let mut found = Terminal::attach(app.sessions.open(id)?)?;
+        found.unseen = true;
+        found.defer_focus();
+        let tabs = app.benches.get_mut(&workspace).unwrap();
+        let count = tabs.list.len();
+        let mut inserted = vec![Tab::Terminal(Split::Leaf(found))];
+        if target_present {
+            inserted.insert(usize::from(child_first), Tab::Terminal(Split::Leaf(parent)));
+        }
+        tabs.list.extend(inserted);
+        let done = app
+            .show_created(Created {
+                project,
+                workspace: workspace.clone(),
+                terminal,
+                name: Some("CLI program".into()),
+                beside: Some((target, down)),
+            })
+            .unwrap();
+        assert_eq!(done.terminal, Some(id));
+        assert_eq!(done.message.contains("separate tab"), !target_present);
+        let tabs = &app.benches[&workspace];
+        assert_eq!(tabs.list.len(), count + 1);
+        assert_eq!(tabs.front().unwrap().key(), before);
+        assert!(tabs.closed.is_empty());
+        let Tab::Terminal(tree) = &tabs.list[count] else {
+            panic!()
+        };
+        let leaves = tree.leaves();
+        let child = leaves.last().unwrap();
+        assert_eq!(child.id(), id);
+        assert_eq!(child.name.as_deref(), Some("CLI program"));
+        assert!(child.unseen);
+        assert_eq!(child.restart_argv(&[]), argv);
+        assert!(!child.grabs_focus());
+        if target_present {
+            assert!(matches!(tree, Split::Branch { down: axis, .. } if *axis == down));
+            assert_eq!(leaves.len(), 2);
+            assert_eq!(leaves[0].id(), target);
+            assert!(!leaves[0].expanded);
+        } else {
+            assert_eq!(leaves.len(), 1);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 mod started {
     use super::*;
@@ -53,6 +122,46 @@ mod started {
                 .map(Into::into)
                 .into(),
         }
+    }
+
+    #[test]
+    fn a_split_stays_behind_until_the_requested_pane_is_selected() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, workspace) = owned(root.path())?;
+        let sessions = h.state().sessions.clone();
+        let _stop = Stop(sessions.clone());
+        let shown = front(&h, &workspace);
+        let first = request(&mut h, create(&workspace, None))
+            .unwrap()
+            .terminal
+            .unwrap();
+        let split = |id| Command::Split {
+            worktree: workspace.clone(),
+            terminal: id,
+            down: true,
+            title: None,
+            argv: vec!["/bin/sleep".into(), "60".into()],
+        };
+        let count = sessions.list()?.len();
+        assert!(request(&mut h, split(Uuid::new_v4())).is_err());
+        assert_eq!(sessions.list()?.len(), count);
+        let child = request(&mut h, split(first)).unwrap().terminal.unwrap();
+        assert_eq!(front(&h, &workspace), shown);
+        let selected = Command::Switch {
+            worktree: workspace.clone(),
+            terminal: child,
+        };
+        request(&mut h, selected).unwrap();
+        let Tab::Terminal(tree) = h.state().benches[&workspace].front().unwrap() else {
+            panic!()
+        };
+        assert!(matches!(tree, Split::Branch { down: true, .. }));
+        assert_eq!(
+            tree.leaves().iter().map(|p| p.id()).collect::<Vec<_>>(),
+            [first, child]
+        );
+        assert!(tree.leaves()[1].grabs_focus());
+        Ok(())
     }
 
     #[test]

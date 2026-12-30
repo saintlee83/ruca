@@ -21,7 +21,7 @@ vt100 = { path = "vendor/vt100", version = "=0.18.1", optional = true }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_Security", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading", "Win32_Security", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
 tempfile.workspace = true

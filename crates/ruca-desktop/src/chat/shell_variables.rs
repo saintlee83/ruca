@@ -14,6 +14,8 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
     let mut draft: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let mut changed = false;
     let name = draft.trim().to_owned();
+    #[cfg(windows)]
+    let name = name.to_ascii_uppercase();
     let reserved = shell_env::is_reserved(&name);
     let can_add = shell_env::is_name(&name) && !reserved;
     ui.horizontal(|ui| {
@@ -59,6 +61,26 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
             changed = true;
         }
     }
+    if shell_env::status() == Status::Read {
+        ui.collapsing("Review exported variables…", |ui| {
+            quiet(ui, "Review these names before sharing. An agent and the commands it runs can use every value you select, including passwords. Exports added later stay private.");
+            let choices = shell_env::exported_names();
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                for key in choices {
+                    let matches = |saved: &String| if cfg!(windows) { saved.eq_ignore_ascii_case(&key) } else { saved == &key };
+                    let mut checked = names.iter().any(matches);
+                    if ui.checkbox(&mut checked, &key).changed() {
+                        if checked {
+                            names.push(key);
+                        } else {
+                            names.retain(|saved| !matches(saved));
+                        }
+                        changed = true;
+                    }
+                }
+            });
+        });
+    }
     if changed {
         shell_env::choose(names);
     }
@@ -66,6 +88,12 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
         ui,
         "Ruca finds and starts agents, editors, formatters and Git’s helpers with the shell’s PATH, and agents in terminals too. Chats always get PATH, locale and SSH_AUTH_SOCK. Applies from the next message, in chats and automations that this window starts. Work started by the ruca command or a remote host does not get them. Chats with an account of their own and tasks handed to another bot get only PATH and locale. Ruca saves the names, never the values.",
     );
+    if cfg!(windows) {
+        quiet(
+            ui,
+            "Read PowerShell runs your Windows PowerShell profile now, including its commands. This applies to this window until you close it. Windows already supplies your usual environment.",
+        );
+    }
     ui.horizontal_wrapped(|ui| {
         let status = shell_env::status();
         match status {
@@ -92,8 +120,8 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
             }
         }
         if ui
-            .add_enabled(status != Status::Reading, egui::Button::new("Read shell again"))
-            .on_hover_text("Picks up a changed shell profile. Ruca reads it once, when it starts.")
+            .add_enabled(status != Status::Reading, egui::Button::new(if cfg!(windows) { "Read PowerShell" } else { "Read shell again" }))
+            .on_hover_text("Reads your current shell profile.")
             .clicked()
         {
             let ctx = ui.ctx().clone();

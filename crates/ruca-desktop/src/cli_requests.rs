@@ -304,11 +304,34 @@ impl Desktop {
                         );
                         continue;
                     }
+                    Ok(Command::Split {
+                        worktree,
+                        terminal,
+                        down,
+                        title,
+                        argv,
+                    }) => {
+                        match self.create_from_cli(
+                            ctx,
+                            worktree,
+                            title,
+                            argv,
+                            Some((terminal, down)),
+                        ) {
+                            Err(why) => (id, Err(why)),
+                            Ok(job) => {
+                                if let Some(instance) = &mut self.instance {
+                                    instance.commands.checking = Some((id, job));
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     Ok(Command::Create {
                         worktree,
                         title,
                         argv,
-                    }) => match self.create_from_cli(ctx, worktree, title, argv) {
+                    }) => match self.create_from_cli(ctx, worktree, title, argv, None) {
                         Err(why) => (id, Err(why)),
                         Ok(job) => {
                             if let Some(instance) = &mut self.instance {
@@ -344,7 +367,11 @@ impl Desktop {
 
     /// Whether a dialog waits for an answer that a jump elsewhere would lose or change.
     pub(crate) fn asking(&self) -> bool {
-        self.next.is_some()
+        self.agent_list.removal.is_some()
+            || self.floating.needs_answer()
+            || self.quit_all.open()
+            || self.updates.installing()
+            || self.next.is_some()
             || self.closing.is_some()
             || self.form.is_some()
             || self.prompt.is_some()
@@ -551,6 +578,8 @@ impl Desktop {
             | Command::SetPaneTitle { pane, .. } => pane.clone(),
             Command::CloseAll { worktree } => Pane::ActiveIn(worktree.clone()),
             Command::Show
+            | Command::Switch { .. }
+            | Command::Split { .. }
             | Command::OpenFile { .. }
             | Command::OpenDiff { .. }
             | Command::Create { .. }
@@ -631,8 +660,31 @@ impl Desktop {
             Command::OpenFile { .. }
             | Command::OpenDiff { .. }
             | Command::Create { .. }
+            | Command::Split { .. }
             | Command::RunAutomation { .. } => {
                 unreachable!()
+            }
+            Command::Switch { worktree, terminal } => {
+                if self.asking() || self.deletes(&worktree) {
+                    return Err(
+                        "Ruca is busy with another request. Try again after it finishes.".into(),
+                    );
+                }
+                if !self
+                    .terminals_of(&worktree)
+                    .iter()
+                    .any(|p| p.id == terminal)
+                {
+                    return Err(missing(&Pane::Terminal(terminal)));
+                }
+                if self.workspace.as_ref() != Some(&worktree)
+                    && (self.has_edits() || self.listed_owner(&worktree).is_none())
+                {
+                    return Err("Open that workspace in Ruca first. Unsaved changes and unavailable workspaces require your attention.".into());
+                }
+                self.open_thread(worktree, crate::activity::ThreadKey::Terminal(terminal));
+                bring_forward(ctx);
+                (format!("Requested terminal {terminal}."), Some(terminal))
             }
             Command::List { worktree } => {
                 return Ok(Done {

@@ -4,6 +4,7 @@ mod agent_docs;
 pub(crate) mod fork_sync;
 mod general;
 mod github_sign_in;
+pub(crate) mod install;
 mod integrations;
 #[cfg(test)]
 mod jira_case;
@@ -11,11 +12,13 @@ mod layout;
 pub(crate) mod mcp;
 mod panes;
 pub(crate) mod project;
+pub(crate) mod project_secrets;
 pub(crate) mod rules;
 pub(crate) mod scripts;
 mod scrollback;
 pub(crate) mod setup;
 mod visit;
+mod webhook_keys;
 pub(crate) mod worktree_base;
 pub(crate) mod worktree_location;
 use crate::Desktop;
@@ -193,6 +196,7 @@ impl Pane {
                 "Linear",
                 "Jira",
                 "PR check frequency",
+                webhook_keys::LABEL,
             ],
             Self::General => general::ENTRIES,
             Self::Agents => &[
@@ -229,7 +233,6 @@ impl Pane {
                 crate::chat::behavior::LINK_PREVIEWS,
                 crate::chat::behavior::MARKDOWN,
                 crate::chat::behavior::CONTINUE,
-                #[cfg(not(windows))]
                 crate::chat::shell_variables::LABEL,
             ],
             Self::Bots => &[
@@ -977,6 +980,13 @@ impl Desktop {
             page.own.show_issue(ui);
         }
         page.own.show_group(ui);
+        let secret_launch = page.own.secrets.show(
+            ui,
+            &mut self.settings,
+            &page.project,
+            &self.groups,
+            workspace,
+        );
         let able = self.agents.iter().map(|a| a.id);
         let able: Vec<_> = able
             .filter(|id| crate::review::headless_args(id, None).is_some())
@@ -1023,6 +1033,9 @@ impl Desktop {
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
+        }
+        if let Some(grant) = secret_launch {
+            self.open_secret_terminal(ui.ctx(), grant);
         }
         if let Some(config) = config {
             self.open_file(ui.ctx(), config);
@@ -1339,13 +1352,10 @@ impl Desktop {
                 self.unsaved_file_settings(ui);
                 group(ui, "Behavior", |ui| {
                     crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
-                    // Windows gives an app the user's variables itself.
-                    if !cfg!(windows) {
-                        crate::chat::shell_variables::settings(
-                            ui,
-                            &mut self.settings.chat_shell_variables,
-                        );
-                    }
+                    crate::chat::shell_variables::settings(
+                        ui,
+                        &mut self.settings.chat_shell_variables,
+                    );
                 });
             }
             Pane::Git => self.git_settings(ui),
@@ -1375,6 +1385,15 @@ impl Desktop {
     ) -> Option<ShortcutChange> {
         let chords = &self.settings.shortcuts;
         let title = command.title();
+        if command == Command::SwitchInputSource && !cfg!(any(windows, target_os = "macos")) {
+            controls::rule(ui);
+            ui.label(RichText::new(title).size(13.5));
+            quiet(
+                ui,
+                "Use your system keyboard settings to switch input languages on this desktop.",
+            );
+            return None;
+        }
         let modified = shortcuts::modified(chords, command);
         let mut change = None;
         controls::rule(ui);
@@ -1692,6 +1711,7 @@ impl Desktop {
                 });
                 let header = egui::CollapsingHeader::new(RichText::new("Details").size(12.5));
                 controls::section(ui, header, ("agent-details", id), |ui| {
+                    install::button(ui, id, true);
                     quiet(
                         ui,
                         "Override the binary path or name, and edit the default launch arguments or environment for this agent.",
