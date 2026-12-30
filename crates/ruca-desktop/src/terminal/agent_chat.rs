@@ -34,6 +34,10 @@ pub(super) struct LinkedChat {
     turns: Arc<Vec<Turn>>,
     /// Reads the turns from the agent's own history.
     history: history::History,
+    /// Local turns to restore when the owner stops following Codex hooks.
+    local: Option<history::Shown>,
+    /// A known mismatch must survive disabling the hook that reported it.
+    needs_match: bool,
     /// The agent has said that this conversation is the one it has open, so that history is it.
     told: bool,
     /// The turns come from there, and not from what Ruca keeps of its own conversation.
@@ -56,6 +60,11 @@ pub(super) struct LinkedChat {
     live: String,
     revision: Option<u64>,
     draft: String,
+    /// A reviewed @ draft belongs to a specific hand-launched process and
+    /// conversation. Managed conversations are already bound by `source`.
+    recipient: Option<Report>,
+    /// A second review binds both the new target and the exact text shown.
+    reviewing: Option<(Report, String)>,
     composing: bool,
     /// The CLI owns these characters. Never clear or submit them from a
     /// different composer.
@@ -81,6 +90,8 @@ impl LinkedChat {
             visible: false,
             turns: Default::default(),
             history: Default::default(),
+            local: None,
+            needs_match: false,
             told: source.is_none(),
             source,
             own: false,
@@ -95,11 +106,41 @@ impl LinkedChat {
             live: String::new(),
             revision: None,
             draft: String::new(),
+            recipient: None,
+            reviewing: None,
             composing: false,
             terminal_input: false,
             scroll: None,
             error: None,
         })
+    }
+
+    /// Preserve local input without copying any of the transcript, Find
+    /// results, in-flight history reader or approval dialog to a new view.
+    fn take_draft(&mut self, earlier: &mut Self) {
+        self.draft = std::mem::take(&mut earlier.draft);
+        self.sent = earlier.sent.take();
+        self.recipient = earlier.recipient.take();
+    }
+
+    fn followed(&mut self, read: history::Shown) {
+        if self.provider == Provider::Codex && self.source.is_some() && !self.own {
+            // A new rollout may still contain only metadata. Once it has
+            // taken over, even an empty rollback is authoritative.
+            if read.turns.is_empty() && !self.turns.is_empty() {
+                return;
+            }
+            self.local = Some(history::Shown {
+                turns: std::mem::take(&mut self.turns),
+                earlier: self.earlier,
+            });
+        }
+        (self.turns, self.earlier, self.own) = (read.turns, read.earlier, true);
+        self.chat.changed();
+    }
+
+    fn detached_input(&self) -> bool {
+        self.source.is_none() && !self.told && (!self.draft.is_empty() || self.sent.is_some())
     }
 
     fn composer(&mut self, ui: &mut Ui, id: egui::Id, focus: bool, covered: bool) -> bool {
@@ -159,6 +200,9 @@ impl LinkedChat {
 
     /// Why the turns are not those of the agent's own history, or may be out of date.
     fn shortfall(&self) -> Option<String> {
+        if self.source.is_none() && !self.told {
+            return Some("Conversation tracking is off. Copy your unsent draft here.".into());
+        }
         if let Some(problem) = self.history.problem() {
             return Some(problem.to_owned());
         }
@@ -247,6 +291,13 @@ impl Terminal {
     pub(crate) fn switch_action(&self) -> Option<(Icon, &'static str)> {
         if self.chat_visible() {
             Some((Icon::Terminal, "Continue in terminal"))
+        } else if self
+            .linked_chat
+            .as_ref()
+            .is_some_and(|view| view.detached_input())
+            && self.told_chat().is_none()
+        {
+            Some((Icon::Chat, "Review unsent draft"))
         } else if !self.ended && (self.chat_source().is_some() || self.told_chat().is_some()) {
             Some((Icon::Chat, "Continue in chat"))
         } else {
@@ -289,6 +340,15 @@ impl Terminal {
         self.session.catch_up()?;
         self.poll();
         let Some(source) = self.chat_source() else {
+            if self.told_chat().is_none()
+                && let Some(view) = self
+                    .linked_chat
+                    .as_mut()
+                    .filter(|view| view.detached_input())
+            {
+                view.visible = true;
+                return Ok(());
+            }
             return self.show_told_chat();
         };
         self.check_not_left()?;
@@ -331,9 +391,9 @@ impl Terminal {
             .linked_chat
             .get_or_insert_with(|| LinkedChat::of(None, provider, thread.clone()));
         if (view.provider, &view.thread) != (provider, &thread) {
-            let (draft, sent) = (std::mem::take(&mut view.draft), view.sent.take());
-            *view = LinkedChat::of(None, provider, thread);
-            (view.draft, view.sent) = (draft, sent);
+            let mut next = LinkedChat::of(None, provider, thread);
+            next.take_draft(view);
+            *view = next;
         }
         view.error = None;
         view.read_only =
@@ -369,18 +429,25 @@ impl Terminal {
                 view.history
                     .follow(ctx, view.provider, &view.thread, view.works, busy)
         {
-            (view.turns, view.earlier, view.own) = (read.turns, read.earlier, true);
-            view.chat.changed();
+            view.followed(read);
         }
         if view.source.is_some() {
-            view.note = if elsewhere {
+            if here {
+                view.needs_match = false;
+            }
+            view.note = if view.needs_match {
+                Some((
+                    "Return to this session in the terminal and enable conversation tracking to confirm the destination before sending.",
+                    true,
+                ))
+            } else if elsewhere {
                 Some((ELSEWHERE, true))
             } else {
                 // The hooks tell of no request that was turned down, unlike Codex.
                 waits.then(|| (occupied.unwrap_or(ASKS), true))
             };
             // The first key or Enter of a message can allow what the agent asks for.
-            view.blocked = view.waits;
+            view.blocked = view.waits || view.needs_match;
         }
     }
 
@@ -394,9 +461,9 @@ impl Terminal {
         let elsewhere = self.running_agent() == Some(OPENCODE);
         let view = self.linked_chat.as_mut()?;
         view.terminal_input = line == Some(TypedLine::Typed);
-        if matches!(line, Some(TypedLine::Empty | TypedLine::Typed)) {
+        if matches!(line, Some(TypedLine::Empty | TypedLine::Typed)) && view.sent.take().is_some() {
             // The agent has it. What is held back later is another window's.
-            view.sent = None;
+            view.recipient = None;
         }
         if line == Some(TypedLine::Refused)
             && let Some(sent) = view.sent.take()
@@ -441,19 +508,55 @@ impl Terminal {
     }
 
     pub(super) fn forget_reported_codex(&mut self) {
-        if self
+        let changed = self.check_not_left().is_err();
+        let Some(previous) = self
             .linked_chat
-            .as_ref()
-            .is_some_and(|view| view.provider == Provider::Codex && view.told)
-        {
-            self.linked_chat = None;
+            .as_mut()
+            .filter(|view| view.provider == Provider::Codex && (view.told || changed))
+        else {
+            return;
+        };
+        // A managed CLI owns a durable Ruca link independent of the opt-in.
+        // A hand-launched Codex loses its ID and history. In the unusual case
+        // that an earlier CLI left a draft in this pane, retain only that input.
+        let mut next = match previous.source {
+            Some(source) => LinkedChat::new(source),
+            None if !previous.draft.is_empty() || previous.sent.is_some() => {
+                let mut local = LinkedChat::of(None, Provider::Codex, String::new());
+                local.told = false;
+                local.read_only = true;
+                local
+            }
+            None => {
+                self.linked_chat = None;
+                return;
+            }
+        };
+        if previous.source.is_some() {
+            next.needs_match = changed
+                || previous.needs_match
+                || previous.note.is_some_and(|(why, _)| why == ELSEWHERE);
+            next.blocked = next.needs_match || previous.waits;
+            if let Some(local) = previous.local.take() {
+                next.turns = local.turns;
+                next.earlier = local.earlier;
+            } else if !previous.own {
+                next.turns = std::mem::take(&mut previous.turns);
+                next.earlier = previous.earlier;
+            }
         }
+        next.visible = previous.visible;
+        next.terminal_input = previous.terminal_input;
+        next.composing = previous.composing;
+        next.take_draft(previous);
+        *previous = next;
     }
 
     pub(crate) fn hide_chat(&mut self) {
         if let Some(view) = self.linked_chat.as_mut() {
             view.visible = false;
             view.composing = false;
+            view.reviewing = None;
         }
     }
 
@@ -536,6 +639,9 @@ impl Terminal {
                     .unwrap_or(true);
             }
         }
+        let change = view.changed_recipient(agent.as_ref());
+        // Review only retargets the draft. A separate Send is always needed.
+        view.blocked |= change.is_some() || view.reviewing.is_some();
         let mut sent = String::new();
         let mut asked = None;
         let response = view
@@ -572,6 +678,7 @@ impl Terminal {
                             Err(error) => view.error = Some(error.to_string()),
                         }
                     }
+                    view.review_recipient(ui, id, change);
                     if view.terminal_input && !self.ended {
                         ui.label("Finish or cancel the current terminal input before sending a chat message.");
                     }

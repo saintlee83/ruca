@@ -776,6 +776,8 @@ Replace `<address>` with the address from the mention. Keep credentials out of c
 
 This command cannot start an agent, enter terminal input, attach a file, grant permission or change an account. An existing draft, pending input, an expired address or a changed session stops the request. Choose the recipient again for a new address.
 
+If you switch a terminal agent to another conversation after inserting a proposed draft, **Send** stays disabled. Return to the original session or choose **Review draft destination…**. Check both destinations and the text, then choose **Use draft here**. Sending it takes a separate click.
+
 #### Rewind a chat
 
 To take back a message in a chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation. What each agent needs for this, and what Gemini no longer knows afterwards, is listed below. Chats of bots, groups, automations and agent runs can't go back, nor can imported ones.
@@ -1248,6 +1250,8 @@ Ruca moves less if the system asks for that: with **Reduce motion** in the acces
 ### Follow a terminal conversation
 
 On macOS or Linux, turn on **Agent status hooks** to let a supported CLI identify its conversation. For Codex also enable **Follow Codex conversation names** in this profile and review any hook permissions Codex asks for. This setting is off by default. Codex can report that it is working or waiting without it.
+
+Turning off conversation tracking clears the history read from the reported Codex session. A terminal opened with **Continue in CLI** keeps its original chat and unsent text. A hand-launched session can offer **Review unsent draft** so you can copy any remaining text. If the agent has switched conversations, confirm the new destination before sending.
 
 Choose **Continue in chat** on the terminal and **Continue in terminal** to switch back. A Codex or Gemini session started by hand shows the last conversation its hooks reported. This view is read-only, as are reported conversations in automation terminals and older workers that cannot verify where input will go. Answer an agent's questions in the terminal when the chat directs you there.
 

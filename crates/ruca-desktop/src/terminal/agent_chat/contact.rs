@@ -4,6 +4,79 @@ use super::*;
 use crate::cli_requests::contact::{BUSY, STALE, TerminalKey};
 use ruca_sessions::agent_report::Reports;
 
+/// Status can change while the user edits the draft. Process, provider
+/// and conversation identify the recipient and must still match.
+fn recipient(mut report: Report) -> Report {
+    report.state = State::Idle;
+    report.failed = false;
+    report
+}
+
+impl LinkedChat {
+    pub(super) fn changed_recipient(&mut self, agent: Option<&Report>) -> Option<Report> {
+        if self.draft.is_empty() && self.sent.is_none() {
+            self.recipient = None;
+        }
+        if self.read_only || self.terminal_input || self.sent.is_some() || self.draft.is_empty() {
+            return None;
+        }
+        let before = self.recipient.as_ref()?;
+        let now = recipient(agent?.clone());
+        (before != &now).then_some(now)
+    }
+
+    pub(super) fn review_recipient(&mut self, ui: &mut Ui, id: egui::Id, changed: Option<Report>) {
+        let (Some(now), Some(previous)) = (changed, self.recipient.as_ref()) else {
+            self.reviewing = None;
+            return;
+        };
+        if self.draft.is_empty() {
+            self.reviewing = None;
+            return;
+        }
+        if self
+            .reviewing
+            .as_ref()
+            .is_some_and(|(target, text)| target != &now || text != &self.draft)
+        {
+            self.reviewing = None;
+        }
+        if ui.button("Review draft destination…").clicked() {
+            self.reviewing = Some((now, self.draft.clone()));
+        }
+        ui.weak("This draft was approved for another conversation or process. Return to it or review the new destination.");
+        let Some((next, text)) = &self.reviewing else {
+            return;
+        };
+        let describe = |report: &Report| {
+            format!(
+                "{} · {}",
+                report.agent,
+                report.conversation.as_deref().unwrap_or_default()
+            )
+        };
+        let body = format!(
+            "Approved for {}\nNow open {}\n\nMoving the draft does not send it.\n\n{text}",
+            describe(previous),
+            describe(next)
+        );
+        let key = format!("terminal-draft-destination-{id:?}");
+        if let Some(answer) = controls::confirm_always(
+            ui.ctx(),
+            &key,
+            "Use this draft in the new conversation?",
+            &body,
+            "Use draft here",
+        ) {
+            if matches!(answer, controls::Answer::Confirm { .. }) {
+                self.recipient = Some(next.clone());
+            }
+            self.reviewing = None;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 impl Terminal {
     pub(crate) fn contact_key(&self) -> Option<TerminalKey> {
         if self.ended {
@@ -107,6 +180,9 @@ impl Terminal {
         let view = self
             .linked_chat
             .get_or_insert_with(|| LinkedChat::of(None, key.provider, key.thread));
+        if key.source.is_none() {
+            view.recipient = key.report.map(recipient);
+        }
         view.draft = text;
         view.visible = true;
         view.revision = None;

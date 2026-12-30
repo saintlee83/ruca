@@ -302,23 +302,26 @@ impl Terminal {
     }
 
     pub(crate) fn follow_agent(&mut self, on: bool, codex_threads: bool) {
-        self.reported.on = on;
         let codex = on && codex_threads;
         self.session.follow_codex_threads(codex);
         if self.reported.codex_threads && !codex {
-            if self
+            // Preserve any warning about a different session before the
+            // corresponding report and its title are removed.
+            self.forget_reported_codex();
+            let codex_report = self
                 .reported
                 .report
                 .as_ref()
-                .is_some_and(|report| report.agent == TERMINAL_AGENT)
-            {
+                .is_some_and(|report| report.agent == TERMINAL_AGENT);
+            if codex_report {
                 self.reported.report = None;
-                if self.told.take().is_some() {
-                    self.session_title = None;
-                }
             }
-            self.forget_reported_codex();
+            if (codex_report || self.agent() == Some(TERMINAL_AGENT)) && self.told.take().is_some()
+            {
+                self.session_title = None;
+            }
         }
+        self.reported.on = on;
         self.reported.codex_threads = codex;
     }
 }
