@@ -127,15 +127,15 @@ fn a_skill_is_copied_after_its_scripts_are_named_and_removed_after_a_question() 
 }
 
 #[test]
-fn an_agent_that_takes_none_says_so() -> io::Result<()> {
+fn codex_shows_how_isolated_skills_are_loaded() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, one) = with_bot(root.path(), Provider::Codex)?;
     open(&mut h, one);
     shown(
         &mut h,
-        "Codex cannot be given skills for one bot. Scribe starts without them.",
+        "Codex loads these in a dedicated app-server for each turn. If it can’t load the skill folder with the selected permissions, the message stays unsent.",
     );
     shown(&mut h, "No skills of its own yet.");
-    assert!(h.query_by_label("Add skill from a folder…").is_none());
+    assert!(h.query_by_label("Add skill from a folder…").is_some());
     Ok(())
 }

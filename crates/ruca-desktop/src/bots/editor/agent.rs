@@ -137,7 +137,7 @@ impl Switch {
         }
         if !shown.automations.is_empty() {
             lines.push(format!(
-                "Turned off: “{}”. The extra arguments are for {old}. Change them in Automations, then turn it on again.",
+                "Turned off “{}”. Review the extra arguments or saved files for {new} in Automations before resuming.",
                 shown.automations.join("”, “")
             ));
         }

@@ -3,7 +3,7 @@
 use super::{
     Bot, Desktop, HOME, Uuid, Visit, catalog::Listed, controls, egui, visit::set_start_permission,
 };
-use crate::{activity::ThreadKey, job::Job, onboarding::named};
+use crate::{activity::ThreadKey, chat::attachments::Draft, job::Job, onboarding::named};
 use egui::RichText;
 use ruca_sessions::chat::Chats;
 use std::{
@@ -22,6 +22,7 @@ pub(super) struct HandOver {
     path: PathBuf,
     name: String,
     goal: String,
+    files: Draft,
     picked: Option<Uuid>,
     /// Each tried bot's request for a chat, kept so that trying again never starts two.
     requests: HashMap<Uuid, Uuid>,
@@ -32,7 +33,7 @@ pub(super) struct HandOver {
 
 impl HandOver {
     pub(super) fn unsent(&self, places: &mut Vec<String>) {
-        if !self.goal.trim().is_empty() {
+        if !self.goal.trim().is_empty() || !self.files.is_empty() {
             places.push(crate::unsent::titled("Goal for a bot", &self.name));
         }
     }
@@ -145,6 +146,14 @@ fn deliver(
     if current.cwd != bot.cwd {
         return Err(io::Error::other("This bot’s folder has moved."));
     }
+    if current.provider != bot.provider
+        || current.settings != bot.settings
+        || current.role.revision()? != bot.role.revision()?
+    {
+        return Err(io::Error::other(
+            "This bot changed. Check its current agent and permissions before handing over the workspace.",
+        ));
+    }
     if !workspace.is_dir() {
         return Err(io::Error::other(
             "This workspace’s folder is no longer there.",
@@ -154,6 +163,12 @@ fn deliver(
     let chat = chats.open_bot_thread(bot.id, &format!("Hand-over {request}"))?;
     if !chats.history(chat, None, 1)?.is_empty() {
         return Ok(chat);
+    }
+    let recipient = chats.info(chat)?;
+    if recipient.provider != current.provider || recipient.cwd != current.cwd {
+        return Err(io::Error::other(
+            "This chat belongs to an earlier bot configuration. Reopen Hand to bot.",
+        ));
     }
     set_start_permission(chats, &current, chat, permission)?;
     send(chats, chat, message)?;
@@ -166,6 +181,7 @@ impl HandOver {
             path,
             name,
             goal: String::new(),
+            files: Draft::default(),
             picked: None,
             requests: HashMap::new(),
             job: None,
@@ -178,6 +194,7 @@ impl HandOver {
         &mut self,
         ctx: &egui::Context,
         bots: &[&Listed],
+        sessions: &ruca_sessions::Store,
         agents: &[(&'static str, &'static str)],
     ) -> Option<Asked> {
         let busy = self.job.is_some();
@@ -229,7 +246,7 @@ impl HandOver {
                         });
                     let caption = "What should it do with this? (optional)";
                     let caption = ui.label(RichText::new(caption).weak().size(12.5));
-                    ui.add_enabled(
+                    let field = ui.add_enabled(
                         !busy,
                         egui::TextEdit::singleline(&mut self.goal)
                             .hint_text("e.g. get it merged by Friday")
@@ -237,6 +254,12 @@ impl HandOver {
                             .desired_width(f32::INFINITY),
                     )
                     .labelled_by(caption.id);
+                    ui.add_enabled_ui(!busy, |ui| {
+                        self.files.show(
+                            ui, sessions, &field, "this hand-over",
+                            "The bot’s new chat keeps a copy of each file. The bot can open it with its own tools.",
+                        );
+                    });
                     let message = message(&self.path, &self.name, &self.goal, agents);
                     if let Ok(message) = &message {
                         ui.collapsing("What the bot is told", |ui| {
@@ -255,7 +278,7 @@ impl HandOver {
                 ui.horizontal(|ui| {
                     let bot = bots.iter().find(|row| Some(row.bot.id) == self.picked);
                     let label = if busy { "Handing over…" } else { "Hand over" };
-                    if controls::primary_button(ui, !busy && bot.is_some(), label).clicked() {
+                    if controls::primary_button(ui, !busy && bot.is_some() && self.files.ready(), label).clicked() {
                         asked = bot.map(|row| Asked::Send(Box::new(row.bot.clone()), message));
                     }
                     if controls::ghost_button(ui, !busy, "Cancel").clicked() {
@@ -358,7 +381,7 @@ impl Desktop {
             })
             .map(|(_, agent, status)| (agent, status))
             .collect();
-        match dialog.show(ctx, &bots, &agents) {
+        match dialog.show(ctx, &bots, &self.sessions, &agents) {
             None => {}
             Some(Asked::Close) => return,
             Some(Asked::NewBot) => self.new_bot_for(dialog.path.clone(), &dialog.name, &agents),
@@ -369,12 +392,18 @@ impl Desktop {
                     Ok((place, message)) => {
                         let request = *dialog.requests.entry(bot.id).or_insert_with(Uuid::new_v4);
                         let (sessions, send) = (self.sessions.clone(), dialog.send.clone());
+                        let files = dialog.files.selected();
                         let permission = self.settings.bots.permission.mode();
                         let (to, workspace) = (bot.clone(), dialog.path.clone());
                         let store = self.store.clone();
                         let job = Job::start(ctx, move || {
                             place.owner(&store)?;
                             let chats = sessions.chats()?.attended();
+                            let files = files?;
+                            let send: Send = Arc::new(move |chats, chat, text| {
+                                files
+                                    .with_message(chats, chat, text, |sent| send(chats, chat, sent))
+                            });
                             deliver(
                                 &chats, &to, &workspace, request, &message, permission, &send,
                             )

@@ -30,7 +30,7 @@ struct Item {
 
 /// What is attached to one answer.
 #[derive(Default)]
-pub(super) struct Files {
+pub(in crate::chat) struct Files {
     items: Vec<Item>,
     preview: Option<pictures::media::text::Preview>,
     full: bool,

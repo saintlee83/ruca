@@ -13,7 +13,9 @@ use ruca_sessions::{
     chat::{
         Chats, Provider,
         bots::Bot,
-        schedule::look_around::{Every, FOCUS_CHARS, LookAround, focus_text, supported},
+        schedule::look_around::{
+            App, Consent, Every, FOCUS_CHARS, LookAround, focus_text, supported,
+        },
     },
 };
 use std::{collections::HashSet, io};
@@ -36,6 +38,8 @@ pub(super) struct Looking {
     fresh: HashSet<Uuid>,
     pass: u64,
     marking: Option<Job<()>>,
+    reviewing: Option<Job<Consent>>,
+    reviewed: Option<Consent>,
 }
 
 fn times(every: Every) -> &'static str {
@@ -50,6 +54,13 @@ fn times(every: Every) -> &'static str {
 impl Looking {
     /// True after a write, so that what is listed can follow it.
     pub(super) fn poll(&mut self, ctx: &Context) -> bool {
+        if let Some(result) = self.reviewing.as_ref().and_then(Job::poll) {
+            self.reviewing = None;
+            match result {
+                Ok(review) => self.reviewed = Some(review),
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
         let marked = self.marking.as_ref().and_then(Job::poll).is_some();
         if marked {
             self.marking = None;
@@ -208,6 +219,7 @@ impl Looking {
                 });
             }
             self.focus_field(ui, id, look);
+            self.sources(ui, sessions, bot, look);
             if look.every != Some(Every::WhenAsked) && !bot.paused {
                 let next = crate::automations::next_run_of(schedule, crate::sidebar::now_ms());
                 ui.weak(format!("Next look: {next}, while Ruca runs."));
@@ -255,6 +267,54 @@ impl Looking {
         if let Some(error) = &self.error {
             ui.colored_label(theme::palette(ui.ctx()).destructive, error);
         }
+    }
+
+    fn sources(&mut self, ui: &mut Ui, sessions: &Store, bot: &Bot, look: &LookAround) {
+        let id = bot.id;
+        let free = self.writing.is_none() && self.reviewing.is_none();
+        let active = look.apps.len();
+        ui.collapsing(format!("Connected task lists ({active})"), |ui| {
+            ui.weak(format!(
+                "Review checks your signed-in identity with the service. After you approve, Ruca reads up to six task titles and links per list and shares them with {:?} on every look, including scheduled looks. The agent can quote them in its chat and suggestions. It gets no access to the apps. Turning Look around off disconnects all lists.", bot.provider
+            ));
+            for app in App::ALL {
+                let label = app.name();
+                if look.apps.contains(&app) {
+                    if controls::ghost_button(ui, free, &format!("Disconnect {label}")).clicked() {
+                        self.write(ui.ctx(), sessions, move |chats| {
+                            chats.disconnect_look_source(id, app)?;
+                            Ok(None)
+                        });
+                    }
+                    continue;
+                }
+                if ui.add_enabled(free, egui::Button::new(format!("Review {label}"))).clicked() {
+                    self.error = None;
+                    self.reviewed = None;
+                    let store = sessions.clone();
+                    self.reviewing = Some(Job::start(ui.ctx(), move || {
+                        store.chats()?.review_look_source(id, app)
+                    }));
+                }
+                if let Some(review) = self.reviewed.as_ref()
+                    .filter(|review| review.bot() == id && review.app() == app).cloned() {
+                    ui.label(format!("{} · {} · {}", review.account(), review.viewer(), app.scope()));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(free, egui::Button::new(format!("Share {label} titles and links"))).clicked() {
+                            self.reviewed = None;
+                            self.write(ui.ctx(), sessions, move |chats| {
+                                chats.connect_look_source(&review)?;
+                                Ok(None)
+                            });
+                        }
+                        if controls::ghost_button(ui, free, "Cancel").clicked() {
+                            self.reviewed = None;
+                        }
+                    });
+                }
+            }
+            if self.reviewing.is_some() { crate::motion::spinner(ui); }
+        });
     }
 
     /// Saves what the owner typed once they leave the field, also when its page went with it.

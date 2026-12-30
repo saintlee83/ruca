@@ -74,6 +74,8 @@ pub(crate) struct Plugins {
     /// What the plugin system is being switched to.
     switching: Option<bool>,
     asking: Option<Asking>,
+    /// Supplied by a link. The user chooses its folder separately.
+    requested: Option<String>,
     /// A change under way, and what it asks next.
     acting: Option<Job<Option<Asking>>>,
     /// A command run from a plugin's page.
@@ -86,6 +88,11 @@ pub(crate) struct Plugins {
 }
 
 impl Plugins {
+    pub(crate) fn request_install(&mut self, key: String) {
+        if self.asking.is_none() && self.acting.is_none() {
+            self.requested = Some(key);
+        }
+    }
     pub(crate) fn unsent(&self, places: &mut Vec<String>) {
         if self.edits.unsent() {
             places.push("Settings of a plugin".into());
@@ -514,11 +521,29 @@ impl Desktop {
             }
         } else {
             // Orca's Add plugin: from a folder, read first and added once trusted.
+            if let Some(name) = page.requested.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Install {name} from a folder you trust. The link cannot choose its files."
+                    ));
+                    if ui.small_button("Dismiss request").clicked() {
+                        page.requested = None;
+                    }
+                });
+            }
             let add = ui.add_enabled(idle, egui::Button::new("Add plugin from a folder…"));
             if let Some(folder) = crate::picker::folder(&add, "add-plugin", None) {
                 let store = store.clone();
+                let requested = page.requested.take();
                 page.acting = Some(Job::start(ui.ctx(), move || {
                     let found = inspect(&store, &folder)?;
+                    if let Some(key) = requested
+                        && found["pluginKey"] != key
+                    {
+                        return Err(io::Error::other(format!(
+                            "The chosen folder does not contain {key}. Nothing was installed."
+                        )));
+                    }
                     Ok(Some(Asking::Add(folder, found)))
                 }));
             }

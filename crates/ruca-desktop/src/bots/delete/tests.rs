@@ -540,3 +540,24 @@ fn paused_bots_can_be_hidden_and_say_so_when_they_would_be_found() -> io::Result
     assert!(!h.state().settings.bots.hide_paused);
     Ok(())
 }
+
+#[test]
+fn a_hidden_memory_draft_stays_until_the_owner_finishes_editing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, _) = setup(root.path())?;
+    h.state_mut()
+        .bot_list
+        .panel
+        .memories
+        .entry(zebra)
+        .or_default()
+        .type_draft("still working");
+    ask(&mut h, "Zebra");
+    wait(&mut h, |h| says(h, "Finish editing Zebra first"));
+    assert!(h.state().bot_list.panel.editing(zebra));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().sessions.chats()?.bot(zebra).is_ok());
+    assert!(h.state().bot_list.panel.editing(zebra));
+    Ok(())
+}

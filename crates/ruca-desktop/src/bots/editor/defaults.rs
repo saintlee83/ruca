@@ -107,13 +107,19 @@ pub(super) fn notes(ui: &mut Ui, provider: Provider, settings: &Settings) {
         "New chats of this bot start with these. Its existing chats keep theirs.".to_owned();
     if matches!(
         settings.permission.as_deref(),
-        Some("accept-edits" | "full-access")
+        Some("accept-edits" | "full-access" | "assisted")
     ) {
         text += " The permission is for chats you open. Automations and other runs keep the agent’s own settings.";
     } else if provider == Provider::OpenCode {
         text += " OpenCode uses its own settings.";
     }
     ui.add(egui::Label::new(RichText::new(text).weak().size(12.)).wrap());
+    if settings.permission.as_deref() == Some("assisted") {
+        ui.colored_label(
+            crate::theme::palette(ui.ctx()).status_warning,
+            "Copilot can approve edits and commands after its own AI review. It can make mistakes.",
+        );
+    }
     if settings.permission.as_deref() == Some("full-access") {
         ui.colored_label(
             crate::theme::palette(ui.ctx()).status_warning,

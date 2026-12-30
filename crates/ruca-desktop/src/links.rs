@@ -12,8 +12,23 @@ pub(crate) enum Link {
         chat: Option<Uuid>,
     },
     Notification(Uuid),
+    SharedSkill(String),
+    BotTemplate(String),
+    Plugin(String),
+    Connector(Connector),
+    Access {
+        bot: Uuid,
+        request: Uuid,
+    },
     /// Any other link of Ruca's scheme. Its text goes no further.
     Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Connector {
+    GitHub,
+    Linear,
 }
 
 impl Link {
@@ -26,6 +41,42 @@ impl Link {
     }
 
     fn bot(rest: &str) -> Option<Self> {
+        match rest {
+            "//connector/github" => return Some(Self::Connector(Connector::GitHub)),
+            "//connector/linear" => return Some(Self::Connector(Connector::Linear)),
+            _ => {}
+        }
+        if let Some(ids) = rest.strip_prefix("//bot/access-request/") {
+            let (bot, request) = ids.split_once('/')?;
+            return Some(Self::Access {
+                bot: id(bot)?,
+                request: id(request)?,
+            });
+        }
+        if let Some(key) = rest.strip_prefix("//plugins/") {
+            if key.len() > 257 {
+                return None;
+            }
+            let manifest = match key.split_once('.') {
+                Some((publisher, id)) => serde_json::json!({"publisher":publisher,"id":id}),
+                None => serde_json::json!({"id":key}),
+            };
+            return ruca_workspace::plugin::plugin_key(&manifest)
+                .ok()
+                .map(Self::Plugin);
+        }
+        if let Some(data) = rest
+            .strip_prefix("//bot-template/")
+            .filter(|s| !s.is_empty() && s.len() <= 8192)
+        {
+            return Some(Self::BotTemplate(data.to_owned()));
+        }
+        if let Some(data) = rest
+            .strip_prefix("//skill/")
+            .filter(|s| !s.is_empty() && s.len() <= 23_000)
+        {
+            return Some(Self::SharedSkill(data.to_owned()));
+        }
         if let Some(key) = rest.strip_prefix("//notification/") {
             return Some(Self::Notification(id(key)?));
         }
@@ -70,6 +121,31 @@ mod tests {
             Link::of(&format!("ruca://notification/{chat}?command=x")),
             Some(Link::Refused)
         );
+        assert_eq!(
+            Link::of("ruca://plugins/acme.counter"),
+            Some(Link::Plugin("acme.counter".into()))
+        );
+        assert_eq!(
+            Link::of("ruca://connector/linear"),
+            Some(Link::Connector(Connector::Linear))
+        );
+        assert_eq!(
+            Link::of(&format!("ruca://bot/access-request/{bot}/{chat}")),
+            Some(Link::Access { bot, request: chat })
+        );
+        let longest = "a".repeat(128);
+        for key in ["my-skill", "acme.counter", longest.as_str()] {
+            assert_eq!(
+                Link::of(&format!("ruca://plugins/{key}")),
+                Some(Link::Plugin(key.into()))
+            );
+        }
+        for invalid in ["name_1", "-name", "name-", ".test", "name.thing-", "a.b.c"] {
+            assert_eq!(
+                Link::of(&format!("ruca://plugins/{invalid}")),
+                Some(Link::Refused)
+            );
+        }
         let home = to_bot(bot);
         let named = |chat| Some(Link::Bot { bot, chat });
         assert_eq!(Link::of(&home), named(None));

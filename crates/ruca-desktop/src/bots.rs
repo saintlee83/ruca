@@ -16,6 +16,7 @@ mod order;
 mod panel;
 mod picture;
 mod preferences;
+pub(crate) mod request;
 mod settings;
 mod several;
 mod sidebar;

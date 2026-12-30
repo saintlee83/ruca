@@ -50,6 +50,18 @@ struct Editing {
 }
 
 impl Memory {
+    pub(super) fn editing_or_busy(&self) -> bool {
+        self.unsent()
+            || self.saving.is_some()
+            || self
+                .editing
+                .as_ref()
+                .is_some_and(|edit| edit.text != edit.before)
+    }
+    #[cfg(test)]
+    pub(super) fn type_draft(&mut self, text: &str) {
+        self.adding = text.into();
+    }
     pub(super) fn unsent(&self) -> bool {
         let edited = |edit: &Editing| edit.text != edit.before && !edit.text.trim().is_empty();
         !self.adding.trim().is_empty() || self.editing.as_ref().is_some_and(edited)

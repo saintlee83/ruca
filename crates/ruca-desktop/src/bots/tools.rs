@@ -16,6 +16,7 @@ use ruca_sessions::{
 };
 use std::{collections::HashSet, fs, io, path::Path};
 
+mod sign_in;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,9 @@ struct Read {
     tools: Vec<Tool>,
     /// The servers the bot's agent has by its own settings.
     taken: HashSet<String>,
+    /// A missing file is fine. An existing but unreadable configuration
+    /// cannot establish that a name is available for sign-in.
+    sign_in_error: Option<String>,
 }
 
 /// What is typed. Each way to reach a server keeps its fields while the other is on show.
@@ -47,11 +51,12 @@ pub(super) struct Tools {
     form: Option<Form>,
     saving: Option<Job<()>>,
     removing: Option<Tool>,
+    sign_in: sign_in::State,
     error: Option<String>,
 }
 
-/// The names of the servers in one settings file. A file that is missing or cannot be read names
-/// none: the agent itself says what is wrong with it.
+/// Best-effort hints for providers with no sign-in button. For an OAuth
+/// provider, sign_in::configured_names must be able to check every file.
 fn json_names(path: &Path, places: &[&str], names: &mut HashSet<String>) {
     let text = fs::read_to_string(path).unwrap_or_default();
     let config: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -61,7 +66,7 @@ fn json_names(path: &Path, places: &[&str], names: &mut HashSet<String>) {
     }
 }
 
-fn taken(provider: Provider, cwd: &Path) -> HashSet<String> {
+fn taken(provider: Provider, cwd: &Path) -> io::Result<HashSet<String>> {
     let mut names = HashSet::new();
     match provider {
         Provider::Claude => {
@@ -78,25 +83,13 @@ fn taken(provider: Provider, cwd: &Path) -> HashSet<String> {
             }
             json_names(&cwd.join(".mcp.json"), &["/mcpServers"], &mut names);
         }
-        Provider::Codex => {
-            let folders = [
-                home_folder(Some("CODEX_HOME"), ".codex"),
-                Some(cwd.join(".codex")),
-            ];
-            for folder in folders.into_iter().flatten() {
-                let text = fs::read_to_string(folder.join("config.toml")).unwrap_or_default();
-                let config: toml_edit::Document = text.parse().unwrap_or_default();
-                let servers = config.get("mcp_servers");
-                let servers = servers.and_then(|servers| servers.as_table_like());
-                let servers = servers.into_iter().flat_map(|servers| servers.iter());
-                names.extend(servers.map(|(name, _)| name.to_owned()));
-            }
+        Provider::Codex | Provider::OpenCode => {
+            return sign_in::configured_names(provider, cwd);
         }
-        Provider::OpenCode => {
-            let user = home_folder(None, ".config/opencode");
-            for folder in [user.as_deref(), Some(cwd)].into_iter().flatten() {
-                let path = folder.join("opencode.json");
-                json_names(&path, &["/mcp", "/mcp/servers"], &mut names);
+        Provider::Gemini => {
+            let user = home_folder(Some("GEMINI_CLI_HOME"), "").map(|home| home.join(".gemini"));
+            for folder in [user, Some(cwd.join(".gemini"))].into_iter().flatten() {
+                json_names(&folder.join("settings.json"), &["/mcpServers"], &mut names);
             }
         }
         Provider::Copilot => {
@@ -106,7 +99,7 @@ fn taken(provider: Provider, cwd: &Path) -> HashSet<String> {
         }
         _ => {}
     }
-    names
+    Ok(names)
 }
 
 /// The first variable of `tool` that neither the login shell nor Ruca itself has.
@@ -171,6 +164,10 @@ fn secrets(ui: &mut Ui, rows: &mut Vec<Secret>, what: &str, hint: &str) {
 }
 
 impl Tools {
+    pub(super) fn editing_or_busy(&self) -> bool {
+        self.unsent() || self.saving.is_some() || self.removing.is_some() || self.sign_in.busy()
+    }
+
     pub(super) fn unsent(&self) -> bool {
         self.form.as_ref().is_some_and(|form| {
             let began = Form::new(form.old.as_ref()).tool();
@@ -343,9 +340,15 @@ impl Tools {
     fn load(&mut self, ctx: &Context, sessions: &Store, bot: &Bot) {
         let (store, id, provider, cwd) = (sessions.clone(), bot.id, bot.provider, bot.cwd.clone());
         self.reading = Some(Job::start(ctx, move || {
+            let tools = store.chats()?.bot_tools(id)?;
+            let (taken, sign_in_error) = match taken(provider, &cwd) {
+                Ok(names) => (names, None),
+                Err(e) => (HashSet::new(), Some(e.to_string())),
+            };
             Ok(Read {
-                tools: store.chats()?.bot_tools(id)?,
-                taken: taken(provider, &cwd),
+                tools,
+                taken,
+                sign_in_error,
             })
         }));
     }
@@ -392,6 +395,9 @@ impl Tools {
             "Only {name} gets these, in addition to your own tools."
         ));
         let usable = supported(bot.provider);
+        if bot.provider == Provider::Gemini {
+            ui.weak("Bot tools require Gemini CLI 0.68.0 or later with ACP enabled. A turn that cannot open the tools through ACP stops before sending.");
+        }
         if !usable {
             ui.weak(format!(
                 "{:?} cannot be given tools for one bot. {name} starts without them.",
@@ -407,6 +413,7 @@ impl Tools {
                 self.load(ui.ctx(), sessions, bot);
             }
         }
+        self.sign_in.follow(ui, sessions, bot);
         let Some(read) = self.read.take() else {
             if self.reading.is_some() {
                 crate::motion::spinner(ui);
@@ -416,7 +423,17 @@ impl Tools {
         if read.tools.is_empty() {
             ui.weak("No tools yet.");
         }
-        let free = self.form.is_none() && self.saving.is_none();
+        let free = self.form.is_none()
+            && self.saving.is_none()
+            && self.removing.is_none()
+            && self.reading.is_none()
+            && !self.sign_in.busy();
+        if let Some(why) = &read.sign_in_error {
+            ui.colored_label(theme::palette(ui.ctx()).status_warning, why);
+            if controls::ghost_button(ui, free, "Refresh MCP settings").clicked() {
+                self.load(ui.ctx(), sessions, bot);
+            }
+        }
         for tool in &read.tools {
             ui.push_id(&tool.name, |ui| {
                 ui.separator();
@@ -429,7 +446,14 @@ impl Tools {
                 if let Some(name) = unset(tool) {
                     ui.weak(not_set(name));
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if tool.supports_sign_in(bot.provider)
+                        && read.sign_in_error.is_none()
+                        && !read.taken.contains(&tool.name)
+                        && controls::ghost_button(ui, free, "Sign in…").clicked()
+                    {
+                        self.sign_in.ask(bot, tool);
+                    }
                     for remove in [false, true] {
                         let label = if remove { "Remove…" } else { "Edit" };
                         let button = controls::ghost_button(ui, free, label);

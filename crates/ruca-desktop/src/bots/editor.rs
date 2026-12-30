@@ -1,6 +1,7 @@
 //! One editor for owner-created bots and revision-checked role changes.
 //! Editing never moves the bot to another folder. Another agent is asked about first.
 mod agent;
+mod catalog;
 mod defaults;
 mod import;
 pub(super) use import::Find;
@@ -20,6 +21,7 @@ use ruca_sessions::{
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 pub(crate) struct NewBot {
+    catalog: catalog::Catalog,
     /// The bot as it was when its editor opened, and the revision of its role.
     edit: Option<(Bot, String)>,
     pub(super) name: String,
@@ -98,6 +100,7 @@ impl NewBot {
             folder: bot.cwd,
             settings: bot.settings,
             notifications,
+            catalog: Default::default(),
             import: None,
             switch: None,
             creating: None,
@@ -277,6 +280,7 @@ impl NewBot {
                             import.source(ui);
                         } else if !editing {
                             self.templates(ui);
+                            self.online_templates(ui);
                         }
                         field(ui, "Name", &mut self.name, "Add a name", 64);
                         field(
@@ -287,7 +291,7 @@ impl NewBot {
                             200,
                         );
                         egui::CollapsingHeader::new("Role details")
-                            .default_open(editing)
+                            .default_open(editing || self.catalog.shared)
                             .show(ui, |ui| {
                                 field(
                                     ui,
@@ -319,6 +323,9 @@ impl NewBot {
                                 defaults::rows(ui, sessions, self.provider, &mut self.settings);
                             });
                         defaults::notes(ui, self.provider, &self.settings);
+                        if self.import.is_none() {
+                            self.offer_template(ui);
+                        }
                         if editing {
                             egui::CollapsingHeader::new("Notifications")
                                 .show(ui, |ui| self.notifications.rows(ui));
@@ -434,6 +441,7 @@ impl Desktop {
             folder,
             settings: Settings::default(),
             notifications: Notifications::default(),
+            catalog: Default::default(),
             import: None,
             switch: None,
             creating: None,

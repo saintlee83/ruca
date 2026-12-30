@@ -613,3 +613,29 @@ fn needs_you_only_says_that_more_items_can_be_read() -> io::Result<()> {
     h.get_by_label("#1 · Confirm platform");
     Ok(())
 }
+
+#[test]
+fn an_item_reply_can_save_a_file_without_starting_the_bot() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let item = needs_item(&chats, one)?;
+    let path = root.path().join("draft.txt");
+    std::fs::write(&path, "old")?;
+    visit(&mut h, one, &a)?;
+    button(&mut h, "#1 · Confirm platform");
+    button(&mut h, "Attach files to this reply");
+    let ctx = h.ctx.clone();
+    h.state_mut().mock_selected_files(&ctx, vec![path.clone()]);
+    wait(&mut h, |h| h.query_by_label("draft.txt · 3 B").is_some());
+    assert_eq!(asked(&h), ["Bot’s item #1"]);
+    button(&mut h, "Save reply");
+    wait(&mut h, |h| h.query_by_label("Attached files").is_some());
+    std::fs::write(&path, "different")?;
+    let detail = chats.item_detail(one, item.number, 0, 5)?;
+    let file = &detail.events.last().unwrap().files[0];
+    assert_eq!(chats.read_copy(file)?, b"old");
+    assert!(asked(&h).is_empty());
+    assert_eq!(detail.item.status, "needs_you");
+    Ok(())
+}
