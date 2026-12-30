@@ -223,6 +223,8 @@ struct Shown {
     rule: Option<Rule>,
     /// Conflict markers are or may be left in it.
     marked: bool,
+    /// A save prevented a complete read of this file.
+    locked: bool,
     /// What its sides are, as far as Git tells.
     sides: Option<Sides>,
     /// Its length and when it was written, for the bytes that are not shown.
@@ -232,7 +234,22 @@ struct Shown {
     regular: bool,
 }
 
+// On Windows a save locks the old file until it has installed its replacement.
+// Reading through a different handle can fail with ERROR_LOCK_VIOLATION.
+pub(crate) fn locked(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(33)
+}
+
 impl Shown {
+    /// A locked file offers no resolution, even when one side deleted it.
+    fn blocked(mut self, error: io::Error) -> (Self, Option<Document>) {
+        self.locked = true;
+        self.marked = true;
+        self.present = true;
+        self.text = Err(error.to_string());
+        (self, None)
+    }
+
     /// The file as it is now, with the document that an editor needs of it.
     fn read(
         worktree: &Path,
@@ -245,6 +262,7 @@ impl Shown {
             text: Err(String::new()),
             rule: None,
             marked: false,
+            locked: false,
             sides: None,
             stamp: None,
             present: false,
@@ -267,6 +285,7 @@ impl Shown {
         let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
         let meta = match root.symlink_metadata(path) {
             Ok(meta) => meta,
+            Err(error) if locked(&error) => return Ok(shown.blocked(error)),
             Err(error) => {
                 use io::ErrorKind::{NotADirectory, NotFound};
                 shown.text = Err(if !matches!(error.kind(), NotFound | NotADirectory) {
@@ -284,9 +303,13 @@ impl Shown {
         shown.regular = meta.is_file();
         shown.present = shown.regular || meta.is_symlink();
         // The same rule holds for the + in Source Control. What cannot be read may have them.
-        shown.marked = conflict.is_some_and(|conflict| {
-            !markers::left(worktree, path, conflict).is_ok_and(|left| left.is_none())
-        });
+        if let Some(conflict) = conflict {
+            shown.marked = match markers::left(worktree, path, conflict) {
+                Ok(None) => false,
+                Err(error) if locked(&error) => return Ok(shown.blocked(error)),
+                _ => true,
+            };
+        }
         // Use the editor's regular-file, encoding and disk identity checks.
         let mut opened = None;
         shown.text = match Document::open(&root, path.into()) {
@@ -316,6 +339,7 @@ impl Shown {
                 opened = Some(document);
                 Ok(text)
             }
+            Err(error) if locked(&error) => return Ok(shown.blocked(error)),
             Err(_) if meta.is_symlink() => {
                 Err("This is a link, which has no text to compare.".into())
             }
@@ -340,7 +364,8 @@ impl Shown {
     /// Whether this can settle the conflict, as far as it does not depend on the file's text.
     fn allows(&self, choice: Resolution) -> bool {
         self.conflict.as_ref().is_some_and(|conflict| {
-            !conflict.submodule
+            !self.locked
+                && !conflict.submodule
                 && ruca_workspace::comparison::file::valid_path(&self.path)
                 && !self.replaced()
                 && choice.allowed_for(conflict.code, self.present)
@@ -362,6 +387,9 @@ impl Shown {
 
     /// What there is to decide about a file without conflicts in its text.
     fn hint(&self) -> String {
+        if self.locked {
+            return String::new();
+        }
         let of = |which: &str, incoming| match self.side(incoming) {
             Some(side) => format!("the {which} side ({})", side.name),
             None => format!("the {which} side"),
@@ -433,22 +461,41 @@ struct Look {
 
 impl Look {
     fn take(worktree: &Path, selected: Option<String>) -> io::Result<Self> {
-        let now = unmerged(worktree)?;
-        let path = selected.or_else(|| now.keys().next().cloned());
-        let shown = path.map(|path| Shown::read(worktree, &path, now.get(&path)));
-        let (shown, document) = shown.transpose()?.unzip();
-        Ok(Self {
-            shown,
-            document: document.flatten(),
-            now,
-        })
+        Self::with_wait(worktree, selected, std::thread::sleep)
+    }
+
+    // A save replaces the file, so read the index, metadata, markers and
+    // document together again. Never repeat an action that changes the index.
+    fn with_wait(
+        worktree: &Path,
+        selected: Option<String>,
+        mut wait: impl FnMut(Duration),
+    ) -> io::Result<Self> {
+        let mut delays = [10, 20, 40, 80].into_iter();
+        loop {
+            let now = unmerged(worktree)?;
+            let path = selected.as_ref().or_else(|| now.keys().next());
+            let read = path.map(|path| Shown::read(worktree, path, now.get(path)));
+            let (shown, document) = read.transpose()?.unzip();
+            if shown.as_ref().is_some_and(|s| s.locked)
+                && let Some(ms) = delays.next()
+            {
+                wait(Duration::from_millis(ms));
+                continue;
+            }
+            return Ok(Self {
+                shown,
+                document: document.flatten(),
+                now,
+            });
+        }
     }
 }
 
 /// Settles the conflict of a file if the worktree still has what was on the page.
 fn run(store: &Store, worktree: &Path, shown: &Shown, choice: Resolution) -> io::Result<()> {
     let now = unmerged(worktree)?;
-    if Shown::read(worktree, &shown.path, now.get(&shown.path))?.0 != *shown {
+    if shown.locked || Shown::read(worktree, &shown.path, now.get(&shown.path))?.0 != *shown {
         return Err(io::Error::other(CHANGED));
     }
     resolve(store, worktree, Path::new(&shown.path), choice)
