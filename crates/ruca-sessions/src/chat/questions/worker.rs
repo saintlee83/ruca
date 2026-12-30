@@ -1,8 +1,8 @@
 //! Only this turn's stdio owns Claude's control request. A database decision
 //! cannot reopen a callback after a restart, cancellation or session change.
 use super::{
-    Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
-    params, protocol, thread,
+    Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, denied, invalid, io, params,
+    protocol, thread,
 };
 use crate::chat::{
     Conversation, RESULT_LIMIT, claude_said, codex_server::FRAME_LIMIT, context_usage, decided,
@@ -251,26 +251,34 @@ impl Turn<'_> {
         Ok(())
     }
 
-    /// Kept from the first response, so that a turn cut short can be continued.
-    fn save_session(&mut self) -> io::Result<()> {
-        if self.saved {
-            return Ok(());
-        }
-        let tx = Transaction::new_unchecked(&self.chats.db, TransactionBehavior::Immediate)
-            .map_err(db_err)?;
-        self.chats.check_question_owner(self.chat, self.sid)?;
-        tx.execute(
-            "UPDATE chats SET thread=? WHERE id=?",
-            params![self.native, self.chat.to_string()],
-        )
-        .map_err(db_err)?;
-        // The turn goes on owning the chat with this session, and with no other.
-        tx.execute(
-            "UPDATE chat_question_turns SET previous=? WHERE session=?",
-            params![self.native, self.sid.to_string()],
-        )
-        .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
+    /// Publish the first response and its session in the same transaction.
+    /// An interrupted worker must never leave only the new session visible.
+    fn save_response(&mut self, answer: &str) -> io::Result<()> {
+        // Retry a busy database or full disk from the beginning. In particular,
+        // never retry just one statement after SQLite rolled a transaction back.
+        crate::outlast(|| {
+            let tx = Transaction::new_unchecked(&self.chats.db, TransactionBehavior::Immediate)?;
+            if let Err(error) = self.chats.check_question_owner(self.chat, self.sid) {
+                return Ok(Err(error));
+            }
+            if !self.saved {
+                tx.execute(
+                    "UPDATE chats SET thread=? WHERE id=?",
+                    params![self.native, self.chat.to_string()],
+                )?;
+                // Future ownership checks must refer to that same thread.
+                tx.execute(
+                    "UPDATE chat_question_turns SET previous=? WHERE session=?",
+                    params![self.native, self.sid.to_string()],
+                )?;
+            }
+            tx.execute(
+                "UPDATE turns SET answer=? WHERE session=?",
+                params![answer, self.sid.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(Ok(()))
+        })??;
         self.saved = true;
         Ok(())
     }
@@ -337,12 +345,15 @@ impl Turn<'_> {
                         self.result(&frame)?;
                         live.left(&frame)
                     } else {
-                        self.save_session()?;
                         self.observe(&frame)?;
                         claude_said(&frame)
                     };
-                    if let Some(text) = said {
-                        add(&mut answer, &text, live.glued())?;
+                    if let Some(text) = &said {
+                        add(&mut answer, text, live.glued())?;
+                    }
+                    if kind == "assistant" && !self.saved {
+                        self.save_response(&answer)?;
+                    } else if said.is_some() {
                         self.chats.keep(
                             "UPDATE turns SET answer=? WHERE session=?",
                             params![answer, self.sid.to_string()],
@@ -374,15 +385,7 @@ impl Turn<'_> {
                     }
                     capture.observe(Provider::Claude, &frame);
                     // A result can come without any response before it.
-                    self.save_session()?;
-                    let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
-                    self.chats.check_question_owner(self.chat, self.sid)?;
-                    tx.execute(
-                        "UPDATE turns SET answer=? WHERE session=?",
-                        params![answer, self.sid.to_string()],
-                    )
-                    .map_err(db_err)?;
-                    tx.commit().map_err(db_err)?;
+                    self.save_response(&answer)?;
                     if let Some(why) = decided::refused(&taken, &answer) {
                         return Err(io::Error::other(why));
                     }
