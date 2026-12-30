@@ -368,7 +368,7 @@ impl Pictures {
     /// refresh. A deleted attachment must not remain available to copy.
     pub fn check_open_attachment(&mut self, chats: &ruca_sessions::chat::Chats, owner: Uuid) {
         let active = match self.media.text.as_ref().map(|p| &p.source) {
-            Some(text::Source::Saved { id, .. }) => Some(*id),
+            Some(text::Source::Saved { id, .. } | text::Source::Copy { id, .. }) => Some(*id),
             _ => self.media.checked,
         };
         let Some(id) = active else {
@@ -394,6 +394,41 @@ impl Pictures {
             self.media.closed();
             self.media.withdrawn = true;
         }
+    }
+
+    pub(in crate::chat) fn open_copy(&self) -> Option<(Uuid, Uuid)> {
+        match &self.media.text.as_ref()?.source {
+            text::Source::Copy { owner, id, .. } => Some((*owner, *id)),
+            _ => None,
+        }
+    }
+
+    pub(in crate::chat) fn withdraw_copy(&mut self, copy: (Uuid, Uuid)) {
+        if self.open_copy() == Some(copy) {
+            self.media.text = None;
+            self.media.closed();
+            self.media.withdrawn = true;
+        }
+    }
+
+    pub(in crate::chat) fn preview_copy(
+        &mut self,
+        ctx: &Context,
+        opener: Id,
+        scope: Scope<'_>,
+        file: &ruca_sessions::chat::files::Attached,
+    ) {
+        self.media.opening(opener);
+        self.media.text = Some(text::Preview::new(
+            ctx,
+            scope,
+            text::Source::Copy {
+                owner: scope.owner,
+                id: file.id,
+                name: file.name.clone(),
+            },
+        ));
+        ctx.request_repaint();
     }
 
     pub fn attachment_button(&mut self, ui: &mut Ui, scope: Option<Scope<'_>>) {

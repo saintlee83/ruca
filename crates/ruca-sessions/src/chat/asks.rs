@@ -221,6 +221,15 @@ fn covers(rule: &Value) -> Option<Vec<String>> {
     }
 }
 
+/// Review cards have the same order in the CLI and in a desktop workspace build.
+/// The diagram renderer enables serde_json's insertion-ordered maps. Only the presentation
+/// copy is normalized. The original request value is never modified.
+fn for_review(request: &Value) -> Value {
+    let mut card = request.clone();
+    card.sort_all_objects();
+    card
+}
+
 /// Every argument of a call. What it acts on is the first thing to read.
 fn arguments(input: &Map<String, Value>) -> Vec<(String, String)> {
     let first = [
@@ -232,6 +241,7 @@ fn arguments(input: &Map<String, Value>) -> Vec<(String, String)> {
         "url",
     ];
     let mut keys: Vec<&String> = input.keys().collect();
+    keys.sort_unstable();
     keys.sort_by_key(|key| first.iter().position(|f| f == key).unwrap_or(first.len()));
     let said = |key: &String| match &input[key] {
         Value::String(text) => text.clone(),
@@ -251,6 +261,7 @@ impl Wants {
         if claude_mcp::asked(request) {
             return claude_mcp::read(request);
         }
+        let request = &for_review(request);
         const UNREADABLE: &str = "Ruca could not read this permission request, so it was refused.";
         let name = text(&request["tool_name"]).ok_or(UNREADABLE)?;
         let input = request["input"].as_object().ok_or(UNREADABLE)?;

@@ -1,4 +1,4 @@
-//! One picture from the web, after the reader of a stranger's text asked for it.
+//! One picture or JSON schema from the web, only after the reader asks for it.
 //!
 //! The request tells nothing about the reader but the address it comes from: no cookie, no
 //! sign-in, no referrer. It goes to public addresses only, and what was checked is what is
@@ -132,9 +132,70 @@ fn failure(error: reqwest::Error) -> io::Error {
     }
 }
 
+/// Editor schemas come only from the listed resources. No part of the document,
+/// including a path, query or fragment on an address it supplies, goes into the request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Schema(&'static str);
+
+impl Schema {
+    /// An explicit schema, or one suggested for a file of this name.
+    pub fn named(name: &str) -> Option<Self> {
+        let name = name
+            .strip_prefix("https://www.schemastore.org/")
+            .or_else(|| name.strip_prefix("https://json.schemastore.org/"))
+            .unwrap_or(name);
+        let name = match name {
+            "package.json" => "package.json",
+            "tsconfig.json" => "tsconfig.json",
+            "jsconfig.json" => "jsconfig.json",
+            "composer.json" => "composer.json",
+            "lerna.json" => "lerna.json",
+            "renovate.json" => "renovate.json",
+            "prettierrc.json" => "prettierrc.json",
+            _ => return None,
+        };
+        Some(Self(name))
+    }
+
+    pub fn address(self) -> String {
+        format!("https://www.schemastore.org/{}", self.0)
+    }
+
+    /// One explicit download, with no sign-in or redirects.
+    pub fn fetch(self) -> io::Result<Vec<u8>> {
+        let rules = Rules {
+            time: Duration::from_secs(10),
+            ..WEB
+        };
+        request(&self.address(), rules, Kind::Schema)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Image,
+    Schema,
+}
+
 fn fetch_by(address: &str, rules: Rules) -> io::Result<Vec<u8>> {
+    request(address, rules, Kind::Image)
+}
+
+fn request(address: &str, rules: Rules, kind: Kind) -> io::Result<Vec<u8>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let until = Instant::now() + rules.time;
+    let (accept, limit, too_large) = match kind {
+        Kind::Schema => (
+            "application/schema+json,application/json",
+            2 * 1024 * 1024,
+            "The schema exceeds 2 MiB.",
+        ),
+        Kind::Image => (
+            "image/png,image/jpeg,image/gif,image/webp",
+            MAX_BYTES,
+            "It is larger than 10 MB.",
+        ),
+    };
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -154,12 +215,16 @@ fn fetch_by(address: &str, rules: Rules) -> io::Result<Vec<u8>> {
         }
         let mut answer = client
             .get(url.clone())
-            .header(ACCEPT, "image/png,image/jpeg,image/gif,image/webp")
+            .header(ACCEPT, accept)
             .timeout(left)
             .send()
             .map_err(failure)?;
         let status = answer.status();
         if status.is_redirection() {
+            match kind {
+                Kind::Image => {}
+                Kind::Schema => return Err(invalid("The schema moved to another address.")),
+            }
             let next = answer.headers().get(LOCATION);
             let next = next.and_then(|next| next.to_str().ok());
             url = next
@@ -182,8 +247,8 @@ fn fetch_by(address: &str, rules: Rules) -> io::Result<Vec<u8>> {
                 status.as_u16()
             )));
         }
-        let large = || invalid("It is larger than 10 MB.");
-        if answer.content_length().is_some_and(|size| size > MAX_BYTES) {
+        let large = || invalid(too_large);
+        if answer.content_length().is_some_and(|size| size > limit) {
             return Err(large());
         }
         let mut data = Vec::new();
@@ -198,7 +263,7 @@ fn fetch_by(address: &str, rules: Rules) -> io::Result<Vec<u8>> {
                 return Ok(data);
             }
             data.extend_from_slice(&part[..read]);
-            if data.len() as u64 > MAX_BYTES {
+            if data.len() as u64 > limit {
                 return Err(large());
             }
             // One that sends a byte now and then would never run into the time of a read.

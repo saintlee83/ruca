@@ -9,12 +9,13 @@ use objc2::{
     runtime::{AnyObject, Bool, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSControlStateValueOn, NSModalResponse, NSTextField,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSControlStateValueOn,
+    NSModalResponse, NSTextField,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSSize, NSString, NSTimer};
 use objc2_web_kit::{
-    WKFrameInfo, WKNavigationAction, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWindowFeatures,
+    WKFrameInfo, WKMediaCaptureType, WKNavigationAction, WKPermissionDecision, WKSecurityOrigin,
+    WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -97,6 +98,45 @@ define_class!(
                         )
                 }
             }
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media(
+            &self,
+            view: &WKWebView,
+            from: &WKSecurityOrigin,
+            frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            answer: &Block<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let host = &self.ivars().host;
+            let site = security_origin(from);
+            let frame = origin(frame);
+            let device = match kind {
+                WKMediaCaptureType::Camera => Some("camera"),
+                WKMediaCaptureType::Microphone => Some("microphone"),
+                WKMediaCaptureType::CameraAndMicrophone => Some("camera and microphone"),
+                _ => None,
+            };
+            let Some((site, device)) = site.zip(device).filter(|(site, _)| {
+                !host.local
+                    && !view.isHiddenOrHasHiddenAncestor()
+                    && frame.as_ref().is_some_and(|frame| frame.origin() == site.origin())
+                    && crate::browser::media_origin(site)
+            }) else {
+                answer.call((WKPermissionDecision::Deny,));
+                return;
+            };
+            let answer = answer.copy();
+            let asked = Asked::media(&site, device, move |yes| {
+                let decision = if yes {
+                    WKPermissionDecision::Grant
+                } else {
+                    WKPermissionDecision::Deny
+                };
+                answer.call((decision,));
+            });
+            (host.tell)(view, asked);
         }
 
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
@@ -182,8 +222,13 @@ impl RucaBrowserDialogs {
 /// The site of the frame that asks, so an embedded page cannot speak as the one around it.
 pub(in crate::browser) fn origin(frame: &WKFrameInfo) -> Option<Url> {
     // SAFETY: Side-effect-free getters of the frame WebKit passed to its delegate.
+    let origin = unsafe { frame.securityOrigin() };
+    security_origin(&origin)
+}
+
+fn security_origin(origin: &WKSecurityOrigin) -> Option<Url> {
+    // SAFETY: Side-effect-free getters on the native origin.
     let origin = unsafe {
-        let origin = frame.securityOrigin();
         let (scheme, host) = (origin.protocol(), origin.host());
         match origin.port() {
             0 => format!("{scheme}://{host}"),
@@ -235,8 +280,19 @@ impl Sheets {
         };
         self.shown.replace(Some(alert.clone()));
         let (this, own) = (self.clone(), alert.clone());
+        let capture = self
+            .dialogs
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|o| o.asked.kind == Kind::Capture);
+        let accepted = if capture {
+            NSAlertSecondButtonReturn
+        } else {
+            NSAlertFirstButtonReturn
+        };
         let done = RcBlock::new(move |code: NSModalResponse| {
-            this.answered(&own, field.as_deref(), code == NSAlertFirstButtonReturn);
+            this.answered(&own, field.as_deref(), code == accepted);
         });
         alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
     }
@@ -252,8 +308,12 @@ impl Sheets {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(&asked.title));
         alert.setInformativeText(&NSString::from_str(&brief(&asked.message)));
-        let mut buttons = vec![alert.addButtonWithTitle(&NSString::from_str(&asked.accept))];
-        if asked.kind != Kind::Alert {
+        let mut buttons = vec![];
+        if asked.kind == Kind::Capture {
+            buttons.push(alert.addButtonWithTitle(&NSString::from_str("Deny")));
+        }
+        buttons.push(alert.addButtonWithTitle(&NSString::from_str(&asked.accept)));
+        if !matches!(asked.kind, Kind::Alert | Kind::Capture) {
             buttons.push(alert.addButtonWithTitle(&NSString::from_str("Cancel")));
         }
         if dialogs.count > 1 {

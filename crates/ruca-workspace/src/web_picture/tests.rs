@@ -248,3 +248,30 @@ fn size_and_time_have_a_limit_and_a_refusal_says_why() {
     assert!(began.elapsed() < Duration::from_secs(20));
     drop(asked);
 }
+
+#[test]
+fn only_a_known_schema_is_requested_and_no_redirect_is_followed() {
+    let file = Schema::named("package.json").unwrap();
+    assert_eq!(file.address(), "https://www.schemastore.org/package.json");
+    assert_eq!(
+        Schema::named("https://json.schemastore.org/package.json"),
+        Some(file)
+    );
+    for name in [
+        "http://www.schemastore.org/package.json",
+        "https://other.example/package.json",
+        "package.json?private",
+        "package.json#private",
+        "https://www.schemastore.org/not-a-schema",
+    ] {
+        assert!(Schema::named(name).is_none());
+    }
+    let (url, asked) = server(|_, stream| reply(stream, "302 Found", "Location: /other\r\n", b""));
+    assert_eq!(
+        why(request(&url, LOCAL, Kind::Schema)),
+        "The schema moved to another address."
+    );
+    let heads: Vec<_> = asked.try_iter().collect();
+    assert_eq!(heads.len(), 1);
+    assert!(heads[0].contains("application/schema+json"));
+}

@@ -229,6 +229,9 @@ pub struct Settings {
     pub browser_home_page: String,
     /// Orca's Default zoom, in percent, for the embedded macOS pages.
     pub browser_default_zoom: u16,
+    /// An opt-in map of host names to percent (if overridden) and Fit to Width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_site_zoom: Option<BTreeMap<String, (Option<u16>, bool)>>,
     /// Optional idle interval for releasing untouched, hidden macOS pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_idle_hours: Option<u16>,
@@ -622,6 +625,7 @@ impl Default for Settings {
             search_engine: "google".to_owned(),
             browser_home_page: String::new(),
             browser_default_zoom: 100,
+            browser_site_zoom: None,
             browser_idle_hours: None,
             bots_folded: false,
             bots: Default::default(),

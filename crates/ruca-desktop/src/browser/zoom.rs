@@ -1,13 +1,20 @@
-//! Orca's page zoom and Fit to Width per site. Kept in memory for the app session and shared by
-//! every tab, as nothing of a private page is stored.
-use super::{Action, Browser, annotate::page, egui};
+//! Page zoom and Fit to Width. Share the current scale between views of a
+//! site. A user can opt into keeping just the hosts they set and their scale.
+use super::egui;
+#[cfg(target_os = "macos")]
+use super::{Action, Browser, annotate::page};
+use crate::state::Settings;
+#[cfg(target_os = "macos")]
 use objc2::sel;
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSObjectProtocol;
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "macos")]
 use wry::WebViewExtMacOS;
 
 pub(crate) const LABEL: &str = "Default zoom";
-const FIT: &str = include_str!("fit_width.js");
+pub(crate) const REMEMBER: &str = "Remember zoom for sites";
+pub(super) const FIT: &str = include_str!("fit_width.js");
 
 type Sites = HashMap<String, f64>;
 type Fitted = HashSet<String>;
@@ -48,16 +55,71 @@ fn step(now: f64, larger: bool) -> f64 {
 }
 
 /// Orca's Default zoom, in percent, for the sites that have none of their own.
-pub(crate) fn set_default(ctx: &egui::Context, percent: u16) {
-    let zoom = STEPS[nearest(f64::from(percent) / 100.0)];
-    ctx.data_mut(|d| d.insert_temp(id(), zoom));
+pub(crate) fn load(ctx: &egui::Context, settings: &Settings) {
+    let zoom = STEPS[nearest(f64::from(settings.browser_default_zoom) / 100.0)];
+    let changed = ctx.data_mut(|d| {
+        let was = d.get_temp::<f64>(id());
+        if was.is_none()
+            && let Some(saved) = &settings.browser_site_zoom
+        {
+            let mut sites = Sites::new();
+            let mut fit = Fitted::new();
+            for (host, (percent, on)) in saved {
+                if !valid(host) {
+                    continue;
+                }
+                if let Some(percent) = percent {
+                    sites.insert(host.clone(), STEPS[nearest(f64::from(*percent) / 100.)]);
+                }
+                if *on {
+                    fit.insert(host.clone());
+                }
+            }
+            d.insert_temp(id(), sites);
+            d.insert_temp(fitted(), fit);
+        }
+        d.insert_temp(id(), zoom);
+        was != Some(zoom)
+    });
+    if changed {
+        super::control::scales(ctx);
+    }
+}
+
+fn valid(host: &str) -> bool {
+    host.len() <= 255
+        && host != "workspace"
+        && url::Host::parse(host).is_ok_and(|checked| checked.to_string() == host)
+}
+
+/// The window can be saved before its first frame.
+pub(crate) fn saved(ctx: &egui::Context, settings: &Settings) -> Settings {
+    let mut result = settings.clone();
+    if let Some(keep) = &mut result.browser_site_zoom {
+        ctx.data(|data| {
+            if data.get_temp::<f64>(id()).is_none() {
+                return;
+            }
+            let sites = data.get_temp::<Sites>(id()).unwrap_or_default();
+            let fit = data.get_temp::<Fitted>(fitted()).unwrap_or_default();
+            keep.clear();
+            for host in sites.keys().chain(&fit).filter(|h| valid(h)) {
+                keep.insert(
+                    host.to_owned(),
+                    (sites.get(host).copied().map(percent), fit.contains(host)),
+                );
+            }
+        });
+    }
+    result
 }
 
 fn default(ctx: &egui::Context) -> f64 {
     ctx.data(|d| d.get_temp(id())).unwrap_or(1.0)
 }
 
-pub(crate) fn settings(ui: &mut egui::Ui, chosen: &mut u16) {
+pub(crate) fn settings(ui: &mut egui::Ui, preferences: &mut Settings) {
+    let chosen = &mut preferences.browser_default_zoom;
     let about = "Zoom for sites you haven't zoomed.";
     crate::settings::row(ui, LABEL, about, |ui| {
         crate::settings::end_row_before_combo(ui);
@@ -77,60 +139,149 @@ pub(crate) fn settings(ui: &mut egui::Ui, chosen: &mut u16) {
         ui.ctx()
             .accesskit_node_builder(chooser.response.id, |node| node.set_label(LABEL));
     });
+    let asking = ui.id().with("forget-site-zoom");
+    let remembered = preferences.browser_site_zoom.is_some();
+    let mut on = remembered;
+    if crate::controls::switch_row(ui, &mut on, REMEMBER).changed() {
+        if on {
+            preferences.browser_site_zoom = Some(Default::default());
+        } else if saved(ui.ctx(), preferences)
+            .browser_site_zoom
+            .is_none_or(|v| v.is_empty())
+        {
+            preferences.browser_site_zoom = None;
+        } else {
+            ui.data_mut(|d| d.insert_temp(asking, true));
+        }
+    }
+    ui.weak("Save host names, zoom and Fit to Width in this profile. Paths, searches and cookies are excluded.");
+    if remembered && ui.data(|d| d.get_temp::<bool>(asking)).unwrap_or_default() {
+        let zoom = saved(ui.ctx(), preferences)
+            .browser_site_zoom
+            .unwrap_or_default();
+        let mut close = false;
+        let modal = egui::Modal::new(asking)
+            .frame(crate::controls::dialog_frame(ui.ctx()))
+            .show(ui.ctx(), |ui| {
+                ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(180., 420.));
+                ui.heading("Forget the saved zoom for these sites?");
+                ui.label("Open pages keep their zoom until you quit.");
+                egui::ScrollArea::vertical()
+                    .max_height(220.)
+                    .show(ui, |ui| {
+                        for host in zoom.keys() {
+                            ui.label(host);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if crate::controls::destructive_button(ui, true, "Forget saved zoom").clicked()
+                    {
+                        preferences.browser_site_zoom = None;
+                        close = true;
+                    }
+                });
+            });
+        if close || modal.should_close() {
+            ui.data_mut(|d| d.remove::<bool>(asking));
+        }
+    }
 }
 
-impl Browser {
-    /// The site's own zoom, if it was given one.
-    pub(super) fn own_zoom(&self, ctx: &egui::Context) -> Option<f64> {
-        let site = self.site()?;
-        ctx.data(|d| d.get_temp::<Sites>(id())?.get(site).copied())
-    }
+fn own(ctx: &egui::Context, site: &str) -> Option<f64> {
+    ctx.data(|d| d.get_temp::<Sites>(id())?.get(site).copied())
+}
 
+fn fits(ctx: &egui::Context, site: &str) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<Fitted>(fitted())
+            .is_some_and(|sites| sites.contains(site))
+    })
+}
+
+pub(super) fn current(ctx: &egui::Context, site: &str) -> (u16, bool) {
+    (
+        percent(own(ctx, site).unwrap_or_else(|| default(ctx))),
+        fits(ctx, site),
+    )
+}
+
+fn set_fit(ctx: &egui::Context, site: &str, on: bool) {
+    ctx.data_mut(|d| {
+        let sites = d.get_temp_mut_or_default::<Fitted>(fitted());
+        if on {
+            sites.insert(site.to_owned());
+        } else {
+            sites.remove(site);
+        }
+    });
+    super::control::scales(ctx);
+}
+
+fn change(ctx: &egui::Context, site: &str, larger: Option<bool>) {
+    let base = default(ctx);
+    let next = larger.map_or(base, |more| step(own(ctx, site).unwrap_or(base), more));
+    ctx.data_mut(|d| {
+        let sites = d.get_temp_mut_or_default::<Sites>(id());
+        if next == base {
+            sites.remove(site);
+        } else {
+            sites.insert(site.to_owned(), next);
+        }
+    });
+    set_fit(ctx, site, false);
+}
+
+pub(super) fn controls(ui: &mut egui::Ui, site: &str) {
+    let (now, fit) = current(ui.ctx(), site);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(site);
+        if ui.small_button("−").on_hover_text("Zoom out").clicked() {
+            change(ui.ctx(), site, Some(false));
+        }
+        if ui
+            .small_button(format!("{now}%"))
+            .on_hover_text("Reset zoom")
+            .clicked()
+        {
+            change(ui.ctx(), site, None);
+        }
+        if ui.small_button("+").on_hover_text("Zoom in").clicked() {
+            change(ui.ctx(), site, Some(true));
+        }
+        if ui.selectable_label(fit, "Fit to Width").clicked() {
+            set_fit(ui.ctx(), site, !fit);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+impl Browser {
+    pub(super) fn own_zoom(&self, ctx: &egui::Context) -> Option<f64> {
+        own(ctx, self.site()?)
+    }
     pub(super) fn zoom(&self, ctx: &egui::Context) -> f64 {
         self.own_zoom(ctx).unwrap_or_else(|| default(ctx))
     }
-
-    /// Zooms the site; every tab that shows it follows in `apply_zoom`. A step is a scale the
-    /// user chose, so it ends Fit to Width as in Orca.
     pub(super) fn zoom_site(&self, ctx: &egui::Context, action: Action) {
-        let Some(site) = self.site() else { return };
-        let default = default(ctx);
-        let next = match action {
-            Action::ZoomIn => step(self.zoom(ctx), true),
-            Action::ZoomOut => step(self.zoom(ctx), false),
-            _ => default,
-        };
-        ctx.data_mut(|d| {
-            let sites = d.get_temp_mut_or_default::<Sites>(id());
-            if next == default {
-                sites.remove(site);
-            } else {
-                sites.insert(site.to_owned(), next);
-            }
-        });
-        self.fit_site(ctx, false);
+        if let Some(site) = self.site() {
+            let larger = match action {
+                Action::ZoomIn => Some(true),
+                Action::ZoomOut => Some(false),
+                _ => None,
+            };
+            change(ctx, site, larger);
+        }
     }
-
     pub(super) fn fits(&self, ctx: &egui::Context) -> bool {
-        self.site().is_some_and(|site| {
-            ctx.data(|d| {
-                d.get_temp::<Fitted>(fitted())
-                    .is_some_and(|sites| sites.contains(site))
-            })
-        })
+        self.site().is_some_and(|site| fits(ctx, site))
     }
-
-    /// Scales the site's pages down to the width of their tabs, on top of its zoom, or stops.
     pub(super) fn fit_site(&self, ctx: &egui::Context, on: bool) {
-        let Some(site) = self.site() else { return };
-        ctx.data_mut(|d| {
-            let sites = d.get_temp_mut_or_default::<Fitted>(fitted());
-            if on {
-                sites.insert(site.to_owned());
-            } else {
-                sites.remove(site);
-            }
-        });
+        if let Some(site) = self.site() {
+            set_fit(ctx, site, on);
+        }
     }
 
     /// Gives the view its site's zoom and fit, when that is not what it has.
@@ -173,7 +324,7 @@ impl Fit {
     }
 
     /// The call that brings the document to `site`, unless it is there.
-    fn turn(&mut self, site: Option<String>) -> Option<String> {
+    pub(super) fn turn(&mut self, site: Option<String>) -> Option<String> {
         if !std::mem::take(&mut self.fresh) && self.site == site {
             return None;
         }
@@ -185,7 +336,7 @@ impl Fit {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use crate::{Tab, tests::window};
@@ -363,5 +514,93 @@ mod tests {
         // A step back can show a document that is still fitted.
         fit.loaded();
         assert_eq!(fit.turn(None), off);
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn host_zoom_survives_only_by_choice_and_never_with_a_path() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        load(&ctx, &settings);
+        change(&ctx, "one.example", Some(true));
+        set_fit(&ctx, "one.example", true);
+        change(&ctx, "workspace", Some(true));
+        change(&ctx, "two.example/private", Some(false));
+        assert_eq!(current(&ctx, "one.example"), (110, true));
+        assert!(saved(&ctx, &settings).browser_site_zoom.is_none());
+        settings.browser_site_zoom = Some(Default::default());
+        let bytes = serde_json::to_vec(&saved(&ctx, &settings)).unwrap();
+        let saved_settings: Settings = serde_json::from_slice(&bytes).unwrap();
+        let names = saved_settings.browser_site_zoom.as_ref().unwrap();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names["one.example"], (Some(110), true));
+        let other = egui::Context::default();
+        load(&other, &saved_settings);
+        assert_eq!(current(&other, "one.example"), (110, true));
+        change(&other, "one.example", None);
+        load(&other, &saved_settings);
+        assert_eq!(current(&other, "one.example"), (100, false));
+        assert!(
+            saved(&other, &saved_settings)
+                .browser_site_zoom
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn forgetting_an_opted_in_site_requires_confirming_its_name() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700., 480.))
+            .build_ui_state(
+                |ui, preferences: &mut Settings| {
+                    load(ui.ctx(), preferences);
+                    settings(ui, preferences);
+                },
+                Settings::default(),
+            );
+        h.run_steps(3);
+        change(&h.ctx, "one.example", Some(true));
+        h.get_by_label(REMEMBER).click();
+        h.run_steps(3);
+        assert!(
+            saved(&h.ctx, h.state())
+                .browser_site_zoom
+                .unwrap()
+                .contains_key("one.example")
+        );
+        for action in ["Cancel", "Forget saved zoom"] {
+            h.get_by_label(REMEMBER).click();
+            h.run_steps(4);
+            h.get_by_label("one.example");
+            h.get_by_label(action).click();
+            h.run_steps(4);
+            assert_eq!(
+                saved(&h.ctx, h.state()).browser_site_zoom.is_some(),
+                action == "Cancel"
+            );
+        }
+        assert_eq!(current(&h.ctx, "one.example"), (110, false));
+    }
+
+    #[test]
+    fn the_zoom_draft_cannot_be_a_url_or_secret() {
+        for host in [
+            "user@domain",
+            "file:///path",
+            "site.example/a",
+            "one.example?x=y",
+            "workspace",
+            "",
+        ] {
+            assert!(!valid(host), "{host}");
+        }
+        assert!(valid("localhost"));
+        assert!(valid("xn--3e0b707e"));
     }
 }

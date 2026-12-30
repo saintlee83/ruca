@@ -161,29 +161,39 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-#[cfg(target_os = "macos")]
-fn heic(data: &[u8]) -> io::Result<Vec<u8>> {
-    // Hand the system codec a private copy. It never writes to the source.
-    let dir = tempfile::tempdir()?;
-    let source = dir.path().join("selected.heic");
-    let output = dir.path().join("converted.jpg");
-    fs::write(&source, data)?;
-    let result = std::process::Command::new("/usr/bin/sips")
-        .args([
-            "--setProperty",
-            "format",
-            "jpeg",
-            "--resampleHeightWidthMax",
-            "2000",
-        ])
-        .arg(&source)
-        .arg("--out")
-        .arg(&output)
-        .output()?;
-    if !result.status.success() {
-        return Err(io::Error::other("macOS could not convert this HEIC image."));
-    }
-    read(&output)
+pub(in crate::chat) fn is_heif(data: &[u8]) -> bool {
+    data.get(4..8) == Some(b"ftyp")
+        && matches!(
+            heifer::check_file_type(data),
+            heifer::FileTypeResult::Supported | heifer::FileTypeResult::MayBe
+        )
+}
+
+/// HEIF grids are scaled as the tiles arrive. A large photo never needs
+/// a full-size output buffer, or a second file containing its metadata.
+pub(super) fn heic(data: &[u8]) -> io::Result<DynamicImage> {
+    let options = heifer::Options::new()
+        .with_max_threads(1)
+        .with_max_pixels(16 * 1024 * 1024)
+        .with_max_memory_bytes(64 * 1024 * 1024)
+        .with_fallback_to_coded_color(true);
+    let preview = heifer::PreviewOptions::new(EDGE, EDGE)
+        .with_max_canvas_pixels(64 * 1024 * 1024)
+        .with_decode_options(options);
+    let image = heifer::decode_preview_rgba8(data, &preview).map_err(|_| {
+        io::Error::other("This HEIC image could not be decoded within the preview limits.")
+    })?;
+    let rgba = image::RgbaImage::from_raw(image.width, image.height, image.data)
+        .ok_or_else(|| io::Error::other("Invalid HEIC image dimensions."))?;
+    Ok(DynamicImage::ImageRgba8(rgba))
+}
+
+fn jpeg(image: DynamicImage) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+        .encode_image(&fit(image, EDGE).to_rgb8())
+        .map_err(io::Error::other)?;
+    Ok(out)
 }
 
 fn fit(image: DynamicImage, edge: u32) -> DynamicImage {
@@ -211,20 +221,12 @@ impl File {
         let (name, bytes) = match image::guess_format(&bytes) {
             Ok(ImageFormat::Png) => (name(&original, ".png"), bytes),
             Ok(ImageFormat::Jpeg) => (name(&original, ".jpg"), bytes),
-            Ok(ImageFormat::Tiff) => {
-                let image = fit(decode(&bytes)?, EDGE);
-                let mut out = Vec::new();
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
-                    .encode_image(&image.to_rgb8())
-                    .map_err(io::Error::other)?;
-                (name(&original, ".jpg"), out)
-            }
-            #[cfg(target_os = "macos")]
+            Ok(ImageFormat::Tiff) => (name(&original, ".jpg"), jpeg(decode(&bytes)?)?),
             _ if path.extension().is_some_and(|s| {
                 s.eq_ignore_ascii_case("heic") || s.eq_ignore_ascii_case("heif")
-            }) && bytes.get(4..8) == Some(b"ftyp") =>
+            }) && is_heif(&bytes) =>
             {
-                (name(&original, ".jpg"), heic(&bytes)?)
+                (name(&original, ".jpg"), jpeg(heic(&bytes)?)?)
             }
             _ => return Err(io::Error::other("Unsupported or invalid image.")),
         };
@@ -240,6 +242,9 @@ impl File {
     pub(super) fn clipboard(bytes: Vec<u8>) -> io::Result<Self> {
         if bytes.len() > crate::terminal::image_paste::MAX_BYTES {
             return Err(io::Error::other("The clipboard image exceeds 64 MiB."));
+        }
+        if is_heif(&bytes) {
+            return Ok(Self::saved("Pasted image.jpg".into(), jpeg(heic(&bytes)?)?));
         }
         let format = image::guess_format(&bytes).ok();
         let name = match format {

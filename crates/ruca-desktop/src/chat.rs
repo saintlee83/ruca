@@ -69,7 +69,6 @@ pub(crate) mod outputs;
 mod pasted_links;
 mod picker;
 mod pictures;
-#[cfg(target_os = "macos")]
 pub(crate) use pictures::picked_picture;
 pub(crate) use pictures::{out as picture_out, pasted_picture};
 mod plan;
@@ -1576,7 +1575,7 @@ impl Chat {
                                 ui, sessions, assets.map(|s| s.owner), &queued.image_attachments,
                                 &queued.prompt, None,
                             );
-                            files::chips(ui, &queued.prompt);
+                            files::chips(ui, &queued.prompt, sessions, assets.map(|s| s.owner), &mut self.pictures);
                         },
                     );
                     self.mcp.show(ui, agent, !self.turns.is_empty(), self.older_active.unwrap_or(active));
@@ -2278,7 +2277,13 @@ impl Chat {
                                                     &t.prompt,
                                                     Some((t.session, None)),
                                                 );
-                                                files::chips(ui, &t.prompt);
+                                                files::chips(
+                                                    ui,
+                                                    &t.prompt,
+                                                    sessions,
+                                                    assets.map(|s| s.owner),
+                                                    &mut self.pictures,
+                                                );
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
                                                 }

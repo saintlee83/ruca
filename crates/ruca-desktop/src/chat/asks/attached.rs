@@ -32,6 +32,7 @@ struct Item {
 #[derive(Default)]
 pub(super) struct Files {
     items: Vec<Item>,
+    preview: Option<pictures::media::text::Preview>,
     full: bool,
 }
 
@@ -155,10 +156,20 @@ impl Files {
 
     /// The list, with a way to take each off. True once one was.
     pub fn show(&mut self, ui: &mut Ui, most: f32) -> bool {
+        self.choices(ui, most, "the answer")
+    }
+
+    /// A preview is read-only. What goes to the recipient is still read and
+    /// checked again when the owner saves or sends.
+    pub fn choices(&mut self, ui: &mut Ui, most: f32, destination: &str) -> bool {
         if self.full {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("An answer takes up to {MAX_FILES} files."),
+                if destination == "the answer" {
+                    format!("An answer takes up to {MAX_FILES} files.")
+                } else {
+                    format!("Choose up to {MAX_FILES} files.")
+                },
             );
         }
         if self.is_empty() {
@@ -168,7 +179,10 @@ impl Files {
         let mut remove = None;
         super::scroll(ui, "attached", most, |ui| {
             for (index, item) in self.items.iter_mut().enumerate() {
-                let row = ui.push_id(index, |ui| ui.horizontal(|ui| item.row(ui)).inner);
+                let row = ui.push_id(index, |ui| {
+                    ui.horizontal(|ui| item.row(ui, destination, &mut self.preview))
+                        .inner
+                });
                 if mem::take(&mut item.fresh) {
                     row.response.scroll_to_me(None);
                 }
@@ -177,6 +191,13 @@ impl Files {
                 }
             }
         });
+        if self
+            .preview
+            .as_mut()
+            .is_some_and(|preview| preview.show(ui, None, None))
+        {
+            self.preview = None;
+        }
         if let Some(index) = remove {
             self.items.remove(index);
             self.full = false;
@@ -186,13 +207,21 @@ impl Files {
 }
 
 impl Item {
-    fn row(&self, ui: &mut Ui) -> bool {
+    fn row(
+        &self,
+        ui: &mut Ui,
+        destination: &str,
+        preview: &mut Option<pictures::media::text::Preview>,
+    ) -> bool {
         let name = match &self.load {
             Load::Ready(ready) => ready.copy.name(),
             _ => &self.name,
         };
-        let off =
-            controls::small_icon_button(ui, Icon::Close, &format!("Remove {name} from the answer"));
+        let off = controls::small_icon_button(
+            ui,
+            Icon::Close,
+            &format!("Remove {name} from {destination}"),
+        );
         if off.gained_focus() {
             off.scroll_to_me(None);
         }
@@ -202,12 +231,31 @@ impl Item {
                 ui.add(Label::new(RichText::new(name).small()).truncate());
             }
             Load::Ready(ready) => {
+                let mut show = false;
                 if let Some(thumb) = &ready.thumb {
-                    ui.add(egui::Image::new(thumb).fit_to_exact_size(vec2(36., 28.)));
+                    let image = egui::Image::new(thumb).fit_to_exact_size(vec2(36., 28.));
+                    show = ui
+                        .add(image.sense(egui::Sense::click()))
+                        .on_hover_text("Open preview")
+                        .clicked();
                 }
                 let label = format!("{name} · {}", files::size(ready.copy.size()));
-                ui.add(Label::new(RichText::new(&label).small()).truncate())
-                    .on_hover_text(label);
+                let chip = Label::new(RichText::new(&label).small())
+                    .truncate()
+                    .sense(egui::Sense::click());
+                if ui
+                    .add(chip)
+                    .on_hover_text(format!("{label}\nOpen preview"))
+                    .clicked()
+                    || show
+                {
+                    let copy = ready.copy.clone();
+                    *preview = Some(pictures::media::text::Preview::draft(
+                        ui.ctx(),
+                        name.to_owned(),
+                        move || Ok(copy.read()?.bytes.to_vec()),
+                    ));
+                }
             }
             Load::Failed(why) => {
                 let ink = ui.visuals().error_fg_color;

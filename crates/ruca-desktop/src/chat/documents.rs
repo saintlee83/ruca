@@ -133,6 +133,7 @@ enum Action {
     Reference,
     Copy,
     Review,
+    Preview,
     /// Pasted text in the message, or as a file with it.
     Paste(Permission),
 }
@@ -223,8 +224,15 @@ impl Pick {
                 action = Action::Remove;
             }
             let checking = self.checking.is_some();
-            let title = ui.add(egui::Label::new(RichText::new(&label).small()).truncate());
-            title.on_hover_text(&label);
+            let title = ui.add(
+                egui::Label::new(RichText::new(&label).small())
+                    .truncate()
+                    .sense(egui::Sense::click()),
+            );
+            let title = title.on_hover_text(format!("{label}\nOpen preview"));
+            if title.clicked() && editable && !checking {
+                action = Action::Preview;
+            }
             if checking {
                 crate::motion::spinner(ui);
             }
@@ -286,6 +294,7 @@ pub(super) struct Documents {
     active: Bucket,
     parked: HashMap<Option<Uuid>, Bucket>,
     review: Option<Dialog>,
+    preview: Option<(Uuid, Box<super::pictures::media::text::Preview>)>,
     notice: Option<String>,
     last_frame: Option<u64>,
     restore: Option<Uuid>,
@@ -322,6 +331,7 @@ impl super::Chat {
 impl Documents {
     pub fn switch(&mut self, old: Option<Uuid>, new: Option<Uuid>) {
         self.review = None;
+        self.preview = None;
         self.restore = None;
         self.notice = None;
         let outgoing = std::mem::take(&mut self.active);
@@ -336,6 +346,7 @@ impl Documents {
             self.active.items.clear();
             self.notice = None;
             self.review = None;
+            self.preview = None;
         } else {
             self.parked.remove(&owner);
         }
@@ -347,6 +358,7 @@ impl Documents {
 
     pub fn ready(&self) -> bool {
         self.review.is_none()
+            && self.preview.is_none()
             && self
                 .active
                 .items
@@ -377,7 +389,8 @@ impl Documents {
 
     /// Takes what was dropped for `owner`, unless the files now belong elsewhere or are reviewed.
     pub fn accept_drop(&mut self, workspace: &Path, owner: Id, paths: &[PathBuf]) -> bool {
-        let here = self.active.owner == Some(owner) && self.review.is_none();
+        let here =
+            self.active.owner == Some(owner) && self.review.is_none() && self.preview.is_none();
         if here {
             self.pick_paths(workspace, paths.iter().cloned());
         }
@@ -595,6 +608,7 @@ impl Documents {
     pub fn release_hidden(&mut self, frame: u64) {
         if self.last_frame.is_some_and(|last| last < frame) {
             self.review = None;
+            self.preview = None;
             self.restore = None;
         }
     }
@@ -618,6 +632,7 @@ impl Documents {
                 items: held,
             };
             self.review = None;
+            self.preview = None;
             self.restore = None;
         }
         self.choose_again(ctx, to);
@@ -632,6 +647,14 @@ impl Documents {
                     Err(e) => self.notice = Some(e.to_string()),
                 }
             }
+        }
+        if let Some((id, mut preview)) = self.preview.take()
+            && self.active.items.iter().any(|item| item.id == id)
+        {
+            if !preview.show(host, None, None) {
+                self.preview = Some((id, preview));
+            }
+            return true;
         }
         let Some(mut dialog) = self.review.take() else {
             return false;
@@ -765,6 +788,18 @@ impl Documents {
                                 let agreed = source.copy(root?.as_ref(), room)?;
                                 Ok((source, agreed, None))
                             }));
+                        }
+                        Action::Preview => {
+                            let source = item.source.clone();
+                            let root = source.root(to);
+                            let (sessions, chat) = (to.sessions.clone(), to.chat);
+                            let preview = super::pictures::media::text::Preview::draft(
+                                ui.ctx(),
+                                item.name().to_owned(),
+                                move || source.preview(&sessions, chat, root?.as_ref()),
+                            );
+                            self.preview = Some((item.id, Box::new(preview)));
+                            ui.ctx().request_repaint();
                         }
                         Action::Review => {
                             let source = item.source.clone();

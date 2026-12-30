@@ -251,7 +251,6 @@ fn a_markdown_sheet_keeps_the_invoking_group_and_rejects_another_workspace() -> 
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_markdown_preview_exports_the_text_shown_where_the_sheet_says() -> io::Result<()> {
     let root = tempfile::tempdir()?;

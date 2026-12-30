@@ -61,8 +61,7 @@ pub(super) fn accepts(path: &Path) -> bool {
 /// What an iPhone takes. No browser shows it, so it is converted as for a chat.
 fn heic(path: &Path) -> bool {
     let kind = path.extension().unwrap_or_default();
-    cfg!(target_os = "macos")
-        && (kind.eq_ignore_ascii_case("heic") || kind.eq_ignore_ascii_case("heif"))
+    kind.eq_ignore_ascii_case("heic") || kind.eq_ignore_ascii_case("heif")
 }
 
 fn read(path: &Path) -> io::Result<(String, Vec<u8>)> {
@@ -70,7 +69,6 @@ fn read(path: &Path) -> io::Result<(String, Vec<u8>)> {
     if !path.symlink_metadata()?.is_file() {
         return Err(io::Error::other("Only a regular file can be copied in."));
     }
-    #[cfg(target_os = "macos")]
     if heic(path) {
         return chat::picked_picture(path);
     }

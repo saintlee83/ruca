@@ -12,6 +12,7 @@ pub(crate) struct Problem {
     pub at: Range<usize>,
     pub warning: bool,
     pub message: &'static str,
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,6 +82,7 @@ impl<'a> Reader<'a> {
                 at,
                 warning,
                 message,
+                detail: None,
             });
         }
     }
@@ -356,6 +358,87 @@ impl<'a> Reader<'a> {
         }
         self.error(start..start + rest.len(), "This string has no end.");
         rest.len()
+    }
+}
+
+/// For an otherwise valid document, replace comments and trailing commas by
+/// whitespace. The byte offsets stay those of the text in the editor.
+pub(super) fn without_comments(text: &str) -> String {
+    let mut reader = Reader {
+        text,
+        at: 0,
+        comments: true,
+        found: vec![],
+    };
+    let mut out = vec![b' '; text.len()];
+    let mut comma = None;
+    loop {
+        let (token, at) = reader.token();
+        if token == Token::End {
+            return String::from_utf8(out).expect("whole UTF-8 tokens and spaces");
+        }
+        if let Some(last) = comma.take()
+            && matches!(token, Token::Close(_))
+        {
+            out[last] = b' ';
+        }
+        comma = (token == Token::Comma).then_some(at.start);
+        out[at.clone()].copy_from_slice(&text.as_bytes()[at]);
+    }
+}
+
+/// Map JSON pointers from a schema validator to the first token of each value.
+/// Called only on a document already accepted by serde_json. Keep one current
+/// path rather than a copy of its ancestors on every value of a large file.
+pub(super) fn locate(text: &str, wanted: &mut std::collections::HashMap<String, Range<usize>>) {
+    let mut reader = Reader {
+        text,
+        at: 0,
+        comments: true,
+        found: vec![],
+    };
+    let mut path = String::new();
+    let mut containers = Vec::<(usize, Option<usize>)>::new();
+    let mut property = false;
+    loop {
+        let (token, at) = reader.token();
+        match token {
+            Token::End => break,
+            Token::Close(_) => {
+                containers.pop();
+                property = false;
+            }
+            Token::Comma => {
+                if let Some((end, index)) = containers.last_mut() {
+                    path.truncate(*end);
+                    if let Some(index) = index {
+                        *index += 1;
+                        path.push('/');
+                        path.push_str(&index.to_string());
+                    } else {
+                        property = true;
+                    }
+                }
+            }
+            Token::Colon => property = false,
+            Token::String if property => {
+                let name = key(&text[at]);
+                path.push('/');
+                path.push_str(&name.replace('~', "~0").replace('/', "~1"));
+            }
+            _ => {
+                if let Some(place) = wanted.get_mut(&path) {
+                    *place = at;
+                }
+                if let Token::Open(object) = token {
+                    containers.push((path.len(), (!object).then_some(0)));
+                    property = object;
+                    if !object {
+                        path.push_str("/0");
+                    }
+                }
+            }
+        }
     }
 }
 

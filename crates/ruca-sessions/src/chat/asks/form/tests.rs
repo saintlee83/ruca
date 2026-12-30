@@ -295,3 +295,19 @@ fn each_answer_is_told_as_mcp_means_it() {
     }
     assert_eq!(action(&form, &Answer::Once), None);
 }
+
+#[test]
+fn answers_to_same_type_fields_keep_their_names_with_an_incomplete_property_order() {
+    let mut request: Value=serde_json::from_str(r#"{"mode":"form","message":"Fill this","requestedSchema":{"type":"object","properties":{"z":{"type":"string"},"m":{"type":"string"},"a":{"type":"string"}}}}"#).unwrap();
+    let result = |params: &Value, entries: &[&str]| {
+        let Wants::Form(form) = read(&"tools".into(), params).unwrap() else {
+            panic!()
+        };
+        let answers: Vec<_> = entries.iter().map(|text| typed(text)).collect();
+        Value::Object(form.content(&answers).unwrap())
+    };
+    let expected = json!({"a":"first","m":"middle","z":"last"});
+    assert_eq!(result(&request, &["first", "middle", "last"]), expected);
+    request["propertyOrder"] = json!(["m"]);
+    assert_eq!(result(&request, &["middle", "first", "last"]), expected);
+}

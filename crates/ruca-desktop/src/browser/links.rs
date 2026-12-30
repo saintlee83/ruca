@@ -1,6 +1,8 @@
 //! Links that leave the web. WebKit asks here before a frame goes anywhere: a link of another app
 //! is handed to the system once the user agreed, and only a frame may show an address that holds
 //! its own content.
+mod auth;
+
 use super::{Url, address, dialogs::Asked, dialogs::native::origin};
 use block2::Block;
 use objc2::{
@@ -10,7 +12,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL, NSURLAuthenticationChallenge};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
 };
@@ -161,6 +163,7 @@ impl Host {
 pub(super) struct State {
     original: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
     host: Rc<Host>,
+    login: auth::Login,
 }
 
 define_class!(
@@ -188,6 +191,17 @@ define_class!(
     }
 
     unsafe impl WKNavigationDelegate for RucaBrowserLinks {
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn authenticate(
+            &self,
+            view: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            done: &Block<auth::Answer>,
+        ) {
+            let state = self.ivars();
+            state.login.ask(view, state.host.local, challenge, done);
+        }
+
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide(
             &self,
@@ -195,13 +209,14 @@ define_class!(
             action: &WKNavigationAction,
             done: &Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            let State { original, host } = self.ivars();
+            let State { original, host, .. } = self.ivars();
             // SAFETY: Side-effect-free getters of the live action, and the call passed on as
             // WebKit made it.
             unsafe {
                 let frame = action.targetFrame();
                 let framed = frame.as_ref().is_some_and(|frame| !frame.isMainFrame());
                 if frame.is_some() && !framed {
+                    self.ivars().login.cancel();
                     let method = action.request().HTTPMethod();
                     host.form.set(method.is_none_or(|method| method.to_string() != "GET"));
                 }
@@ -234,7 +249,7 @@ impl RucaBrowserLinks {
         action: &WKNavigationAction,
         done: &Block<dyn Fn(WKNavigationActionPolicy)>,
     ) {
-        let State { original, host } = self.ivars();
+        let State { original, host, .. } = self.ivars();
         let Some(site) = target(action).and_then(|target| address(&target).ok()) else {
             done.call((WKNavigationActionPolicy::Cancel,));
             return;
@@ -265,6 +280,7 @@ impl RucaBrowserLinks {
             let this = Self::alloc(web.mtm()).set_ivars(State {
                 original: web.navigationDelegate()?,
                 host,
+                login: auth::Login::default(),
             });
             let this: Retained<Self> = msg_send![super(this), init];
             web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*this)));

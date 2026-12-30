@@ -20,8 +20,8 @@ pub(super) const ENTRIES: &[&str] = &[
     REVIEW,
     crate::browser::home::LABEL,
     "Default search engine",
-    #[cfg(target_os = "macos")]
     crate::browser::zoom::LABEL,
+    crate::browser::zoom::REMEMBER,
     #[cfg(target_os = "macos")]
     crate::browser::idle::LABEL,
     "Open in apps",
@@ -43,7 +43,7 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
         REVIEW => "cleanup clean up delete worktrees manual",
         crate::browser::home::LABEL => "browser homepage start page new tab url",
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
-        #[cfg(target_os = "macos")]
+        crate::browser::zoom::REMEMBER => "browser site page zoom remember fit width private",
         crate::browser::zoom::LABEL => "browser page zoom scale default new tab site percentage",
         #[cfg(target_os = "macos")]
         crate::browser::idle::LABEL => "browser memory saver sleep release idle inactive tabs",
@@ -124,11 +124,9 @@ impl Desktop {
             if let Some(engine) = engine {
                 self.settings.search_engine = engine.to_owned();
             }
+            crate::browser::zoom::settings(ui, &mut self.settings);
             #[cfg(target_os = "macos")]
-            {
-                crate::browser::zoom::settings(ui, &mut self.settings.browser_default_zoom);
-                crate::browser::idle::settings(ui, &mut self.settings.browser_idle_hours);
-            }
+            crate::browser::idle::settings(ui, &mut self.settings.browser_idle_hours);
         });
         group(ui, "Open in apps", |ui| {
             for (name, _) in crate::sidebar::editors() {

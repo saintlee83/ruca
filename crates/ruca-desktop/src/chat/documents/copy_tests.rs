@@ -208,3 +208,38 @@ fn a_send_that_fails_keeps_no_copy() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn opening_a_binary_file_previews_only_its_bytes_and_never_sends_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let file = root.path().join("report.pdf");
+    fs::write(&file, BYTES)?;
+    f.picker(&mut h, vec![file]);
+    h.get_by_label("External file · report.pdf").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("in hexadecimal").is_some()
+    });
+    assert!(h.query_by_label("Include contents").is_none());
+    h.get_by_label("Close preview").click();
+    h.run_steps(4);
+    nothing_sent(&h, &f)?;
+    assert!(!f.chat(&h).documents.ready());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preview_refuses_the_same_linked_directory_as_a_copy() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("project");
+    fs::create_dir_all(root.join("real"))?;
+    fs::write(root.join("real/read.txt"), "sensitive")?;
+    std::os::unix::fs::symlink("real", root.join("alias"))?;
+    let dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
+    let sessions = ruca_sessions::Store::at(&tmp.path().join("profile"))?;
+    let linked = source::Source::Workspace("alias/read.txt".into());
+    assert!(linked.copy(Some(&dir), MAX_BYTES).is_err());
+    assert!(linked.preview(&sessions, None, Some(&dir)).is_err());
+    Ok(())
+}

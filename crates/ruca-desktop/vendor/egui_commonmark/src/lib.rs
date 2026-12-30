@@ -103,7 +103,10 @@ pub struct Block {
 impl Block {
     pub fn new(events: Vec<(pulldown_cmark::Event<'static>, Range<usize>)>) -> Self {
         use pulldown_cmark::{Event, Tag};
-        let moves = |event: &Event| matches!(event, Event::Start(Tag::Image { .. }) | Event::Html(_));
+        let moves = |event: &Event| {
+            matches!(event, Event::Start(Tag::Image { .. }) | Event::Html(_))
+                || matches!(event, Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(lang))) if lang.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("mermaid")))
+        };
         Self {
             moves: events.iter().any(|(event, _)| moves(event)),
             events,

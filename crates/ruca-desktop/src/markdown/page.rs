@@ -106,6 +106,7 @@ impl Page {
         show: impl FnOnce(CommonMarkViewer, &mut Ui, &mut CommonMarkCache) -> Response,
     ) -> Response {
         cache.render_image = Some(pictures::show);
+        cache.render_diagram = Some(super::diagrams::show);
         cache.render_details = Some(section);
         let info = egui::UiStackInfo::default().with_tag_value(TAG, self);
         let scope = egui::UiBuilder::new()

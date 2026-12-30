@@ -358,6 +358,42 @@ impl Source {
         })
     }
 
+    pub fn preview(
+        &self,
+        sessions: &ruca_sessions::Store,
+        current: Option<Uuid>,
+        root: Option<&Dir>,
+    ) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Stored { chat, id, name } => {
+                if Some(*chat) != current {
+                    return Err(refused());
+                }
+                let (item, bytes) = sessions
+                    .chats()?
+                    .verified_attachment(*chat, *id, MAX_BYTES)?;
+                if item.name != *name {
+                    return Err(changed());
+                }
+                Ok(bytes)
+            }
+            Self::Pasted { text, .. } => Ok(text.as_bytes().to_vec()),
+            Self::Kept { bytes, .. } => Ok(bytes.to_vec()),
+            Self::External(_) | Self::Workspace(_) => {
+                let (dir, path) = self.file(root)?;
+                let before = Revision::read(&dir, path).ok_or_else(refused)?;
+                let bytes = local::read(&dir, path, MAX_BYTES as usize).map_err(|_| refused())?;
+                if bytes.len() as u64 > MAX_BYTES {
+                    return Err(io::Error::other("Choose files up to 50 MB."));
+                }
+                if Revision::read(&dir, path).as_ref() != Some(&before) {
+                    return Err(changed());
+                }
+                Ok(bytes)
+            }
+        }
+    }
+
     pub fn review(
         &self,
         chats: &Chats,

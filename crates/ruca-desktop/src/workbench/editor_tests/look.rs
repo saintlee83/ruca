@@ -329,3 +329,35 @@ fn the_problems_of_a_json_file_are_marked_and_lead_to_their_places() -> io::Resu
     assert_eq!(waves(&h, red), 0);
     Ok(())
 }
+
+#[test]
+fn the_json_schema_button_names_what_is_read_and_rereads_on_request() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("project");
+    fs::create_dir_all(&root)?;
+    fs::write(
+        root.join("schema.json"),
+        r#"{"properties":{"port":{"type":"integer"}}}"#,
+    )?;
+    let text = r#"{"$schema":"./schema.json","port":"wrong"}"#;
+    let mut h = open(dir.path(), "config.json", text)?;
+    until(&mut h, |h| h.query_by_label("JSON problems (1)").is_some());
+    h.get_by_label("JSON problems (1)").click();
+    h.run_steps(4);
+    h.get_by_label_contains("Local schema");
+    h.get_by_label_contains("integer");
+    fs::write(root.join("schema.json"), "{}")?;
+    h.get_by_label("Check again").click();
+    until(&mut h, |h| h.query_by_label("JSON schema").is_some());
+    h.get_by_label("JSON schema").click();
+    h.run_steps(4);
+    h.get_by_label("No schema errors.");
+
+    let mut h = open(&dir.path().join("other"), "package.json", "{}")?;
+    until(&mut h, |h| h.query_by_label("JSON schema").is_some());
+    h.get_by_label("JSON schema").click();
+    h.run_steps(4);
+    h.get_by_label("https://www.schemastore.org/package.json");
+    h.get_by_label("Download and check");
+    Ok(())
+}

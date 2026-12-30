@@ -17,6 +17,7 @@ const LATE: Duration = Duration::from_secs(5);
 
 /// Reads a request, or says why it is refused.
 pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
+    let request = &for_review(request);
     let params = &request["params"];
     if request["foreign"] == true {
         return Err("it came from another session");

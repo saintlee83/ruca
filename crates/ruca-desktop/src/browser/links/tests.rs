@@ -97,6 +97,7 @@ fn told(kind: WKNavigationType, to: &str, agrees: bool) -> Told {
         let links = RucaBrowserLinks::alloc(mtm).set_ivars(State {
             original: ProtocolObject::from_retained(original),
             host,
+            login: auth::Login::default(),
         });
         let links: Retained<RucaBrowserLinks> = msg_send![super(links), init];
         links.webView_decidePolicyForNavigationAction_decisionHandler(&view, &action, &done);

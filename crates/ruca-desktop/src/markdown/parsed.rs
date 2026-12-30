@@ -367,7 +367,8 @@ fn cut(events: Events<'static>, sections: &[Section], size: usize) -> Vec<Part> 
             depth += html::step(&event);
             details += usize::from(html::section(&event).is_some());
             tables += usize::from(matches!(event, Event::Start(Tag::Table(_))));
-            part.moves |= matches!(event, Event::Start(Tag::Image { .. }));
+            part.moves |= matches!(event, Event::Start(Tag::Image { .. }))
+                || matches!(&event, Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(lang))) if super::diagrams::fence(Some(lang)));
             let next = own
                 .peek()
                 .filter(|(next, _)| depth == 0 && span.end >= from + size && can_cut(&event, next));

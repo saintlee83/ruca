@@ -182,10 +182,13 @@ fn the_repository_s_issue_command_stays_known_beside_the_profile_s_own() -> io::
     // The CLI prints what it always has.
     fs::remove_dir(folder.join("issue-command"))?;
     let printed = serde_json::to_value(store.repo_hooks(&project, None)?)?;
-    let printed = printed.as_object().unwrap().keys();
-    assert_eq!(
-        printed.collect::<Vec<_>>(),
-        ["archive", "issueCommand", "setup"]
-    );
+    let mut keys: Vec<_> = printed
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["archive", "issueCommand", "setup"]);
     Ok(())
 }

@@ -244,7 +244,12 @@ fn a_hook_that_only_tells_the_state_of_a_terminal_guards_nothing() {
         let settings = hook("BeforeTool", command);
         assert!(!holds_hooks(&settings), "{settings}");
         // The user's own beside it, or made out of it.
-        let both = settings.replace("[{\"command\"", "[{\"command\":\"guard\"},{\"command\"");
+        let mut both: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        both["hooks"]["BeforeTool"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"command":"guard"}));
+        let both = both.to_string();
         assert_ne!(both, settings);
         assert!(holds_hooks(&both), "{both}");
         assert!(holds_hooks(&hook(

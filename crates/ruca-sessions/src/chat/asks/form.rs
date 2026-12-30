@@ -162,7 +162,8 @@ fn form(server: String, message: String, params: &Value) -> Result<Wants, &'stat
     let order = params["propertyOrder"].as_array();
     let place = |key: &String| order.and_then(|all| all.iter().position(|one| one == key));
     let mut properties: Vec<_> = properties.iter().collect();
-    properties.sort_by_key(|(key, _)| place(key).unwrap_or(usize::MAX));
+    // The window and the worker must also agree when the order is missing or partial.
+    properties.sort_by_key(|(key, _)| (place(key).unwrap_or(usize::MAX), *key));
     let fields = properties
         .into_iter()
         .map(|(key, about)| field(key, about, required.contains(key)))

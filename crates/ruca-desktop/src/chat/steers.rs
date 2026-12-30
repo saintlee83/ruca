@@ -137,7 +137,7 @@ impl Bubble<'_> {
             let turn = (!matches!(fate, Fate::Waiting)).then_some((self.turn.session, None));
             self.pictures
                 .saved_row(ui, self.sessions, owner, images, prompt, turn);
-            files::chips(ui, prompt);
+            files::chips(ui, prompt, self.sessions, owner, self.pictures);
             if let Some(quote) = &quote {
                 reply::summary(ui, quote);
             }
