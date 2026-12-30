@@ -300,6 +300,108 @@ fn installed(folders: &[PathBuf], projects: &[PathBuf]) -> io::Result<Vec<PathBu
     Ok(trusted)
 }
 
+/// Prepare a global npm installation outside the registered projects. No workspace
+/// environment, package manager overrides or agent credentials are passed on.
+pub fn npm_installer(store: &Store) -> io::Result<std::process::Command> {
+    let projects: Vec<_> = store.list()?.into_iter().map(|p| p.path).collect();
+    let dirs: Vec<_> = folders()
+        .iter()
+        .filter_map(|p| crate::canonical_path(p).ok())
+        .filter(|p| gh_login::out_of_reach(&p.join("node"), &projects))
+        .collect();
+    let search = env::join_paths(&dirs).map_err(io::Error::other)?;
+    let missing = || {
+        invalid(
+            "Could not find Node.js and npm outside the project folders. Install Node.js or use the agent’s own instructions.",
+        )
+    };
+    let node = crate::diagnostics::locate("node", &search)
+        .filter(|p| gh_login::trusted(p, &projects))
+        .ok_or_else(missing)?;
+    #[cfg(windows)]
+    let npm = node
+        .parent()
+        .map(|parent| parent.join("node_modules/npm/bin/npm-cli.js"))
+        .and_then(|p| crate::canonical_path(&p).ok())
+        .filter(|p| p.is_file() && gh_login::out_of_reach(p, &projects))
+        .ok_or_else(missing)?;
+    #[cfg(not(windows))]
+    let npm = crate::diagnostics::locate("npm", &search)
+        .filter(|p| gh_login::trusted(p, &projects))
+        .ok_or_else(missing)?;
+    let mut cmd = std::process::Command::new(node);
+    cmd.arg(npm).env_clear().env("PATH", search);
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "SystemRoot",
+        "SystemDrive",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "USER",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    Ok(cmd)
+}
+
+/// Prepare the CLI with the same environment used to check its active login. A selected
+/// account may be different from gh's default, which needs an explicit switch by the owner.
+pub(crate) fn stack_program(expected: &super::Access) -> io::Result<(PathBuf, OsString)> {
+    let store = Store::open_default()?;
+    let projects = projects(&store)?;
+    let folders = folders();
+    let gh = installed(&folders, &projects)?.swap_remove(0);
+    let safe = folders
+        .iter()
+        .filter_map(|dir| crate::canonical_path(dir).ok())
+        .filter(|dir| gh_login::out_of_reach(&dir.join("gh"), &projects));
+    let search = env::join_paths(safe).map_err(io::Error::other)?;
+    let active = gh_login::start(
+        &gh,
+        &["auth", "token", "--hostname", GITHUB],
+        Some(&search),
+        4096,
+        WAIT,
+    )
+    .and_then(gh_login::token_in)?;
+    same_stack_login(expected, &active)?;
+    Ok((gh, search))
+}
+
+fn same_stack_login(expected: &super::Access, current: &str) -> io::Result<()> {
+    if current.is_empty() || expected.token.as_deref() != Some(current) {
+        return Err(invalid(
+            "Use the same GitHub CLI login for this project and gh stack. Switch logins in gh, then review the stack again.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn stack_command(
+    program: &Path,
+    search: &std::ffi::OsStr,
+    path: &Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    gh_login::login_environment(&mut cmd);
+    cmd.current_dir(path)
+        .env("PATH", search)
+        .env("GH_HOST", GITHUB)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    if let Some(socket) = variable("SSH_AUTH_SOCK") {
+        cmd.env("SSH_AUTH_SOCK", socket);
+    }
+    cmd
+}
+
 fn ask_gh(folders: &[PathBuf], projects: &[PathBuf], wait: Duration) -> io::Result<String> {
     let gh = installed(folders, projects)?.swap_remove(0);
     // A version manager's stand-in for `gh` looks for the program itself here.

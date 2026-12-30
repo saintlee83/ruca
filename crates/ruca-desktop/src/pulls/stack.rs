@@ -1,6 +1,7 @@
 //! Orca's stack map: the pull requests of the GitHub stack the open one is in, the top one
 //! first. It is read when it is unfolded, and stays while one goes from one to the next.
 
+mod actions;
 use crate::{
     controls::{self, RowFill},
     icons::{self, Icon},
@@ -23,6 +24,7 @@ const ROW: f32 = 26.0;
 #[derive(Default)]
 pub(super) struct Stack {
     open: bool,
+    pub(super) actions: actions::Actions,
     /// The number of the stack, and its pull requests.
     rows: Option<(u64, Vec<Member>)>,
     /// They are shown until they have been read again.
@@ -99,6 +101,9 @@ impl Stack {
 
     /// `narrow` leaves out all but the first facts of a row, which its tooltip has.
     pub(super) fn show(&mut self, ui: &mut Ui, path: &Path, header: &Header, narrow: bool) {
+        if !narrow && header.place().is_none() && !header.stacked() {
+            self.actions.show(ui, path, header);
+        }
         let Some(place) = header.place() else {
             return;
         };
@@ -139,6 +144,9 @@ impl Stack {
         controls::text(ui, pos2(x, middle), end - x, &order, small.clone(), ink);
         if response.on_hover_text(&label).clicked() {
             self.open = !self.open;
+        }
+        if !narrow && (self.open || self.actions.pending()) {
+            self.actions.show(ui, path, header);
         }
         if !self.open {
             return;

@@ -279,3 +279,16 @@ mod programs {
         Ok(())
     }
 }
+
+#[test]
+fn a_stack_never_runs_under_a_different_active_login() {
+    let mut expected = crate::accounts::Access::default();
+    assert!(same_stack_login(&expected, "").is_err());
+    expected.token = Some("first-fixture".into());
+    let mismatch = same_stack_login(&expected, "second-fixture")
+        .unwrap_err()
+        .to_string();
+    assert!(mismatch.contains("same GitHub CLI login"));
+    assert!(!mismatch.contains("fixture"));
+    assert!(same_stack_login(&expected, "first-fixture").is_ok());
+}

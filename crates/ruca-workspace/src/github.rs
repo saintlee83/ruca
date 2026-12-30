@@ -712,7 +712,7 @@ impl PullAction<'_> {
                     .and_then(|pull| {
                         check_no_stack(
                             &pull,
-                            "This pull request is in a stack, which Ruca cannot merge. GitHub refused it and merged nothing. Merge it on GitHub, together with any open pull requests below it.",
+                            "This pull request is in a stack. GitHub refused the single merge and merged nothing. Open the stack in Ruca or GitHub to review all affected pull requests.",
                         )
                     })
                     .err()
@@ -725,7 +725,7 @@ impl PullAction<'_> {
 }
 
 /// GitHub's requests to merge one pull request, now or later, do not take one of a stack.
-pub const STACK_MERGE: &str = "This pull request is in a stack, which Ruca cannot merge. Nothing was sent. Merge it on GitHub, together with any open pull requests below it.";
+pub const STACK_MERGE: &str = "This pull request is in a stack. Nothing was sent. Open the stack in Ruca or GitHub to review all affected pull requests.";
 pub const STACK_AUTO_MERGE: &str = "This pull request is in a stack, for which only GitHub's page can enable auto-merge. Nothing was sent.";
 
 /// Refuses it with one of the texts above. The kind of the error tells it from other refusals.

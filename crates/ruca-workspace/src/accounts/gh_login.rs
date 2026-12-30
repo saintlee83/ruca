@@ -378,23 +378,10 @@ pub(super) fn token_in(output: Vec<u8>) -> io::Result<String> {
     Ok(text.to_owned())
 }
 
-/// Runs `gh` without questions and without this process's variables, but for those that lead to
-/// its settings and to the keychain. `search` is its PATH, by default the system's.
-pub(super) fn start(
-    program: &Path,
-    args: &[&str],
-    search: Option<&OsStr>,
-    limit: usize,
-    wait: Duration,
-) -> io::Result<Vec<u8>> {
-    let home = home().ok_or_else(|| invalid("Owner home unavailable"))?;
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .current_dir(home)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .args(args);
+/// Use the same profile for checking a login and running a reviewed gh operation.
+/// Tokens in the caller's environment must never reach an extension or Git hook.
+pub(super) fn login_environment(cmd: &mut Command) {
+    cmd.env_clear();
     for k in [
         "HOME",
         "USERPROFILE",
@@ -419,6 +406,25 @@ pub(super) fn start(
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_TELEMETRY", "false")
         .env("NO_COLOR", "1");
+}
+
+/// Runs `gh` without questions and without this process's variables, but for those that lead to
+/// its settings and to the keychain. `search` is its PATH, by default the system's.
+pub(super) fn start(
+    program: &Path,
+    args: &[&str],
+    search: Option<&OsStr>,
+    limit: usize,
+    wait: Duration,
+) -> io::Result<Vec<u8>> {
+    let home = home().ok_or_else(|| invalid("Owner home unavailable"))?;
+    let mut cmd = Command::new(program);
+    cmd.current_dir(home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .args(args);
+    login_environment(&mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

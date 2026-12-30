@@ -218,7 +218,7 @@ fn only_a_registered_stack_is_shown_and_it_is_merged_on_github() {
     let ui = window(known());
     let merge = ui.get_by_label("Merge pull request");
     assert!(merge.accesskit_node().is_disabled());
-    ui.get_by_label_contains("In a stack. Merge it on GitHub");
+    ui.get_by_label_contains("Expand the stack on the pull request page");
 }
 
 #[test]

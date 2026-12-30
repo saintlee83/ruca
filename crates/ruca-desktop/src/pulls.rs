@@ -643,7 +643,9 @@ impl Pulls {
         let Some(detail) = self.acting() else {
             return false;
         };
-        if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
+        if let Some(plan) = detail.stack.actions.confirmed.take() {
+            self.submit_stack(ctx, plan);
+        } else if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
             self.merge(reviewed, strategy, ctx);
         } else if let Some((shown, change)) = detail.lifecycle.confirmed.take() {
             self.change(shown, change, ctx);
