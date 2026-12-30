@@ -17,9 +17,9 @@ const PICTURE: &str = "The tool gave back a picture, which is not shown here.";
 pub struct CliTurns {
     agent: Provider,
     talk: Talk,
-    /// Older Codex logs can contain only response items. Keep them separate
-    /// until the first actual conversation event settles which format to use.
-    codex_items: Option<Box<Talk>>,
+    /// Once a Codex rollout supplies conversation events, response items
+    /// mirror that stream and must not append the same text a second time.
+    codex_events: bool,
     /// How many turns there were once each of Claude's records was said, to see where a prompt
     /// goes on.
     known: HashMap<Uuid, u64>,
@@ -32,7 +32,7 @@ impl CliTurns {
         Self {
             agent,
             talk: Talk::default(),
-            codex_items: (agent == Provider::Codex).then(Box::default),
+            codex_events: false,
             known: HashMap::new(),
             salt: Uuid::new_v4().as_u128(),
         }
@@ -41,24 +41,17 @@ impl CliTurns {
     /// Starts over, as the records come from the first one again.
     pub fn restart(&mut self) {
         (self.talk, self.known) = Default::default();
-        self.codex_items = (self.agent == Provider::Codex).then(Box::default);
+        self.codex_events = false;
     }
 
     /// What comes next is not the start of the session.
     pub fn skip(&mut self) {
         self.talk.unshown.earlier = true;
-        if let Some(items) = self.codex_items.as_mut() {
-            items.unshown.earlier = true;
-        }
-    }
-
-    fn shown(&self) -> &Talk {
-        self.codex_items.as_deref().unwrap_or(&self.talk)
     }
 
     /// Whether the session has more turns than are kept.
     pub fn earlier(&self) -> bool {
-        self.shown().unshown.earlier
+        self.talk.unshown.earlier
     }
 
     /// Takes in a line of the agent's file. The agent passes over one it cannot read too.
@@ -103,9 +96,6 @@ impl CliTurns {
             }
         }
         self.talk.keep_page();
-        if let Some(items) = self.codex_items.as_mut() {
-            items.keep_page();
-        }
     }
 
     fn claude(&mut self, mut record: Value) {
@@ -183,7 +173,7 @@ impl CliTurns {
     /// The turns as a chat shows them. While the agent is `working` the last one goes on, unless
     /// it is said to be over: the agent has a new prompt then, which is not written yet.
     pub fn turns(&self, working: bool) -> Vec<Turn> {
-        let shown = self.shown();
+        let shown = &self.talk;
         let count = shown.turns.len();
         let mut before = 0;
         let turns = shown.turns.iter().enumerate();
