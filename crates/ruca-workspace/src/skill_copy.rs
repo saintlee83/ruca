@@ -1,5 +1,6 @@
 //! Copies of a skill folder in the folders agents read skills from. A copy never replaces what
 //! is there, and appears under its name only once it is complete.
+mod version;
 use crate::{canonical_path, invalid};
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
@@ -9,6 +10,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
+pub use version::{FolderVersion, folder_version};
 
 const MAX_ENTRIES: usize = 1000;
 const MAX_DEPTH: usize = 12;
@@ -27,7 +29,7 @@ pub struct Contents {
 
 impl Contents {
     /// A skill that is only a SKILL.md.
-    pub(crate) fn of_doc(doc: Vec<u8>) -> Self {
+    pub fn of_doc(doc: Vec<u8>) -> Self {
         Self {
             entries: BTreeMap::from([("SKILL.md".into(), Some(doc))]),
             executable: BTreeSet::new(),
@@ -36,6 +38,11 @@ impl Contents {
 
     pub fn files(&self) -> usize {
         self.entries.values().flatten().count()
+    }
+
+    /// The total for a group of skills can be bounded separately from each folder.
+    pub fn bytes(&self) -> usize {
+        self.entries.values().flatten().map(Vec::len).sum()
     }
 
     /// The bytes of its SKILL.md, which `read` makes sure of.
@@ -99,7 +106,21 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
 /// Reads the skill folder at `source`, which may itself be a link. A link inside it is read as
 /// what it leads to, unless that is outside the folder.
 pub fn read(source: &Path) -> io::Result<Contents> {
-    let dir = Dir::open_ambient_dir(source, ambient_authority())?;
+    read_dir(Dir::open_ambient_dir(source, ambient_authority())?)
+}
+
+/// Open a project skill relative to its selected root. A link swapped in
+/// between discovering the skill and reading its files cannot leave the root.
+pub fn read_below(root: &Path, relative: &Path) -> io::Result<Contents> {
+    let base = Dir::open_ambient_dir(root, ambient_authority())?;
+    let dir = base.open_dir(relative)?;
+    if !dir.symlink_metadata("SKILL.md")?.is_file() {
+        return Err(invalid("A project skill needs a regular SKILL.md."));
+    }
+    read_dir(dir)
+}
+
+fn read_dir(dir: Dir) -> io::Result<Contents> {
     let mut found = Contents {
         entries: BTreeMap::new(),
         executable: BTreeSet::new(),
