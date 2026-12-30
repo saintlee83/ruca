@@ -254,6 +254,18 @@ fn opencode_2_s_tables_replace_what_it_took_over() {
     let said: Vec<_> = rows[2].preview.iter().map(|(_, text)| text).collect();
     assert_eq!(said, ["Ask for it", "Inline", "In its table"]);
     assert_eq!(rows[2].messages, 3);
+    let (chat, cut) = opencode::messages(&roots[0].1, "ses_new".into(), 5).unwrap();
+    assert!(!cut);
+    assert_eq!(chat[0]["role"], "user");
+    assert_eq!(chat[1]["role"], "assistant");
+    assert_eq!(chat[2]["content"][0]["text"], "In its table");
+    // The v1 copy does not reappear when its v2 counterpart is empty.
+    assert!(
+        opencode::messages(&roots[0].1, "ses_both".into(), 5)
+            .unwrap()
+            .0
+            .is_empty()
+    );
     // OpenCode 2.3 had no table for the parts.
     store.execute_batch("DROP TABLE session_part").unwrap();
     assert_eq!(scan(&roots)[2].preview.len(), 2);

@@ -1,6 +1,7 @@
 //! A second view of one live CLI: one that Continue in CLI started, or an agent that was
 //! started by hand and says which conversation it has open. It never launches an agent,
 //! replays a prompt or advances the chat queue when shown.
+mod contact;
 mod history;
 use super::{Instant, Terminal, context, egui, io, paste, theme};
 use crate::{chat::cli, controls, icons::Icon, split::Action};
@@ -49,6 +50,9 @@ pub(super) struct LinkedChat {
     note: Option<(&'static str, bool)>,
     /// Nothing can be sent now, for that reason.
     blocked: bool,
+    /// A session ID that may be one prompt behind, or a terminal whose
+    /// worker owns the next input (an automation), can only be read here.
+    read_only: bool,
     live: String,
     revision: Option<u64>,
     draft: String,
@@ -87,6 +91,7 @@ impl LinkedChat {
             sent: None,
             note: None,
             blocked: false,
+            read_only: false,
             live: String::new(),
             revision: None,
             draft: String::new(),
@@ -242,9 +247,7 @@ impl Terminal {
     pub(crate) fn switch_action(&self) -> Option<(Icon, &'static str)> {
         if self.chat_visible() {
             Some((Icon::Terminal, "Continue in terminal"))
-        } else if !self.ended
-            && (self.chat_source().is_some() || self.takes_messages && self.told_chat().is_some())
-        {
+        } else if !self.ended && (self.chat_source().is_some() || self.told_chat().is_some()) {
             Some((Icon::Chat, "Continue in chat"))
         } else {
             None
@@ -321,12 +324,9 @@ impl Terminal {
     /// The same for an agent that was started by hand. The conversation stays the CLI's alone, and
     /// Ruca keeps no copy: the chat reads its history and types into its terminal.
     fn show_told_chat(&mut self) -> io::Result<()> {
-        let (provider, thread, _) = self
-            .told_chat()
-            .filter(|_| self.takes_messages)
-            .ok_or_else(|| {
-                io::Error::other("No agent here says which conversation it has open.")
-            })?;
+        let (provider, thread, _) = self.told_chat().ok_or_else(|| {
+            io::Error::other("No agent here says which conversation it has open.")
+        })?;
         let view = self
             .linked_chat
             .get_or_insert_with(|| LinkedChat::of(None, provider, thread.clone()));
@@ -336,6 +336,8 @@ impl Terminal {
             (view.draft, view.sent) = (draft, sent);
         }
         view.error = None;
+        view.read_only =
+            !self.takes_messages || matches!(provider, Provider::Codex | Provider::Gemini);
         view.revision = None;
         view.visible = true;
         self.keyboard.clear();
@@ -419,6 +421,10 @@ impl Terminal {
                     true,
                 ))
             }
+            Some(_) if view.read_only => Some((
+                "Last reported conversation. Send messages in the terminal so the agent gets them in the right session.",
+                true,
+            )),
             Some(_) if line == Some(TypedLine::Sending) => Some(("Sending…", false)),
             Some(_) => occupied.map(|why| (why, view.waits)),
         };
@@ -431,6 +437,16 @@ impl Terminal {
         self.session.scroll(isize::MIN);
         if let Some(view) = self.linked_chat.as_mut() {
             view.chat.latest();
+        }
+    }
+
+    pub(super) fn forget_reported_codex(&mut self) {
+        if self
+            .linked_chat
+            .as_ref()
+            .is_some_and(|view| view.provider == Provider::Codex && view.told)
+        {
+            self.linked_chat = None;
         }
     }
 
@@ -535,6 +551,10 @@ impl Terminal {
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     if self.ended {
                         ui.label("The CLI has ended. Return to the terminal to view its exit status.");
+                        if !view.draft.is_empty() {
+                            ui.add(egui::Label::new(&view.draft).wrap().selectable(true));
+                        }
+                    } else if view.read_only {
                         if !view.draft.is_empty() {
                             ui.add(egui::Label::new(&view.draft).wrap().selectable(true));
                         }

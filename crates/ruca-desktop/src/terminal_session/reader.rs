@@ -72,6 +72,7 @@ pub(super) struct Followed {
     pub id: Uuid,
     /// None while it only stands for one that is not read yet.
     source: Mutex<Option<(Session, Reports)>>,
+    pub codex_threads: AtomicBool,
     mail: Mutex<Mail>,
 }
 
@@ -108,6 +109,7 @@ impl Followed {
         Arc::new(Self {
             id,
             source: Mutex::new(source),
+            codex_threads: AtomicBool::new(false),
             mail: Mutex::default(),
         })
     }
@@ -156,7 +158,8 @@ impl Followed {
     pub fn ask(&self) -> bool {
         let found = self.both(|session, reports| {
             let before = reports.current();
-            let news = reports.poll(session);
+            let news = reports
+                .poll_with_codex_threads(session, self.codex_threads.load(Ordering::Acquire));
             let report = reports.current();
             if news.is_none() && report == before {
                 return Ok(false);

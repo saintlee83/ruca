@@ -54,6 +54,7 @@ pub(super) struct Reported {
     report: Option<Report>,
     /// The setting is on: a report from before it was turned off says nothing.
     pub on: bool,
+    codex_threads: bool,
     at: Instant,
     /// It stopped holding, and what is drawn later does not bring it back.
     over: bool,
@@ -70,6 +71,7 @@ impl Default for Reported {
         Self {
             report: None,
             on: true,
+            codex_threads: false,
             at: Instant::now(),
             over: false,
             typed: None,
@@ -124,23 +126,25 @@ impl Terminal {
         if self.ended {
             return None;
         }
-        // It leaves with the session, and says when it was answered or interrupted. Any program
-        // can print this, so it counts only where that agent runs.
-        if (self.agent() == Some(TERMINAL_AGENT) || self.runs_by_hand())
-            && let Some(said) = self.session.take_said()
-        {
-            return Some(said);
-        }
         let mut new = None;
         // A message typed in its chat must not reach another conversation or a question.
         if let Some(told) = self.session.told(self.chat_visible()) {
-            self.reported.report = told.report;
+            self.reported.report = told
+                .report
+                .filter(|report| report.agent != TERMINAL_AGENT || self.reported.codex_threads);
             new = told.news;
             if new.is_some() {
                 // When it was written: a key pressed since then has answered it.
                 self.reported.at = told.written;
                 self.reported.over = false;
             }
+        }
+        // The hooks tell the conversation name, but only Codex's own
+        // terminal report knows exactly when a question was answered.
+        if (self.agent() == Some(TERMINAL_AGENT) || self.runs_by_hand())
+            && let Some(said) = self.session.take_said()
+        {
+            return Some(said);
         }
         let state = self.reported.state(self.session.output_at)?;
         Some((state, new == Some(true)))
@@ -185,12 +189,16 @@ impl Terminal {
 
     /// The state the pane's agent told last, whether or not it still holds.
     pub(super) fn last_word(&self) -> Option<State> {
-        let report = self.reported.report.as_ref();
-        let told = report.filter(|_| self.reported.on).map(|r| r.state);
-        told.or_else(|| {
-            self.session
-                .said()
-                .filter(|_| self.agent() == Some(TERMINAL_AGENT))
+        let said = self
+            .session
+            .said()
+            .filter(|_| self.running_agent() == Some(TERMINAL_AGENT));
+        said.or_else(|| {
+            self.reported
+                .report
+                .as_ref()
+                .filter(|_| self.reported.on)
+                .map(|r| r.state)
         })
     }
 
@@ -253,10 +261,10 @@ impl Terminal {
         Some(open)
     }
 
-    /// The conversation Claude Code says it has open here.
+    /// The conversation for which a history file can name the tab.
     pub(super) fn told_conversation(&self) -> Option<Uuid> {
         self.told_chat()
-            .filter(|(provider, ..)| *provider == Provider::Claude)
+            .filter(|(provider, ..)| matches!(provider, Provider::Claude | Provider::Codex))
             .and_then(|(_, id, _)| id.parse().ok())
     }
 
@@ -267,10 +275,12 @@ impl Terminal {
         let provider = match report.agent {
             "claude" => Provider::Claude,
             "copilot" => Provider::Copilot,
+            "gemini" => Provider::Gemini,
+            TERMINAL_AGENT => Provider::Codex,
             OPENCODE => Provider::OpenCode,
             _ => return None,
         };
-        let own = self.agent().is_none_or(|agent| agent == report.agent);
+        let own = self.running_agent() == Some(report.agent);
         let id = report.conversation.clone()?;
         (own && self.reported.on && !self.ended).then_some((provider, id, report))
     }
@@ -291,8 +301,25 @@ impl Terminal {
         }
     }
 
-    pub(crate) fn follow_agent(&mut self, on: bool) {
+    pub(crate) fn follow_agent(&mut self, on: bool, codex_threads: bool) {
         self.reported.on = on;
+        let codex = on && codex_threads;
+        self.session.follow_codex_threads(codex);
+        if self.reported.codex_threads && !codex {
+            if self
+                .reported
+                .report
+                .as_ref()
+                .is_some_and(|report| report.agent == TERMINAL_AGENT)
+            {
+                self.reported.report = None;
+                if self.told.take().is_some() {
+                    self.session_title = None;
+                }
+            }
+            self.forget_reported_codex();
+        }
+        self.reported.codex_threads = codex;
     }
 }
 

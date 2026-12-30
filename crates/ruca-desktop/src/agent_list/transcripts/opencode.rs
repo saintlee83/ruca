@@ -58,22 +58,24 @@ pub(crate) fn written(path: &Path) -> io::Result<(u64, Option<SystemTime>)> {
     Ok((meta.len() + log.0, meta.modified().ok().max(log.1)))
 }
 
-/// The messages of a session of OpenCode 1 with their parts, from the newest `count` prompts on,
+/// The messages of a session of OpenCode with their parts, from the newest `count` prompts on,
 /// and whether these are too many or too long to read them all.
 // shortcut: what the user took back with /undo stays until the next prompt. Follow the session's
 // `revert` when someone misses it.
 pub(crate) fn messages(path: &Path, id: String, count: usize) -> io::Result<(Vec<Value>, bool)> {
     let database = Rc::new(Database::open(path)?);
-    let found = database
-        .sqlite
-        .query_row("SELECT 1 FROM session WHERE id = ?1", [&id], |_| Ok(()));
-    found
-        .optional()
-        .map_err(io::Error::other)?
-        .ok_or(io::ErrorKind::NotFound)?;
+    let second = database.second(&id).map_err(io::Error::other)?;
+    if !second {
+        database
+            .sqlite
+            .query_row("SELECT 1 FROM session WHERE id = ?1", [&id], |_| Ok(()))
+            .optional()
+            .map_err(io::Error::other)?
+            .ok_or(io::ErrorKind::NotFound)?;
+    }
     let session = Stored {
         database,
-        second: false,
+        second,
         id,
         directory: None,
         title: None,
@@ -87,7 +89,11 @@ pub(crate) fn messages(path: &Path, id: String, count: usize) -> io::Result<(Vec
         texts.map(|text| text.as_str().map_or(0, str::len))
     };
     let parts = "'text', 'tool', 'compaction'";
-    let read = session.each(false, CHAT, parts, |user, message| {
+    let read = session.each(false, CHAT, parts, |user, mut message| {
+        // The second schema stores the role beside the JSON body.
+        if second && message.is_object() {
+            message["role"] = if user { "user" } else { "assistant" }.into();
+        }
         prompts += usize::from(user);
         let parts = message["content"].as_array().into_iter().flatten();
         size += parts.flat_map(long).sum::<usize>();

@@ -280,7 +280,7 @@ fn an_agent_started_by_hand_is_shown_as_a_chat_and_back() -> io::Result<()> {
 
     // The agent is gone and the shell reads the terminal.
     fs::remove_file(shell.folder.join("agent-report"))?;
-    shell.pane(&mut h).follow_agent(false);
+    shell.pane(&mut h).follow_agent(false, false);
     h.state_mut().settings.agent_status_hooks = false;
     h.run_steps(3);
     assert!(!can_send(&h));
@@ -704,5 +704,161 @@ fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Res
     h.run_steps(30);
     assert_ne!(shell.view(&mut h).scroll, Some(300.));
     assert!(shell.view(&mut h).draft.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_reported_codex_or_gemini_session_is_read_without_typing_for_it() -> io::Result<()> {
+    for agent in ["codex", "gemini"] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (shell, mut h) = ByHand::window(&root)?;
+        let home = root.join("home");
+        TEST_HOME.set(Some(home.clone()));
+        let id = Uuid::new_v4().to_string();
+        if agent == "codex" {
+            shell.says(&mut h, agent, "done", &id);
+            assert!(!offered(&h));
+            assert!(shell.pane(&mut h).told_chat().is_none());
+            h.state_mut().settings.follow_codex_threads = true;
+            shell.pane(&mut h).follow_agent(true, true);
+            let sessions = home.join(".codex/sessions/2026/01/01");
+            let file = sessions.join(format!("rollout-2026-01-01T01-01-01-{id}.jsonl"));
+            save(&file, &[
+                format!(r#"{{"type":"session_meta","payload":{{"id":"{id}","source":"cli"}}}}"#),
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Check it"}}"#.into(),
+                r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Done"}}"#.into(),
+            ]);
+            save(
+                &home.join(".codex/session_index.jsonl"),
+                &[format!(r#"{{"id":"{id}","thread_name":"Checked"}}"#)],
+            );
+        } else {
+            let folder = home.join(".gemini/tmp/project/chats");
+            let file = folder.join(format!("session-2026-01-01-{}.jsonl", &id[..8]));
+            save(
+                &file,
+                &[
+                    format!(r#"{{"sessionId":"{id}"}}"#),
+                    r#"{"type":"user","id":"u","content":"Check it"}"#.into(),
+                    r#"{"type":"gemini","id":"a","content":"old"}"#.into(),
+                    r#"{"$patch":{"id":"a","content":"Done"}}"#.into(),
+                ],
+            );
+            let other = folder.join(format!("session-2026-01-02-{}.jsonl", &id[..8]));
+            save(
+                &other,
+                &[
+                    format!(r#"{{"sessionId":"{}"}}"#, Uuid::new_v4()),
+                    r#"{"type":"user","id":"u","content":"Another chat"}"#.into(),
+                ],
+            );
+        }
+        shell.says(&mut h, agent, "done", &id);
+        assert!(offered(&h));
+        click(&mut h, "Continue in chat");
+        shell.reads(&mut h, "Done");
+        assert_eq!(shell.view(&mut h).turns[0].prompt, "Check it");
+        assert!(shows(&h, "Last reported conversation"));
+        assert!(h.query_by_role_and_label(Role::Button, "Send").is_none());
+        assert!(shell.input().is_empty());
+        if agent == "codex" {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while shell.pane(&mut h).session_title() != Some("Checked") {
+                assert!(Instant::now() < deadline);
+                h.step();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        click(&mut h, "Continue in terminal");
+        assert!(!shell.pane(&mut h).chat_visible());
+        if agent == "codex" {
+            h.state_mut().settings.follow_codex_threads = false;
+            shell.pane(&mut h).follow_agent(true, false);
+            assert!(shell.pane(&mut h).told_chat().is_none());
+            assert!(shell.pane(&mut h).session_title().is_none());
+            assert!(shell.pane(&mut h).linked_chat.is_none());
+        }
+        TEST_HOME.set(None);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automation_or_older_worker_keeps_its_own_input_while_its_chat_is_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let id = Uuid::new_v4();
+    claude.save(
+        id,
+        &[("user", "Audit".into()), ("assistant", "Done".into())],
+    );
+    shell.pane(&mut h).takes_messages = false;
+    shell.says(&mut h, "claude", "done", id);
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, "Done");
+    assert!(h.query_by_role_and_label(Role::Button, "Send").is_none());
+    assert!(shell.input().is_empty());
+    drop(claude);
+    Ok(())
+}
+
+#[test]
+fn an_orchestration_draft_never_types_or_answers_a_waiting_terminal() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let id = Uuid::new_v4();
+    claude.save(
+        id,
+        &[("user", "Example".into()), ("assistant", "Reply".into())],
+    );
+    shell.says(&mut h, "claude", "done", id);
+    let stamp = shell.pane(&mut h).contact_key().unwrap();
+    assert!(
+        shell
+            .pane(&mut h)
+            .check_contact(&shell.path, &stamp)
+            .is_ok()
+    );
+    shell.says(&mut h, "claude", "waiting", id);
+    assert!(
+        shell
+            .pane(&mut h)
+            .check_contact(&shell.path, &stamp)
+            .is_err()
+    );
+    assert!(shell.pane(&mut h).insert_contact("yes".into()).is_err());
+    assert!(shell.input().is_empty());
+    let next = Uuid::new_v4();
+    shell.says(&mut h, "claude", "done", next);
+    assert!(
+        shell
+            .pane(&mut h)
+            .check_contact(&shell.path, &stamp)
+            .is_err()
+    );
+    let stamp = shell.pane(&mut h).contact_key().unwrap();
+    shell
+        .pane(&mut h)
+        .check_contact(&shell.path, &stamp)
+        .map_err(io::Error::other)?;
+    shell
+        .pane(&mut h)
+        .insert_contact("Check this first".into())
+        .map_err(io::Error::other)?;
+    assert_eq!(shell.view(&mut h).draft, "Check this first");
+    assert!(shell.pane(&mut h).chat_visible());
+    assert!(
+        shell
+            .pane(&mut h)
+            .insert_contact("overwrite".into())
+            .is_err()
+    );
+    assert_eq!(shell.view(&mut h).draft, "Check this first");
+    assert!(shell.input().is_empty());
     Ok(())
 }

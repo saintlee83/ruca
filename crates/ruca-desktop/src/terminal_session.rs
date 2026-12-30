@@ -356,6 +356,12 @@ impl Attachment {
     }
     /// What the session's agent reported since the last ask, looked for `now` or as the reader
     /// found it.
+    pub(super) fn follow_codex_threads(&self, enabled: bool) {
+        self.session
+            .codex_threads
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
     pub(super) fn told(&self, now: bool) -> Option<Told> {
         self.session.told(now)
     }

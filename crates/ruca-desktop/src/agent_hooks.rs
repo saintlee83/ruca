@@ -3,6 +3,7 @@
 //! terminal hears of it.
 // Another agent needs its events here, its config's place, and its name in `AGENTS` there.
 
+mod codex;
 mod config;
 mod copilot;
 mod gemini;
@@ -19,11 +20,13 @@ use std::{
 };
 
 pub(crate) const LABEL: &str = "Agent status hooks";
+pub(crate) const CODEX_NAMES: &str = codex::LABEL;
 const CLAUDE: &str = "claude";
 const COPILOT: &str = "copilot";
 const GEMINI: &str = "gemini";
+const CODEX: &str = "codex";
 /// Those whose config Ruca adds hooks to, in the order of the arrays below.
-const HOOKED: [&str; 3] = [CLAUDE, COPILOT, GEMINI];
+const HOOKED: [&str; 4] = [CLAUDE, COPILOT, GEMINI, CODEX];
 const OPENCODE: &str = "opencode";
 
 type Version = (u32, u32, u32);
@@ -172,8 +175,8 @@ fn refuse_real(path: &Path) -> io::Result<()> {
 pub(crate) struct Hooks {
     /// The config folders of the [`HOOKED`] agents. Nothing is written before the window
     /// opened, nor in a test that names none.
-    roots: [Option<PathBuf>; 3],
-    applied: [Option<bool>; 3],
+    roots: [Option<PathBuf>; 4],
+    applied: [Option<bool>; 4],
     /// Whether the plugin of OpenCode was last put into the profile or taken out.
     plugin: Option<bool>,
     job: Option<Job<()>>,
@@ -183,16 +186,22 @@ pub(crate) struct Hooks {
 impl Hooks {
     /// Off at the start leaves the config alone, as another profile may use the hooks, unless
     /// this one was closed before it had taken them out.
-    pub(crate) fn start(&mut self, on: [bool; 3], profile: &Path) {
+    pub(crate) fn start(&mut self, on: [bool; 4], profile: &Path) {
         use crate::terminal::home_folder;
         self.roots = [
             home_folder(Some("CLAUDE_CONFIG_DIR"), ".claude"),
             home_folder(Some("COPILOT_HOME"), ".copilot"),
             // Gemini takes this one for the home folder.
             home_folder(Some("GEMINI_CLI_HOME"), "").map(|home| home.join(".gemini")),
+            home_folder(Some("CODEX_HOME"), ".codex"),
         ];
         let left = !on.contains(&true) && agent_report::has_script(profile);
         self.applied = on.map(|on| (!on && !left).then_some(false));
+        // Turning off unrelated hooks never rewrites a Codex config that
+        // this profile did not opt into.
+        if !on[3] {
+            self.applied[3] = Some(false);
+        }
     }
 
     /// Lets a change that was just asked for end before the app does.
@@ -204,9 +213,13 @@ impl Hooks {
 }
 
 impl Desktop {
-    pub(crate) fn wants_agent_hooks(&self) -> [bool; 3] {
+    pub(crate) fn wants_agent_hooks(&self) -> [bool; 4] {
         let hidden = &self.agent_preferences.disabled_tui_agents;
-        HOOKED.map(|agent| self.settings.agent_status_hooks && !hidden.contains(agent))
+        HOOKED.map(|agent| {
+            self.settings.agent_status_hooks
+                && !hidden.contains(agent)
+                && (agent != CODEX || self.settings.follow_codex_threads)
+        })
     }
 
     /// Brings the agents' config in line with the setting, off the UI thread.
@@ -270,6 +283,7 @@ impl Desktop {
                         _ if !on && matches!(fs::exists(&root), Ok(false)) => Ok(()),
                         (COPILOT, _) => copilot::apply(&root, on),
                         (GEMINI, _) => gemini::apply(&root, on),
+                        (CODEX, _) => codex::apply(&root, on),
                         (_, Some(claude)) if on => apply(&root, true, version(&claude)),
                         _ => apply(&root, false, None),
                     };
@@ -286,7 +300,7 @@ impl Desktop {
 
     pub(crate) fn agent_hook_settings(&mut self, ui: &mut egui::Ui) {
         crate::controls::switch_row(ui, &mut self.settings.agent_status_hooks, LABEL);
-        let [claude, copilot, gemini] = &self.agent_hooks.roots;
+        let [claude, copilot, gemini, codex] = &self.agent_hooks.roots;
         let folder = |root: &Option<PathBuf>, usual: &str| {
             root.as_ref()
                 .map_or(usual.to_owned(), |root| root.display().to_string())
@@ -307,6 +321,13 @@ impl Desktop {
                  itself, also with this off."
             ),
         );
+        let codex = folder(codex, "~/.codex");
+        ui.add_enabled_ui(self.settings.agent_status_hooks, |ui| {
+            crate::controls::switch_row(ui, &mut self.settings.follow_codex_threads, codex::LABEL);
+            settings::quiet(ui, &format!(
+                "To follow titles and show the last conversation in a terminal, Ruca adds its own hooks to {codex}/hooks.json. They report the session ID. Review them in Codex if asked. Turn this off to remove those entries."
+            ));
+        });
         if let Some(problem) = &self.agent_hooks.problem {
             ui.colored_label(ui.visuals().warn_fg_color, problem);
         }
