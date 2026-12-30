@@ -1,5 +1,6 @@
 //! What the `ruca` command line asks of this window: tabs to open and panes to act on.
 
+pub(crate) mod contact;
 mod create;
 
 use crate::{
@@ -32,6 +33,7 @@ const TITLE_LIMIT: usize = 500;
 pub(crate) struct Requests {
     /// The folder may hold commands nobody looked at yet.
     pub waiting: bool,
+    contacts: contact::Inbox,
     /// The one command whose file or workspace is being looked up. The rest wait in the folder, where
     /// their senders can still withdraw them.
     checking: Option<(Uuid, Job<Found>)>,
@@ -287,6 +289,9 @@ impl Desktop {
                         instance.commands.checking = Some((id, job));
                         continue;
                     }
+                    Ok(Command::ProposeDraft { to, message }) => {
+                        (id, self.request_contact(ctx, to, message))
+                    }
                     Ok(Command::RunAutomation { id: schedule }) => {
                         let requests = instance.requests.clone();
                         // The caller hears how it began from the job, which a closing window
@@ -367,7 +372,9 @@ impl Desktop {
 
     /// Whether a dialog waits for an answer that a jump elsewhere would lose or change.
     pub(crate) fn asking(&self) -> bool {
-        self.agent_list.removal.is_some()
+        self.contact_pending()
+            || self.bot_request.is_some()
+            || self.agent_list.removal.is_some()
             || self.floating.needs_answer()
             || self.quit_all.open()
             || self.updates.installing()
@@ -578,6 +585,7 @@ impl Desktop {
             | Command::SetPaneTitle { pane, .. } => pane.clone(),
             Command::CloseAll { worktree } => Pane::ActiveIn(worktree.clone()),
             Command::Show
+            | Command::ProposeDraft { .. }
             | Command::Switch { .. }
             | Command::Split { .. }
             | Command::OpenFile { .. }
@@ -656,8 +664,9 @@ impl Desktop {
         self.fill_all_now();
         const GONE: &str = "The terminal pane is gone.";
         let (message, terminal) = match command {
-            // Answered by the caller, off the UI thread.
-            Command::OpenFile { .. }
+            // Answered separately by the caller.
+            Command::ProposeDraft { .. }
+            | Command::OpenFile { .. }
             | Command::OpenDiff { .. }
             | Command::Create { .. }
             | Command::Split { .. }

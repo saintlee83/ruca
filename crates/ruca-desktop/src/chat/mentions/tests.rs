@@ -131,6 +131,7 @@ fn the_agent_gets_the_command_and_the_user_sees_the_name() -> io::Result<()> {
     f.h.run_steps(3);
     let body = "Do as @\"Fix the parser\" ";
     assert_eq!(f.h.state().composer(), body);
+    f.h.get_by_label("Remove Chat mention Fix the parser");
 
     f.h.state_mut().enqueue(&f.sessions, None)?;
     assert_eq!(f.h.state().composer(), "");
@@ -161,6 +162,23 @@ fn the_agent_gets_the_command_and_the_user_sees_the_name() -> io::Result<()> {
     // Neither does the chat's name have it.
     let named = chats.list()?.into_iter().find(|chat| chat.id == f.id);
     assert_eq!(named.unwrap().title.as_deref(), Some(body.trim()));
+    Ok(())
+}
+
+#[test]
+fn a_korean_particle_does_not_hide_the_read_permission() -> io::Result<()> {
+    let mut f = fixture(|_, other| vec![chat(other, "Parser")])?;
+    write(&mut f.h, "@pars");
+    f.h.get_by_label("Chat · Parser · Working").click();
+    f.h.run_steps(3);
+    let token = f.h.state().composer().trim_end().to_owned();
+    f.h.state_mut().prompt = format!("{token}의 내용을 읽어.");
+    f.h.run_steps(3);
+    f.h.get_by_label("Remove Chat mention Parser").click();
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().composer(), "의 내용을 읽어.");
+    let c = f.h.state();
+    assert!(c.mentions.named(c.current, c.composer()).is_empty());
     Ok(())
 }
 
@@ -404,5 +422,65 @@ fn a_file_is_a_chip_whose_line_neither_find_nor_a_copy_has() -> io::Result<()> {
     f.h.state_mut().editing = Some(edit);
     f.h.run_steps(4);
     assert_eq!(f.h.state().composer(), "Read it now");
+    Ok(())
+}
+
+#[test]
+fn picking_the_same_peer_refreshes_the_one_use_address_and_restoring_never_renews_it() {
+    let peer = chat(Uuid::new_v4(), "Reviewer");
+    let mut drafts = Mentions::default();
+    let first = Uuid::new_v4();
+    let next = Uuid::new_v4();
+    let token = drafts.pick_with(None, "", &peer, || Some(first)).unwrap();
+    assert_eq!(drafts.named(None, &token)[0].address, Some(first));
+    assert_eq!(
+        drafts
+            .pick_with(None, &token, &peer, || Some(next))
+            .unwrap(),
+        token
+    );
+    let current = drafts.named(None, &token);
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].address, Some(next));
+    let mut restored = Mentions::default();
+    let note = format!(
+        "{token}\n\n[Ruca chat \"Reviewer\": read it with `ruca-session chat history {} --limit 5`, newest last. To propose a draft for human review, use `ruca orchestration send --to {next} --message TEXT`. This never sends a message or types in the terminal.]",
+        peer.id()
+    );
+    assert_eq!(restored.restore(None, "", &note), token);
+    assert!(restored.named(None, &token)[0].address.is_none());
+    assert_eq!(
+        restored
+            .pick_with(None, &token, &peer, || Some(first))
+            .unwrap(),
+        token
+    );
+    assert_eq!(restored.named(None, &token)[0].address, Some(first));
+    assert_eq!(
+        restored.pick_with(None, &token, &peer, || None).unwrap(),
+        token
+    );
+    assert!(restored.named(None, &token)[0].address.is_none());
+}
+
+#[test]
+fn composing_and_a_large_paste_keep_a_proposed_draft_out() -> io::Result<()> {
+    use eframe::egui::{Event, ImeEvent};
+    let mut f = fixture(|_, _| vec![])?;
+    let panel = f.h.state();
+    assert!(panel.contact_empty());
+    f.h.input_mut()
+        .events
+        .push(Event::Ime(ImeEvent::Preedit("한".into())));
+    f.h.step();
+    assert!(!f.h.state().contact_empty());
+    f.h.input_mut().events.push(Event::Ime(ImeEvent::Disabled));
+    f.h.run_steps(3);
+    let mut paste = fixture(|_, _| vec![])?;
+    let body = "text\n".repeat(8192);
+    let panel = paste.h.state_mut();
+    assert!(panel.documents.paste(&body, ""));
+    assert!(panel.prompt.is_empty());
+    assert!(!panel.contact_empty());
     Ok(())
 }

@@ -406,6 +406,13 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    /// A review can only fill an empty box after its kept draft has arrived.
+    pub(super) fn settled(&self) -> bool {
+        self.record
+            .as_ref()
+            .is_none_or(|record| record.loaded() && !record.news())
+    }
+
     /// True when the composer's text goes to another draft from now on.
     pub fn attach(
         &mut self,

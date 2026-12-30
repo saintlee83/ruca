@@ -357,3 +357,48 @@ fn what_a_terminal_printed_comes_without_control_sequences() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn orchestration_send_only_proposes_plain_text_to_the_running_profile() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let profile = dir.path().join("profile");
+    let other = dir.path().join("other");
+    let (requests, lock) = desktop::prepare(&profile)?;
+    lock.lock()?;
+    let to = Uuid::new_v4();
+    let address = to.to_string();
+    let text = "Review the result\nLeave this verbatim: @notes and $(printf none)";
+    let args = [
+        "orchestration",
+        "send",
+        "--to",
+        &address,
+        "--message",
+        text,
+        "--json",
+    ];
+    let (got, out) = asked(
+        ruca(&profile, dir.path(), &args),
+        &requests,
+        done("Submitted for review."),
+    );
+    assert_eq!(
+        got,
+        Command::ProposeDraft {
+            to,
+            message: text.into()
+        }
+    );
+    assert!(out.status.success(), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["result"]["draft"]["reviewRequested"], true, "{json}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("printf"));
+    assert!(!ruca(&other, dir.path(), &args).output()?.status.success());
+    assert!(desktop::accept(&requests).is_none());
+    for text in ["", "  ", "hidden\u{1b}", "a\rb"] {
+        let bad = ["orchestration", "send", "--to", &address, "--message", text];
+        assert!(!ruca(&profile, dir.path(), &bad).output()?.status.success());
+        assert!(desktop::accept(&requests).is_none());
+    }
+    Ok(())
+}
