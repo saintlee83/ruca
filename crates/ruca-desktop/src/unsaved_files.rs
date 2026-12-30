@@ -81,7 +81,60 @@ pub(crate) struct Keeper {
     deleting: Option<Arc<Kept>>,
 }
 
+#[derive(Default)]
+pub(crate) struct FloatingDraft {
+    name: Option<String>,
+    replaces: Vec<String>,
+    last: Option<State>,
+}
+
 impl Keeper {
+    pub(crate) fn restore_floating(
+        &self,
+        workspace: &Path,
+        root: &cap_std::fs::Dir,
+        doc: Document,
+    ) -> std::io::Result<Document> {
+        let kept = self.left.iter().find(|item| {
+            Path::new(&item.workspace) == workspace && Path::new(&item.path) == doc.path
+        });
+        let Some(kept) = kept else { return Ok(doc) };
+        let path = doc.path.clone();
+        Document::restored(Ok(doc), &path, kept, root)
+    }
+
+    pub(crate) fn keep_floating(
+        &mut self,
+        workspace: &Path,
+        doc: &mut Document,
+        held: &mut FloatingDraft,
+    ) {
+        if let Some(kept) = doc.kept.take() {
+            self.left.retain(|row| !Arc::ptr_eq(row, &kept));
+            held.replaces = kept.names().cloned().collect();
+        }
+        if !doc.dirty() || !self.on || why_not(workspace, doc).is_some() {
+            self.close_floating(std::mem::take(held));
+            return;
+        }
+        let state = doc.state();
+        if held.last.as_ref() == Some(&state) {
+            return;
+        }
+        let name = held.name.get_or_insert_with(store::name).clone();
+        if let Some(kept) = doc.keep(workspace, name, held.replaces.clone()) {
+            held.last = Some(state);
+            self.worker.write(Arc::new(kept));
+        }
+    }
+
+    pub(crate) fn close_floating(&self, held: FloatingDraft) {
+        if held.name.is_some() || !held.replaces.is_empty() {
+            self.worker
+                .remove(held.name.into_iter().chain(held.replaces));
+        }
+    }
+
     pub(crate) fn new(profile: &Path) -> Self {
         let worker = store::Worker::new(profile.join(FOLDER));
         let mut keeper = Self {
@@ -307,7 +360,7 @@ pub(crate) fn secret(path: &Path) -> bool {
     ];
     /// In the name of a file with data, not of code or a text about them.
     const WORDS: [&str; 3] = ["credentials", "secret", "kubeconfig"];
-    const DATA: [&str; 11] = [
+    const DATA: [&str; 12] = [
         "",
         "json",
         "toml",
@@ -316,6 +369,7 @@ pub(crate) fn secret(path: &Path) -> bool {
         "xml",
         "ini",
         "csv",
+        "tsv",
         "conf",
         "properties",
         "kubeconfig",

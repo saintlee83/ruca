@@ -604,6 +604,8 @@ fn a_file_that_can_hold_secrets_is_not_kept_and_its_mark_says_so() -> io::Result
         "prod.kubeconfig",
         "kubeconfig-prod",
         "credentials.csv",
+        "credentials.tsv",
+        "config/SECRETS.TsV",
         "Credentials-prod.YML",
         "config/secrets.yml",
         "client_secret_1.json",
