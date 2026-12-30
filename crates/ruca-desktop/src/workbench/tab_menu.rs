@@ -15,6 +15,7 @@ pub(super) enum Action {
     SwitchChat(Uuid),
     Pin(bool),
     Duplicate,
+    Mute(bool),
     OpenExternal(String),
     CopyId,
     Close,
@@ -394,6 +395,26 @@ pub(super) fn show(
                     action = Some(Action::Duplicate);
                 }
                 if matches!(tab, Tab::Browser | Tab::BrowserPage(_)) {
+                    let page = match tab {
+                        Tab::Browser => Some(links),
+                        Tab::BrowserPage(id) => tabs.browser_pages.get(*id),
+                        _ => None,
+                    };
+                    let muted = page.and_then(Browser::muted);
+                    let (icon, label) = if muted == Some(true) {
+                        ("Volume2", "Unmute Tab")
+                    } else {
+                        ("VolumeX", "Mute Tab")
+                    };
+                    if ui
+                        .add_enabled(muted.is_some(), menu_row(ui, Icon::named(icon), label))
+                        .on_disabled_hover_text(
+                            "The page is not open or its browser has no mute control.",
+                        )
+                        .clicked()
+                    {
+                        action = muted.map(|was| Action::Mute(!was));
+                    }
                     // The page's own address as the menu shows, never a draft or a local file.
                     let address = tabs.web_address(tab, links);
                     if ui
@@ -573,6 +594,11 @@ impl Desktop {
             Action::Pin(true) => tabs.pin(index),
             Action::Pin(false) => tabs.unpin(index),
             Action::Duplicate => tabs.duplicate_browser(&tabs.list[index].key(), &self.browser),
+            Action::Mute(muted) => match tabs.list[index] {
+                Tab::Browser => self.browser.mute(ctx, muted),
+                Tab::BrowserPage(id) => tabs.browser_pages.open(id).mute(ctx, muted),
+                _ => (),
+            },
             Action::OpenExternal(url) => crate::browser::open_external(ctx, &url),
             Action::Explorer(file) => self.show_in_explorer(ctx, workspace, file),
             Action::CopyId => {

@@ -269,6 +269,7 @@ impl Native {
         });
         let observer: Retained<RucaBrowserNavigation> = unsafe { msg_send![super(this), init] };
         unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*observer))) };
+        let menus = RucaBrowserMenus::install(view, sink.clone(), host, starts, ends)?;
         let web: Retained<WKWebView> = web.into_super();
         // SAFETY: WebKit documents its URL as observable, and `Native` takes the observer away
         // while it still holds both.
@@ -284,7 +285,7 @@ impl Native {
         Some(Self {
             web,
             observer,
-            menus: RucaBrowserMenus::install(view, sink.clone(), host, starts, ends),
+            menus: Some(menus),
             keys: None,
             overlay: Overlay::new(view.webview().into_super()),
             sink,

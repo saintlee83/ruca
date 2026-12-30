@@ -27,6 +27,7 @@ pub(super) enum Kind {
     Alert,
     Confirm,
     Prompt,
+    Capture,
 }
 
 type Answer = Box<dyn FnOnce(Option<&str>)>;
@@ -64,6 +65,20 @@ impl Asked {
             chosen: false,
             answer: Some(Box::new(answer)),
         }
+    }
+
+    /// This decision belongs to a single native media request. The default is deny.
+    pub fn media(origin: &Url, device: &str, answer: impl FnOnce(bool) + 'static) -> Self {
+        let site = origin.origin().ascii_serialization();
+        let message = format!(
+            "{site} wants to use the {device}. Only allow this if you asked to use it on this page."
+        );
+        let mut request = Self::new(Kind::Capture, None, &message, "", move |yes| {
+            answer(yes.is_some())
+        });
+        request.title = format!("Allow access to the {device}?");
+        request.accept = "Allow once".into();
+        request
     }
 
     /// A page asks to open `link`, which `app` opens, if this Mac has one that does.
@@ -255,12 +270,20 @@ impl Dialogs {
                         if ok.clicked() {
                             answer = Some(true);
                         }
-                        if grab && asked.kind != Kind::Prompt {
+                        if grab && !matches!(asked.kind, Kind::Prompt | Kind::Capture) {
                             ok.request_focus();
                         }
                         ours.push(ok.id);
                         if asked.kind != Kind::Alert {
-                            let cancel = controls::ghost_button(ui, ready, "Cancel");
+                            let media = asked.kind == Kind::Capture;
+                            let cancel = controls::ghost_button(
+                                ui,
+                                ready,
+                                if media { "Deny" } else { "Cancel" },
+                            );
+                            if grab && media {
+                                cancel.request_focus();
+                            }
                             if cancel.clicked() {
                                 answer = Some(false);
                             }

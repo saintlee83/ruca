@@ -360,15 +360,7 @@ impl Browser {
     }
 }
 
-pub(super) fn clean_title(raw: &str) -> Option<String> {
-    let value: String = raw
-        .chars()
-        .take(384)
-        .filter(|c| !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\0'))
-        .collect();
-    let text = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!text.is_empty()).then_some(text)
-}
+pub(super) use super::clean_title;
 
 impl Desktop {
     fn active_browser(&mut self) -> Option<&mut Browser> {

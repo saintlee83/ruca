@@ -266,7 +266,8 @@ fn a_window_of_its_own_saves_nothing_once_its_tab_is_closed() -> io::Result<()> 
     let (answers, answer) = io::pipe()?;
     let mut list = List::default();
     let saves = list.source();
-    let relay = std::thread::spawn(|| relay(io::BufReader::new(window), answer, saves, |_| ()));
+    let relay =
+        std::thread::spawn(|| relay(io::BufReader::new(window), answer, saves, |_| (), |_| ()));
     let started = |id| Event::Started {
         id,
         origin: "https://example.com".into(),

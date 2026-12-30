@@ -2498,7 +2498,7 @@ impl Desktop {
                 .iter()
                 .filter_map(|path| path.to_str().map(str::to_owned))
                 .collect(),
-            settings: self.settings.clone(),
+            settings: browser::zoom::saved(ctx, &self.settings),
             workspaces,
             legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
@@ -4040,8 +4040,7 @@ impl Desktop {
         self.finish_saves(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
-        #[cfg(target_os = "macos")]
-        browser::zoom::set_default(ctx, self.settings.browser_default_zoom);
+        browser::zoom::load(ctx, &self.settings);
         if std::mem::take(&mut self.fullscreen_pending) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }

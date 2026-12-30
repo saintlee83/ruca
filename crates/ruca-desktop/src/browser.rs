@@ -17,6 +17,7 @@ mod landing;
 mod link_status;
 mod preview;
 pub(crate) use preview::html;
+mod control;
 #[cfg(target_os = "macos")]
 mod favicon;
 #[cfg(target_os = "macos")]
@@ -40,7 +41,6 @@ mod suggest;
 mod upload;
 #[cfg(target_os = "macos")]
 mod window_menu;
-#[cfg(target_os = "macos")]
 pub(crate) mod zoom;
 #[cfg(target_os = "macos")]
 use commands::Action;
@@ -50,7 +50,7 @@ use ruca_sessions::Uuid;
 use std::{
     borrow::Cow,
     collections::HashMap,
-    io::{self, BufRead, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -62,6 +62,17 @@ use tao::{
 };
 use url::Url;
 use wry::{NewWindowResponse, WebViewBuilder};
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+fn media_origin(origin: &Url) -> bool {
+    origin.username().is_empty()
+        && origin.password().is_none()
+        && origin.host_str().is_some()
+        && !is_local(origin, cfg!(windows))
+        && (origin.scheme() == "https"
+            || origin.scheme() == "http"
+                && matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+}
 
 fn address(input: &str) -> io::Result<Url> {
     let parsed = Url::parse(input.trim()).map_err(io::Error::other)?;
@@ -102,12 +113,12 @@ const SHOWN: &str = "https://ruca-file.workspace";
 ///
 /// No policy governs WebRTC, and a script that can open a peer connection has a way to the
 /// network past all of this. So scripts run only where the web view is kept from it: on macOS
-/// by `without_peers`, and on Linux by WebKitGTK, which leaves it off unless asked.
+/// by the per-view WebKit preference, and on Linux by WebKitGTK after checking its setting.
 // shortcut: a local page runs no scripts on Windows, whose web view has no such switch that
 // wry reaches; let them run once one is found and tried there.
-fn local_policy(windows: bool) -> String {
+fn local_policy(windows: bool, scripts_allowed: bool) -> String {
     let own = if windows { SHOWN } else { "ruca-file:" };
-    let scripts = if windows {
+    let scripts = if windows || !scripts_allowed {
         "'none'".to_owned()
     } else {
         format!("{own} 'unsafe-inline' 'unsafe-eval'")
@@ -222,7 +233,11 @@ fn local_file(root: &Path, url: &Url) -> Option<PathBuf> {
 /// Answers a request on the local scheme with the file it names in `root`, under the local
 /// policy, or with Not found when the workspace does not serve such a file, or none is served.
 // shortcut: the whole file is read into memory, upgrade to ranges if large media is opened.
-fn serve(root: Option<&preview::Root>, address: &str) -> wry::http::Response<Cow<'static, [u8]>> {
+fn serve(
+    root: Option<&preview::Root>,
+    address: &str,
+    scripts_allowed: bool,
+) -> wry::http::Response<Cow<'static, [u8]>> {
     let found = Url::parse(address).ok().and_then(|url| root?.read(&url));
     let (status, kind, body) = match found {
         Some((kind, body)) => (200, kind, body),
@@ -231,7 +246,10 @@ fn serve(root: Option<&preview::Root>, address: &str) -> wry::http::Response<Cow
     wry::http::Response::builder()
         .status(status)
         .header("Content-Type", kind)
-        .header("Content-Security-Policy", local_policy(cfg!(windows)))
+        .header(
+            "Content-Security-Policy",
+            local_policy(cfg!(windows), scripts_allowed),
+        )
         .header("X-Content-Type-Options", "nosniff")
         .body(Cow::Owned(body))
         .expect("a status and headers make a response")
@@ -397,10 +415,21 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
     ("kagi", "Kagi"),
 ];
 
+/// A Windows custom protocol in an explicit navigation uses the same
+/// HTTPS origin that wry rewrites for a URL supplied to the builder.
+fn first_navigation(url: &Url, rewrite: bool) -> Cow<'_, str> {
+    if rewrite && local_origin(url) {
+        format!("{SHOWN}{}", &url[url::Position::BeforePath..]).into()
+    } else {
+        url.as_str().into()
+    }
+}
+
 /// A private page whose session is not kept on disk, in a view that keeps to the kind of page it
 /// is made for: web addresses for a web page, and its workspace's files for a local one. Its
 /// downloads go to the two handlers.
 fn private<'a>(
+    scripts: std::sync::Arc<std::sync::atomic::AtomicBool>,
     url: &Url,
     root: Option<preview::Root>,
     starts: impl FnMut(String, &mut PathBuf) -> bool + 'static,
@@ -413,8 +442,8 @@ fn private<'a>(
     // What `SHOWN` and the policy count on.
     #[cfg(windows)]
     let builder = builder.with_https_scheme(true);
+    // Navigate only once all native permission handlers are attached.
     builder
-        .with_url(url.as_str())
         .with_incognito(true)
         // WebKit's permission default is not the same as wry's implicit
         // approval. Let the platform ask and deny workspace file pages.
@@ -428,7 +457,11 @@ fn private<'a>(
         .with_navigation_handler(move |s| may_visit(&s, local))
         .with_custom_protocol(LOCAL.to_owned(), move |_, request| {
             // A web page gets none of it, even one still running beside a local page.
-            serve(root.as_ref().filter(|_| local), &request.uri().to_string())
+            serve(
+                root.as_ref().filter(|_| local),
+                &request.uri().to_string(),
+                scripts.load(std::sync::atomic::Ordering::Acquire),
+            )
         })
         .with_download_started_handler(starts)
         .with_download_completed_handler(ends)
@@ -436,9 +469,9 @@ fn private<'a>(
 
 /// Takes WebRTC from the page of `view`, which the policy of a local page cannot do. WebKit
 /// keeps the switch out of its public settings, so it is asked for by name, and left alone on
-/// a system that has none.
+/// a system that has none. Until this succeeds, the local response forbids scripts.
 #[cfg(target_os = "macos")]
-fn without_peers(view: &wry::WebView) {
+fn without_peers(view: &wry::WebView) -> bool {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel};
     use wry::WebViewExtMacOS;
     let page = view.webview();
@@ -447,17 +480,19 @@ fn without_peers(view: &wry::WebView) {
     unsafe {
         let configuration: Option<Retained<AnyObject>> = msg_send![&*page, configuration];
         let Some(configuration) = configuration else {
-            return;
+            return false;
         };
         let preferences: Option<Retained<AnyObject>> = msg_send![&*configuration, preferences];
         let Some(preferences) = preferences else {
-            return;
+            return false;
         };
         let off = sel!(_setPeerConnectionEnabled:);
         let known: bool = msg_send![&*preferences, respondsToSelector: off];
-        if known {
-            let _: () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
+        if !known {
+            return false;
         }
+        let _: () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
+        true
     }
 }
 
@@ -487,6 +522,7 @@ pub(crate) struct Page {
     dark: Option<bool>,
     /// The zoom the view was last given.
     zoom: Option<f64>,
+    muted: bool,
     fit: zoom::Fit,
     /// The first load was stopped or became a download, and the view shows nothing.
     empty: bool,
@@ -600,31 +636,44 @@ impl Page {
                     };
                     let folder = ruca_workspace::downloads_dir();
                     let (starts, ends) = downloads::handlers(local, folder, saved);
-                    let view = private(&url, root.clone(), starts.clone(), ends.clone())
-                        .with_bounds(bounds(rect))
-                        .with_new_window_req_handler(move |url, _| {
-                            if !local && address(&url).is_ok() {
-                                windows.window(url);
-                            }
-                            NewWindowResponse::Deny
-                        })
-                        .with_document_title_changed_handler(move |title| {
-                            titles.tell(Told::Title(title))
-                        })
-                        .with_on_web_content_process_terminate_handler(move || {
-                            crash.tell(Told::Crashed)
-                        })
-                        .with_on_page_load_handler(move |event, url| {
-                            loads.tell(match event {
-                                wry::PageLoadEvent::Started => Told::Started(url),
-                                wry::PageLoadEvent::Finished => Told::Finished(url),
-                            });
-                        })
-                        .build_as_child(window)?;
+                    let scripts = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let view = private(
+                        scripts.clone(),
+                        &url,
+                        root.clone(),
+                        starts.clone(),
+                        ends.clone(),
+                    )
+                    .with_bounds(bounds(rect))
+                    .with_new_window_req_handler(move |url, _| {
+                        if !local && address(&url).is_ok() {
+                            windows.window(url);
+                        }
+                        NewWindowResponse::Deny
+                    })
+                    .with_document_title_changed_handler(move |title| {
+                        titles.tell(Told::Title(title))
+                    })
+                    .with_on_web_content_process_terminate_handler(move || {
+                        crash.tell(Told::Crashed)
+                    })
+                    .with_on_page_load_handler(move |event, url| {
+                        loads.tell(match event {
+                            wry::PageLoadEvent::Started => Told::Started(url),
+                            wry::PageLoadEvent::Finished => Told::Finished(url),
+                        });
+                    })
+                    .build_as_child(window)?;
                     if local {
-                        without_peers(&view);
+                        scripts.store(without_peers(&view), std::sync::atomic::Ordering::Release);
                     }
-                    self.native = native::Native::install(&view, sink, local, starts, ends);
+                    control::restore_audio(&view, &mut self.muted, ctx);
+                    self.native = Some(
+                        native::Native::install(&view, sink, local, starts, ends).ok_or_else(
+                            || io::Error::other("Could not prepare browser permissions."),
+                        )?,
+                    );
+                    view.load_url(url.as_str())?;
                     (self.view, self.told, self.shown) = (Some(view), Some(asked), place);
                 }
                 (None, None) => self.wanted = Some(url),
@@ -767,6 +816,10 @@ impl Pages {
         if let Some(title) = &browser.title {
             return Some(title.clone());
         }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(title) = browser.windows.last().and_then(|w| w.link.title()) {
+            return Some(title);
+        }
         let url = browser.committed.as_ref()?;
         Some(if url.has_host() {
             url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
@@ -823,7 +876,7 @@ pub struct Browser {
     /// its own copy, so later navigation cannot grant it another workspace.
     local_root: Option<preview::Root>,
     error: Option<String>,
-    windows: Vec<mpsc::Receiver<io::Result<()>>>,
+    windows: Vec<control::Window>,
     downloads: downloads::List,
     /// An address opened from elsewhere waits in the tab, which has to come to the front.
     reveal: bool,
@@ -863,16 +916,15 @@ pub struct Browser {
 
 impl Browser {
     fn launch(&mut self, url: Url, ctx: egui::Context) -> io::Result<()> {
+        let folder = self.local_root.as_ref().filter(|_| url.scheme() == LOCAL);
+        let opening = control::opening(&url, folder.map(|root| root.path.as_path()))?;
         let mut child = Command::new(ruca_workspace::program::path()?)
             .arg("--workspace-browser")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        // A local page's folder goes with it, on a line of its own.
-        let folder = self.local_root.as_ref().filter(|_| url.scheme() == LOCAL);
-        let folder = folder.map_or_else(String::new, |root| root.path.display().to_string());
         let mut input = child.stdin.take().unwrap();
-        let result = writeln!(input, "{url}\n{folder}");
+        let result = input.write_all(opening.as_bytes());
         if let Err(err) = result {
             let _ = child.kill();
             let _ = child.wait();
@@ -885,24 +937,24 @@ impl Browser {
             self.committed = Some(url);
         }
         // The window's downloads come back as lines, and are listed in this tab.
-        let output = io::BufReader::new(child.stdout.take().unwrap());
-        let (saves, repaint) = (self.downloads.source(), ctx.clone());
-        std::thread::spawn(move || {
-            downloads::relay(output, input, saves, |event| {
-                downloads::notice(&repaint, event);
-                repaint.request_repaint();
-            });
-            repaint.request_repaint();
-        });
+        let output = child.stdout.take().unwrap();
+        let link = control::connect(&ctx, input, output, self.downloads.source());
+        if self.muted() == Some(true) && !link.mute(true) {
+            crate::toast::warning(&ctx, "The new window did not receive the mute request.");
+        }
         let (tx, rx) = mpsc::channel();
-        self.windows.push(rx);
+        self.windows.push(control::Window { ended: rx, link });
         std::thread::spawn(move || {
             let res = child.wait().and_then(|exit| {
                 if exit.success() {
                     Ok(())
                 } else {
                     Err(io::Error::other(
-                        "Browser closed unexpectedly. Check the system WebView runtime.",
+                        if cfg!(windows){
+                            "Could not open the private browser. Check or update Microsoft Edge WebView2 Runtime."
+                        }else{
+                            "Browser closed unexpectedly. Check the system WebView runtime."
+                        },
                     ))
                 }
             });
@@ -987,7 +1039,7 @@ impl Browser {
     /// Forgets the windows that closed, keeping what a failed one said, and lists downloads.
     fn settle_windows(&mut self) {
         self.downloads.poll(|_| ());
-        self.windows.retain(|rx| match rx.try_recv() {
+        self.windows.retain(|window| match window.ended.try_recv() {
             Ok(Err(e)) => {
                 self.error = Some(e.to_string());
                 false
@@ -1040,7 +1092,10 @@ impl Browser {
             &mut self.local_root,
             &mut self.downloads,
         ) {
-            self.page = Page::default();
+            self.page = Page {
+                muted: self.page.muted,
+                ..Page::default()
+            };
             self.failed_load(self.committed.clone(), e.to_string(), None, true);
             ctx.request_repaint();
         }
@@ -1214,6 +1269,7 @@ impl Browser {
                             ui.close();
                         }
                         ui.separator();
+                        Self::window_scales(&self.windows, ui);
                         for (label, command) in [
                             ("Zoom in", Action::ZoomIn),
                             ("Zoom out", Action::ZoomOut),
@@ -1535,6 +1591,7 @@ impl Browser {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
+            Self::window_scales(&self.windows, ui);
             self.downloads.show(ui);
             let place = ui.available_rect_before_wrap();
             egui::ScrollArea::vertical()
@@ -1572,24 +1629,30 @@ fn window_title(url: &Url) -> String {
     format!("ruca Browser — {name}")
 }
 
+fn clean_title(raw: &str) -> Option<String> {
+    let value: String = raw
+        .chars()
+        .take(384)
+        .filter(|c| !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\0'))
+        .collect();
+    let text = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
 /// What a page tells the window it has to itself.
 enum Heard {
     /// It came, or its load ended without it, and the title for it, if it has an address to show.
-    Page(Option<String>),
+    Page(Option<String>, bool),
+    Title(String),
+    Change(control::Change),
     /// The first page had its time to come.
     Slow,
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut input = String::new();
-    let mut start = io::stdin().lock().take(2 * 8194);
-    start.read_line(&mut input)?;
-    start.read_line(&mut input)?;
-    let mut lines = input.lines();
-    let first = lines.next().unwrap_or_default();
-    // A local page comes with the folder it is served from.
-    let folder = lines.next().filter(|folder| !folder.is_empty());
-    let (url, root) = match (Url::parse(first), folder) {
+    let (first, folder) = control::read_opening(io::stdin().lock())?;
+    let first = first.as_str();
+    let (url, root) = match (Url::parse(first), folder.as_deref()) {
         (Ok(url), Some(folder)) if local_origin(&url) => {
             (url, Some(preview::Root::open(Path::new(folder))?))
         }
@@ -1600,25 +1663,30 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = WindowBuilder::new().with_title(&title).build(&events)?;
     let proxy = events.create_proxy();
     // The app lists the downloads. Once it is gone, or its tab, none start.
-    let tell = |event| downloads::ask(&event, io::stdout().lock(), io::stdin().lock());
+    let answers = control::listen(events.create_proxy());
+    let tell = move |event| downloads::ask(&event, io::stdout().lock(), &answers);
     let local = url.scheme() == LOCAL;
     let (starts, ends) = downloads::handlers(local, ruca_workspace::downloads_dir(), tell);
     #[cfg(target_os = "macos")]
     let sheets = std::rc::Rc::new(dialogs::native::Sheets::default());
     #[cfg(target_os = "macos")]
     let asking = sheets.clone();
-    let builder = private(&url, root, starts, ends)
+    let titles = events.create_proxy();
+    let scripts = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let builder = private(scripts.clone(), &url, root, starts, ends)
+        .with_document_title_changed_handler(move |title| {
+            let _ = titles.send_event(Heard::Title(title));
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |event, s| {
             #[cfg(target_os = "macos")]
             if matches!(event, wry::PageLoadEvent::Started) {
                 sheets.new_page();
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = event;
+            let started = matches!(event, wry::PageLoadEvent::Started);
             let shown = Url::parse(&s).ok();
             let shown = shown.filter(|_| may_visit(&s, local) && !inline(&s));
-            let _ = proxy.send_event(Heard::Page(shown.as_ref().map(window_title)));
+            let _ = proxy.send_event(Heard::Page(shown.as_ref().map(window_title), started));
         });
     // Only of the first page is it sure that the window waits for it: on Linux wry does not say
     // whether a later address is a page's or a frame's. On macOS it does not tell of a load that
@@ -1638,9 +1706,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(not(target_os = "linux"))]
     let webview = builder.build(&window)?;
+    #[cfg(target_os = "linux")]
+    control::linux::install(&webview, local, &scripts);
+    #[cfg(windows)]
+    control::webview2::install(&webview, local)?;
     #[cfg(target_os = "macos")]
     if url.scheme() == LOCAL {
-        without_peers(&webview);
+        scripts.store(
+            without_peers(&webview),
+            std::sync::atomic::Ordering::Release,
+        );
     }
     #[cfg(target_os = "macos")]
     let asked = {
@@ -1652,12 +1727,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             form: Default::default(),
         });
         (
-            links::RucaBrowserLinks::install(&webview, host.clone()),
-            dialogs::native::RucaBrowserDialogs::install(&webview, host),
+            links::RucaBrowserLinks::install(&webview, host.clone())
+                .ok_or("Could not prepare browser navigation.")?,
+            dialogs::native::RucaBrowserDialogs::install(&webview, host)
+                .ok_or("Could not prepare browser permissions.")?,
             window_menu::install(&webview),
         )
     };
+    webview.load_url(&first_navigation(&url, cfg!(windows)))?;
     let mut waiting = true;
+    let mut page_title = None;
+    let mut fit = zoom::Fit::default();
+    control::report(&webview, page_title.as_deref(), true);
     events.run(move |event, _, flow| {
         let _ = &webview;
         // WebKit holds its delegates weakly, and so does the menu.
@@ -1665,7 +1746,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = &asked;
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(Heard::Page(page)) => {
+            Event::UserEvent(Heard::Change(change)) => {
+                change.apply(&webview, &mut fit, page_title.as_deref())
+            }
+            Event::UserEvent(Heard::Title(name)) => {
+                page_title = clean_title(&name);
+                control::report(&webview, page_title.as_deref(), false);
+            }
+            Event::UserEvent(Heard::Page(page, started)) => {
+                if started {
+                    page_title = None;
+                }
+                fit.loaded();
+                control::report(&webview, page_title.as_deref(), true);
                 waiting = false;
                 if let Some(page) = page {
                     title = page;
@@ -1691,6 +1784,40 @@ mod tab_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_initial_navigation_rewrites_only_windows_workspace_files() {
+        let local = Url::parse("ruca-file://workspace/docs/a%20b.html?part=1#title").unwrap();
+        assert_eq!(
+            first_navigation(&local, true),
+            "https://ruca-file.workspace/docs/a%20b.html?part=1#title"
+        );
+        assert_eq!(first_navigation(&local, false), local.as_str());
+        let web = Url::parse("https://example.org/docs?file=1#x").unwrap();
+        assert_eq!(first_navigation(&web, true), web.as_str());
+    }
+
+    #[test]
+    fn media_only_on_an_identified_secure_site_or_the_local_development_server() {
+        for address in [
+            "https://example.org:8443/page",
+            "http://localhost:3000",
+            "http://127.0.0.1/",
+            "http://[::1]:8080/",
+        ] {
+            assert!(media_origin(&Url::parse(address).unwrap()), "{address}");
+        }
+        for address in [
+            "http://example.org/",
+            "http://localhost.example/",
+            "https://user@example.org/",
+            "file:///tmp/",
+            "ruca-file://workspace/root.html",
+            "data:text/plain,hi",
+        ] {
+            assert!(!media_origin(&Url::parse(address).unwrap()), "{address}");
+        }
+    }
 
     #[test]
     fn a_local_page_gets_the_parts_of_a_page_from_its_workspace_and_nothing_else() -> io::Result<()>
@@ -1763,7 +1890,11 @@ mod tests {
         ] {
             let url = Url::parse(&address).map_err(io::Error::other)?;
             assert_eq!(local_file(&root, &url), None, "{address}");
-            assert_eq!(serve(Some(&grant), &address).status(), 404, "{address}");
+            assert_eq!(
+                serve(Some(&grant), &address, true).status(),
+                404,
+                "{address}"
+            );
         }
         // Nor is such a file opened as a page in the first place.
         for kept in [".env", "notes.txt", ".git/config", "docs/.cache/page.html"] {
@@ -1772,7 +1903,7 @@ mod tests {
         assert!(local_url(&root, &dir.path().join("outside.html")).is_err());
 
         // What is served goes under the policy: no network, no file read as data, no frames.
-        let served = serve(Some(&grant), page.as_str());
+        let served = serve(Some(&grant), page.as_str(), true);
         assert_eq!(served.status(), 200);
         assert_eq!(served.headers()["Content-Type"], "text/html; charset=utf-8");
         assert_eq!(&served.body()[..], b"<p>hi</p>");
@@ -1787,13 +1918,14 @@ mod tests {
         ] {
             assert!(policy.contains(rule), "{rule}");
         }
-        assert_eq!(policy, local_policy(cfg!(windows)));
-        assert!(!local_policy(false).contains("http"));
-        assert!(local_policy(false).contains("script-src ruca-file: 'unsafe-inline'"));
+        assert_eq!(policy, local_policy(cfg!(windows), true));
+        assert!(!local_policy(false, true).contains("http"));
+        assert!(local_policy(false, true).contains("script-src ruca-file: 'unsafe-inline'"));
         // Windows names a page's own files by the address it shows them under, and no other.
         // Its web view cannot be kept from WebRTC, which no policy governs, so a page runs no
         // scripts there.
-        let windows = local_policy(true);
+        assert!(local_policy(false, false).contains("script-src 'none';"));
+        let windows = local_policy(true, true);
         assert!(!windows.contains("ruca-file:"));
         assert!(windows.contains("script-src 'none';"));
         assert_eq!(windows.matches("http").count(), 4);
@@ -1801,7 +1933,7 @@ mod tests {
         assert_eq!(served.headers()["X-Content-Type-Options"], "nosniff");
         assert_eq!(content_type(Path::new("a.SVG")), Some("image/svg+xml"));
         // With no workspace being served, nothing is.
-        assert_eq!(serve(None, page.as_str()).status(), 404);
+        assert_eq!(serve(None, page.as_str(), true).status(), 404);
 
         // A local page may go on to its workspace's pages, never to the web or to `file:`:
         // what it has read must not leave in an address. A web page may not come for them.

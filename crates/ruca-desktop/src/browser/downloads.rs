@@ -265,9 +265,11 @@ pub(super) fn relay(
     mut answer: impl Write,
     list: Sender<Event>,
     listed: impl Fn(&Event),
+    other: impl Fn(&[u8]),
 ) {
     for line in window.split(b'\n').map_while(Result::ok) {
         let Ok(event) = serde_json::from_slice::<Event>(&line) else {
+            other(&line);
             continue;
         };
         if list.send(event.clone()).is_err() {

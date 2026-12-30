@@ -117,6 +117,39 @@ fn a_question_names_its_frame_and_takes_the_keyboard_only_after_a_moment() -> io
 }
 
 #[test]
+fn camera_is_denied_by_default_and_only_this_request_can_be_accepted() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let (path, id, told) = loaded(&mut h);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let ask = || {
+        let heard = heard.clone();
+        let site = Url::parse("https://talk.example:8443/room?token=private").unwrap();
+        Told::Dialog(Asked::media(&site, "camera", move |accepted| {
+            heard.borrow_mut().push(accepted);
+        }))
+    };
+    told.send(ask()).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Allow access to the camera?");
+    h.get_by_label("https://talk.example:8443 wants to use the camera. Only allow this if you asked to use it on this page.");
+    h.get_by_label("Deny");
+    dialogs(&mut h, &path, id).open.as_mut().unwrap().since = Some(-1000.);
+    h.run_steps(3);
+    key(&mut h, Key::Enter);
+    assert_eq!(*heard.borrow(), [false]);
+    told.send(ask()).unwrap();
+    h.run_steps(6);
+    click(&mut h, "Allow once");
+    assert_eq!(*heard.borrow(), [false, true]);
+    told.send(ask()).unwrap();
+    h.run_steps(2);
+    dialogs(&mut h, &path, id).leave();
+    assert_eq!(*heard.borrow(), [false, true, false]);
+    Ok(())
+}
+
+#[test]
 fn a_page_that_keeps_asking_can_be_silenced_until_it_is_replaced() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;

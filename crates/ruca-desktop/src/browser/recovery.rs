@@ -144,7 +144,10 @@ impl Browser {
 
     pub(super) fn crashed(&mut self) {
         let destination = self.on_its_way();
-        self.page = Page::default();
+        self.page = Page {
+            muted: self.page.muted,
+            ..Page::default()
+        };
         self.failed_load(
             destination,
             "The page process stopped unexpectedly.".into(),

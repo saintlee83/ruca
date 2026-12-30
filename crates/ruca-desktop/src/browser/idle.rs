@@ -138,6 +138,7 @@ impl Browser {
         // The draft and title stay in the tab. No browsing data hits disk.
         self.page = Page {
             wanted: self.committed.clone(),
+            muted: self.page.muted,
             ..Default::default()
         };
         self.idle = Idle::default();
@@ -237,7 +238,9 @@ mod tests {
             page.idle
                 .poll(&ctx, now + Duration::from_secs(3600), 1, || Some(rx))
         );
+        page.page.muted = true;
         page.release();
+        assert!(page.page.muted);
         assert_eq!(page.page.wanted.as_ref().map(url::Url::as_str), Some(url));
         assert_eq!(page.saved_address(), Some(url));
         assert!(page.page.view.is_none() && page.page.told.is_none());
