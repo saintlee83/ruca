@@ -4,12 +4,23 @@
 use super::{Load, Scope, local};
 use crate::{controls, icons::Icon, image_decode::Revision, job::Job, toast};
 use eframe::egui::{self, Context, TextStyle, Ui};
-use ruca_sessions::{Uuid, chat::attachments::READ_CHUNK};
+use ruca_sessions::{
+    Uuid,
+    chat::attachments::{MAX_BYTES, READ_CHUNK},
+};
 use std::{io, path::PathBuf};
 
 const MAX_LINE: usize = 2048;
 
 pub(super) enum Source {
+    Draft(String),
+    /// A chip names the private copy as it is printed in the message. In a group,
+    /// the attachment belongs to a bot's chat, independently of the room ID.
+    Copy {
+        owner: Uuid,
+        id: Uuid,
+        name: String,
+    },
     Saved {
         id: Uuid,
         name: String,
@@ -23,7 +34,7 @@ pub(super) enum Source {
 impl Source {
     fn name(&self) -> String {
         match self {
-            Self::Saved { name, .. } => name.clone(),
+            Self::Draft(name) | Self::Saved { name, .. } | Self::Copy { name, .. } => name.clone(),
             Self::Local { path, .. } => path.display().to_string(),
         }
     }
@@ -100,39 +111,118 @@ impl Text {
     }
 }
 
-pub(super) struct Preview {
-    pub source: Source,
-    data: Load<Text>,
+pub(in crate::chat) struct Preview {
+    pub(super) source: Source,
+    data: Load<Body>,
+}
+
+enum Body {
+    Words(Text),
+    Picture(egui::TextureHandle),
+    Binary(String),
+}
+
+impl Body {
+    fn from_bytes(ctx: &Context, name: &str, bytes: Vec<u8>) -> Self {
+        // Decode from the verified bytes, not from a path named by the message.
+        let path = std::path::Path::new(name);
+        let decoded = if super::data::is_heif(&bytes) {
+            super::data::heic(&bytes).ok()
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        {
+            crate::markdown::diagrams::picture(&bytes).ok()
+        } else if matches!(local::kind(path), Some(local::Kind::Image))
+            || image::guess_format(&bytes).is_ok()
+        {
+            crate::image_decode::decode(&bytes).ok()
+        } else {
+            None
+        };
+        if let Some(image) = decoded {
+            let image = if image.width().max(image.height()) > 2000 {
+                image.thumbnail(2000, 2000)
+            } else {
+                image
+            };
+            let size = [image.width() as usize, image.height() as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.to_rgba8().as_raw());
+            return Self::Picture(ctx.load_texture(
+                "Attachment preview",
+                pixels,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        let prefix = &bytes[..bytes.len().min(READ_CHUNK)];
+        if let Ok(text) = Text::new(prefix.to_owned(), bytes.len() > READ_CHUNK) {
+            return Self::Words(text);
+        }
+        let mut shown = format!("{} bytes\n", bytes.len());
+        for (index, row) in bytes.chunks(16).take(32).enumerate() {
+            use std::fmt::Write;
+            let _ = write!(shown, "\n{:08X}  ", index * 16);
+            for byte in row {
+                let _ = write!(shown, "{byte:02X} ");
+            }
+        }
+        if bytes.len() > 512 {
+            shown.push_str("\n…");
+        }
+        Self::Binary(shown)
+    }
 }
 
 impl Preview {
-    pub fn new(ctx: &Context, scope: Scope<'_>, source: Source) -> Self {
+    /// A draft has no attachment ID. This view cannot approve sending anything.
+    pub(in crate::chat) fn draft(
+        ctx: &Context,
+        name: String,
+        read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
+    ) -> Self {
+        let draw = ctx.clone();
+        let source = Source::Draft(name.clone());
+        let job = Job::start(ctx, move || Ok(Body::from_bytes(&draw, &name, read()?)));
+        Self {
+            source,
+            data: Load::Reading(job),
+        }
+    }
+
+    pub(super) fn new(ctx: &Context, scope: Scope<'_>, source: Source) -> Self {
         let job = match &source {
+            Source::Draft(_) => unreachable!("draft previews have their own reader"),
+            Source::Copy { owner, id, name } => {
+                let (draw, store, owner, id, name) = (
+                    ctx.clone(),
+                    scope.sessions.clone(),
+                    *owner,
+                    *id,
+                    name.clone(),
+                );
+                Job::start(ctx, move || {
+                    let (item, bytes) = store.chats()?.verified_attachment(owner, id, MAX_BYTES)?;
+                    if ruca_sessions::chat::files::name(&item.name) != name {
+                        return Err(io::Error::other("This attachment changed."));
+                    }
+                    Ok(Body::from_bytes(&draw, &name, bytes))
+                })
+            }
             Source::Saved { id, name } => {
+                let draw = ctx.clone();
                 let (id, chat, name, store) =
                     (*id, scope.owner, name.clone(), scope.sessions.clone());
                 Job::start(ctx, move || {
                     let chats = store.chats()?;
-                    let (item, bytes) = chats.read_attachment(chat, id, 0, READ_CHUNK)?;
-                    let (item, bytes) =
-                        if item.size <= ruca_sessions::chat::attachments::CHUNK as u64 {
-                            chats.verified_attachment(
-                                chat,
-                                id,
-                                ruca_sessions::chat::attachments::CHUNK as u64,
-                            )?
-                        } else {
-                            (item, bytes)
-                        };
-                    if item.name != name || !item.ready {
+                    let (item, bytes) = chats.verified_attachment(chat, id, MAX_BYTES)?;
+                    if item.name != name {
                         return Err(io::Error::other("This attachment changed."));
                     }
-                    let text = Text::new(bytes, item.size > READ_CHUNK as u64)?;
-                    if text.includable {
-                        // Before the button for it is there, so that it can't be gone by then.
+                    let preview = Body::from_bytes(&draw, &name, bytes);
+                    if matches!(&preview, Body::Words(text) if text.includable) {
                         chats.attachment_drafted(chat, id)?;
                     }
-                    Ok(text)
+                    Ok(preview)
                 })
             }
             Source::Local { path, .. } => {
@@ -143,7 +233,7 @@ impl Preview {
                         .ok_or_else(|| io::Error::other("This file is unavailable."))?;
                     let mut text = Text::new(local::read(&root, &path, READ_CHUNK)?, false)?;
                     text.revision = Some(revision);
-                    Ok(text)
+                    Ok(Body::Words(text))
                 })
             }
         };
@@ -161,7 +251,7 @@ impl Preview {
     ) -> bool {
         self.data.poll();
         if let Source::Local { path, .. } = &self.source
-            && let Load::Ready(text) = &self.data
+            && let Load::Ready(Body::Words(text)) = &self.data
             && scope.and_then(|s| s.files).is_none_or(|files| {
                 Revision::outdated(host.ctx(), files, path, text.revision.as_ref()).unwrap_or(true)
             })
@@ -180,7 +270,7 @@ impl Preview {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close =
                             controls::small_icon_button(ui, Icon::Close, "Close preview").clicked();
-                        if let Load::Ready(text) = &self.data
+                        if let Load::Ready(Body::Words(text)) = &self.data
                             && controls::ghost_button(ui, !text.partial, "Copy contents").clicked()
                         {
                             toast::copy(ctx, text.body.clone(), "contents");
@@ -201,7 +291,18 @@ impl Preview {
                     Load::Failed(why) => {
                         ui.colored_label(ui.visuals().error_fg_color, why);
                     }
-                    Load::Ready(text) => {
+                    Load::Ready(Body::Binary(hex)) => {
+                        ui.weak("This attachment is not readable UTF-8 text. Showing the first 512 bytes in hexadecimal.");
+                        egui::ScrollArea::both().show(ui, |ui| {
+                            ui.monospace(hex);
+                        });
+                    }
+                    Load::Ready(Body::Picture(texture)) => {
+                        let size = texture.size_vec2();
+                        let fit = size * (ui.available_size() / size).min_elem().clamp(0.01, 1.);
+                        ui.image((texture.id(), fit));
+                    }
+                    Load::Ready(Body::Words(text)) => {
                         if let (Some(target), Some(docs), Source::Saved { id, name }) =
                             (scope, documents, &self.source)
                         {

@@ -131,6 +131,7 @@ fn snapshot(chats: &Chats, group: Uuid, room: Uuid) -> io::Result<Snapshot> {
 
 struct Read {
     snapshot: Snapshot,
+    withdrawn: Option<(Uuid, Uuid)>,
     posts: Posts,
     /// Answers here that the owner has not seen, all of them among or before `posts`.
     unseen: Vec<u64>,
@@ -139,7 +140,7 @@ struct Read {
 }
 
 enum Sent {
-    Posted(Post),
+    Posted(Box<Post>),
     Refused(String),
     Unknown,
 }
@@ -184,7 +185,7 @@ fn deliver(
         // Only a name: the post stands whether or not it takes.
         let _ = chats.rename_group_thread(group, room, 1, &post.text);
     }
-    Sent::Posted(post)
+    Sent::Posted(Box::new(post))
 }
 
 /// A reference is only a path, so every bot that gets one must work in the same folder.
@@ -420,6 +421,9 @@ impl Room {
                     if self.posts.is_empty() {
                         self.more = read.posts.more;
                     }
+                    if let Some(copy) = read.withdrawn {
+                        self.pictures.withdraw_copy(copy);
+                    }
                     self.keep(read.posts);
                     self.unseen = read.unseen;
                     self.current = Some(read.snapshot);
@@ -467,7 +471,7 @@ impl Room {
             // A read that began before the post must not be taken for one after it.
             self.invalidate();
             match result {
-                Ok(Sent::Posted(post)) => self.sent(post),
+                Ok(Sent::Posted(post)) => self.sent(*post),
                 Ok(Sent::Refused(error)) => self.notice = Some(error),
                 Ok(Sent::Unknown) | Err(_) => self.unconfirmed = Some(request),
             }
@@ -497,6 +501,7 @@ impl Room {
             ctx.request_repaint_after(wait);
             return;
         }
+        let open_copy = self.pictures.open_copy();
         let (store, group, room, check) =
             (sessions.clone(), self.group, self.room, self.unconfirmed);
         // Far enough back to join what is shown and to settle every answer still awaited.
@@ -515,6 +520,8 @@ impl Room {
                 .map(|answer| answer.turn)
                 .collect();
             Ok(Read {
+                withdrawn: open_copy
+                    .filter(|&(owner, id)| chats.read_attachment(owner, id, 0, 1).is_err()),
                 unseen,
                 checked: check
                     .map(|id| io::Result::Ok((id, chats.group_post_of(group, room, id)?)))
@@ -871,7 +878,13 @@ impl Room {
                                     self.pictures
                                         .saved_row(ui, sessions, chat, ids, &post.text, None);
                                 }
-                                files::rows(ui, &post.files);
+                                files::rows(
+                                    ui,
+                                    &post.files,
+                                    sessions,
+                                    post.file_owner,
+                                    &mut self.pictures,
+                                );
                                 let key = find::part(post.sequence, 0);
                                 let searching = self.find.expand(key, 0);
                                 // Find marks what it counts, in a file's name too.

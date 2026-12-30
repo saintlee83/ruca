@@ -745,6 +745,15 @@ fn a_copy_of_any_file_reaches_every_answering_bot() -> io::Result<()> {
         assert!(own[0].path.contains(&reply.chat));
         assert_eq!(fs::read(&own[0].path)?, b"%PDF\0 longer");
     }
+    let owner = history[0].file_owner.unwrap();
+    let id = history[0].files[0].id;
+    f.h.get_by_label("report.pdf · PDF, 12 B").click();
+    wait(&mut f.h, |h| h.query_by_label("Close preview").is_some());
+    assert_eq!(f.h.state().room.pictures.open_copy(), Some((owner, id)));
+    f.chats.remove_attachment(owner, id, false)?;
+    f.h.state_mut().room.invalidate();
+    wait(&mut f.h, |h| h.state().room.pictures.open_copy().is_none());
+    assert!(f.h.query_by_label("Close preview").is_none());
     Ok(())
 }
 

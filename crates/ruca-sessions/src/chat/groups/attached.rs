@@ -10,7 +10,7 @@ mod tests;
 /// By bot, its chat in the room and the files that are ready there.
 pub(super) type Laid = BTreeMap<String, (Uuid, Vec<Attached>)>;
 
-type Attachments = (Option<(Uuid, Vec<Uuid>)>, Vec<Attached>);
+type Attachments = (Option<(Uuid, Vec<Uuid>)>, Vec<Attached>, Option<Uuid>);
 
 impl Post {
     /// What the owner wrote: nothing where `text` only has the names of the files.
@@ -165,11 +165,13 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let Some((chat, ids, prompt)) = first else {
-            return Ok((None, vec![]));
+            return Ok((None, vec![], None));
         };
         let ids: Vec<Uuid> = serde_json::from_str(&ids)?;
         let chat = chat.parse().map_err(io::Error::other)?;
         let images = (!ids.is_empty()).then_some((chat, ids));
-        Ok((images, files::split(&prompt).1))
+        let files = files::split(&prompt).1;
+        let owner = (!files.is_empty()).then_some(chat);
+        Ok((images, files, owner))
     }
 }

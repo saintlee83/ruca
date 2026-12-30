@@ -143,6 +143,11 @@ fn macos_converts_a_private_heic_copy_to_jpeg() -> io::Result<()> {
         String::from_utf8_lossy(&out.stderr)
     );
     let before = fs::read(&path)?;
+    let clipboard = File::clipboard(before.clone())?;
+    assert_eq!(
+        image::guess_format(&clipboard.bytes).unwrap(),
+        ImageFormat::Jpeg
+    );
     let converted = File::pick(&path)?;
     assert_eq!(
         image::guess_format(&converted.bytes).unwrap(),
@@ -488,5 +493,20 @@ fn a_draft_comes_back_with_the_bytes_and_notes_of_its_pictures() -> io::Result<(
     load(&mut pictures);
     assert_eq!(pictures.draft[0].id, id);
     assert_eq!(pictures.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn invalid_heic_is_refused_and_never_modifies_the_file() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for name in ["camera.HEIC", "camera.heif"] {
+        let path = dir.path().join(name);
+        let invalid = b"\0\0\0\x18ftypheic";
+        fs::write(&path, invalid)?;
+        assert!(crate::chat::attach::is_picture(&path));
+        assert!(File::pick(&path).is_err());
+        assert!(File::clipboard(invalid.to_vec()).is_err());
+        assert_eq!(fs::read(path)?, invalid);
+    }
     Ok(())
 }

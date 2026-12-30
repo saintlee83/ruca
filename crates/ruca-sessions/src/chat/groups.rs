@@ -78,6 +78,9 @@ pub struct Post {
     /// The post's files. As with the pictures, one member's copies stand for them all.
     #[serde(skip)]
     pub files: Vec<files::Attached>,
+    /// The member that holds these copies, from the delivery record.
+    #[serde(skip)]
+    pub file_owner: Option<Uuid>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -437,7 +440,7 @@ impl Chats {
     fn group_post(&self, g: &str, room: &str, seq: u64) -> io::Result<Post> {
         let res=self.db.query_row("SELECT request,body,reply_to,at FROM bot_group_posts WHERE g=? AND room=? AND seq=?",params![g,room,seq],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?.ok_or_else(||invalid("Unknown post in selected room"))?;
-        let (images, files) = self.group_attachments(seq)?;
+        let (images, files, file_owner) = self.group_attachments(seq)?;
         Ok(Post {
             sequence: seq,
             request_id: res.0,
@@ -449,6 +452,7 @@ impl Chats {
             replies: self.group_replies(seq)?,
             images,
             files,
+            file_owner,
         })
     }
     pub fn group_history(

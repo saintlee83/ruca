@@ -833,3 +833,41 @@ fn a_picture_of_the_workspace_is_the_one_that_is_shown_or_none() -> io::Result<(
     assert!(h.state().native_picker.is_none());
     Ok(())
 }
+
+#[test]
+fn a_message_file_opens_only_the_verified_copy_of_its_own_chat() -> io::Result<()> {
+    use ruca_sessions::chat::files::{Attached, notes};
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let other = f.sessions.chats()?.create(&f.path, Provider::Claude)?;
+    let own = f.store(f.owner, "review\x60doc.txt", b"This is the verified file.")?;
+    let foreign = f.store(other, "other.txt", b"Private elsewhere")?;
+    let make = |id: Uuid, name: &str| Attached {
+        name: name.into(),
+        about: "text".into(),
+        id,
+        // Deliberately even the first path is not where this attachment is stored.
+        path: format!("unsafe/chat-files/{other}/{id}/{name}"),
+    };
+    let prompt = format!(
+        "Read{}",
+        notes(&[make(own, "review_doc.txt"), make(foreign, "other.txt")])
+    );
+    f.add(&prompt, "answer", &[]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| {
+        h.query_by_label("review_doc.txt · text").is_some()
+    });
+    h.get_by_label("review_doc.txt · text").click();
+    wait(&mut h, |h| {
+        h.query_by_label("This is the verified file.").is_some()
+    });
+    h.get_by_label("Close preview").click();
+    h.run_steps(4);
+    h.get_by_label("other.txt · text").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Unknown attachment").is_some()
+    });
+    assert!(h.query_by_label("Private elsewhere").is_none());
+    Ok(())
+}

@@ -552,7 +552,13 @@ impl Asks {
                 let mut tiles = ask.pictures.clone();
                 tiles.retain(|id| !pictures.no_picture(chat, *id));
                 let others = ask.files.iter();
-                files::rows(ui, others.filter(|file| !tiles.contains(&file.id)));
+                files::rows(
+                    ui,
+                    others.filter(|file| !tiles.contains(&file.id)),
+                    sessions,
+                    chat,
+                    pictures,
+                );
                 pictures.saved_row(ui, sessions, chat, &tiles, "", None);
             });
             if let Some(plan) = &ask.plan {
