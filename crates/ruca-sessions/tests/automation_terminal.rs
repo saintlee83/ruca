@@ -209,9 +209,16 @@ impl Fixture {
 
     /// Tells the agent of the latest run what to report.
     fn say(&self, job: &Schedule, word: &str) {
-        let next = self.root.join("next");
-        fs::write(&next, word).unwrap();
-        fs::rename(next, self.word(self.latest(job).session.unwrap())).unwrap();
+        self.publish(self.latest(job).session.unwrap(), word)
+            .unwrap();
+    }
+
+    // The stand-in reads and removes the file as soon as the name exists.
+    // Publish a complete word even if the reader runs between open and write.
+    fn publish(&self, session: Uuid, word: &str) -> io::Result<()> {
+        let next = self.root.join(format!("next-{session}"));
+        fs::write(&next, word)?;
+        fs::rename(next, self.word(session))
     }
 
     /// One run that ends well. Returns its terminal.
@@ -231,7 +238,7 @@ impl Fixture {
 
     /// Tells the agent of a terminal what to report, and waits until its worker heard it.
     fn tell(&self, session: Uuid, word: &str, state: Option<&str>) {
-        fs::write(self.word(session), word).unwrap();
+        self.publish(session, word).unwrap();
         wait(word, || {
             !self.word(session).exists() && self.followed(session).0.as_deref() == state
         });
@@ -578,7 +585,7 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     // From the command line, another device or a chat, with no window.
     f.store.open(typed)?.send(b"go on\n")?;
     // What it left in the background has ended, and it goes on by itself.
-    fs::write(f.word(busy), "working")?;
+    f.publish(busy, "working")?;
     f.heard(busy, "working");
     f.store.open(gone)?.stop()?;
     let folder = f.root.join(format!("profile/sessions/{gone}"));
@@ -624,7 +631,7 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     let runs = f.runs(&job);
     assert!(runs.iter().all(|run| run.state == "completed"));
     // Done again, it is closed as well, once its worker heard that too.
-    fs::write(f.word(busy), "done")?;
+    f.publish(busy, "done")?;
     f.heard(busy, "done");
     wait("it closes", || {
         close().unwrap();
@@ -754,7 +761,7 @@ fn starts_at_once_each_get_the_room_of_a_finished_run() -> io::Result<()> {
     let left: Vec<_> = (0..3).map(|_| f.finished(&job)).collect();
     f.store.capacity(Some(Some(3)))?;
     // It goes on by itself, so only two can go.
-    fs::write(f.word(left[0]), "working")?;
+    f.publish(left[0], "working")?;
     f.heard(left[0], "working");
     let start = || {
         let argv = ["/bin/sleep".into(), "600".into()];
@@ -1077,7 +1084,7 @@ fn a_run_starts_fresh_where_the_agent_may_not_be_at_its_prompt() -> io::Result<(
     f.tell(next, "working", Some("working"));
     f.tell(next, "done", Some("done"));
     let next = fresh("a draft from before a question", "draft\r");
-    fs::write(f.word(next), "dialog")?;
+    f.publish(next, "dialog")?;
     wait("the dialog", || !f.word(next).exists());
     std::thread::sleep(Duration::from_secs(1));
     let next = fresh("no paste", "");
