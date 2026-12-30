@@ -2,6 +2,7 @@
 pub(crate) mod auth;
 pub use auth::AuthenticationFailed;
 pub mod browse;
+pub mod port;
 pub mod prepare;
 use super::{
     Connection, Offer, RuntimeRequest,
