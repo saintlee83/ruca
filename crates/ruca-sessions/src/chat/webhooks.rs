@@ -10,6 +10,7 @@ pub(super) mod minutes;
 mod receive;
 mod remove;
 mod sharing;
+pub use key::LocalSigningKey;
 pub use receive::{Admission, valid_operation};
 pub use sharing::{SharedAction, WebhookRegistration};
 
