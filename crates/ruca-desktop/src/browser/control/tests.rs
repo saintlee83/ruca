@@ -107,3 +107,31 @@ fn a_preview_name_cannot_become_a_window_command() -> io::Result<()> {
     assert!(read_opening(&incomplete[..]).is_err());
     Ok(())
 }
+
+#[test]
+fn a_one_line_browser_launch_opens_only_a_complete_web_address() -> io::Result<()> {
+    for path in ["preview", "slow"] {
+        let url = format!("http://127.0.0.1:8123/{path}");
+        for ending in ["\n", "\r\n", "\n\n"] {
+            let input = format!("{url}{ending}");
+            let (web, folder) = read_opening(input.as_bytes())?;
+            assert_eq!(web, url);
+            assert!(folder.is_none());
+        }
+    }
+    for bad in [
+        "",
+        "\n",
+        "http://127.0.0.1:8123/preview",
+        "http://example.net/\nincomplete",
+        "file:///notes.md\n",
+        "ruca-file://workspace/page.html\n",
+        "https://name:password@example.org/\n",
+    ] {
+        assert!(read_opening(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+    let mut local = &b"ruca-file://workspace/a.html\n/folder\n{\"Audio\":true}\n"[..];
+    assert_eq!(read_opening(&mut local)?.1.as_deref(), Some("/folder"));
+    assert_eq!(local, b"{\"Audio\":true}\n");
+    Ok(())
+}
