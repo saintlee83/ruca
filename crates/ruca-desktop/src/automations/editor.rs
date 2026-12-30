@@ -3,11 +3,18 @@
 use super::{
     PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, grace_words, place, setup, theme,
 };
-use crate::{Desktop, job::Job, settings::worktree_base, sidebar};
+use crate::{
+    Desktop,
+    chat::attachments::{Copies, Draft},
+    job::Job,
+    settings::worktree_base,
+    sidebar,
+};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::agent_report;
 use ruca_sessions::chat::{
     Chats, Provider,
+    copies::{Changes, Saved},
     schedule::{
         Options, Precheck, Setup, check_extra_args,
         local::{BotTarget, Save, Target, Timing, check_place},
@@ -98,6 +105,11 @@ pub(super) struct Editor {
     pub(super) bot: Option<BotTarget>,
     pub(super) name: String,
     pub(super) prompt: String,
+    files: Draft,
+    kept: Vec<Saved>,
+    previews: Copies,
+    previous_target: Option<egui::Id>,
+    approved_target: Option<egui::Id>,
     pub(super) provider: Provider,
     pub(super) workspace: PathBuf,
     /// Orca's New run: `workspace` is then a Git project and each run gets a worktree of it.
@@ -138,7 +150,9 @@ impl Editor {
                 .iter()
                 .all(|(_, _, text, ..)| *text != self.prompt),
         };
-        if prompt && !self.prompt.trim().is_empty()
+        if !self.files.is_empty()
+            || self.original.as_ref().is_some_and(|s| s.files != self.kept)
+            || prompt && !self.prompt.trim().is_empty()
             || self.precheck != check && !self.precheck.trim().is_empty()
         {
             places.push(crate::unsent::titled("Automation", &self.name));
@@ -156,6 +170,11 @@ impl Editor {
             bot,
             name: String::new(),
             prompt: String::new(),
+            files: Draft::default(),
+            kept: vec![],
+            previews: Copies::default(),
+            previous_target: None,
+            approved_target: None,
             provider,
             workspace: workspace.to_owned(),
             new_run: false,
@@ -218,6 +237,11 @@ impl Editor {
             bot: self.bot.clone(),
             name: self.name.clone(),
             prompt: self.prompt.clone(),
+            files: Draft::default(),
+            kept: self.kept.clone(),
+            previews: Copies::default(),
+            previous_target: self.previous_target,
+            approved_target: self.approved_target,
             provider: self.provider,
             workspace: self.workspace.clone(),
             new_run: self.new_run,
@@ -256,15 +280,17 @@ impl Editor {
         providers: &[Provider],
     ) {
         let (draft, open) = (self.copy(), Arc::downgrade(&self.open));
+        let selected = self.files.selected();
         let (sessions, store) = (sessions.clone(), store.clone());
         let (places, providers) = (places.to_vec(), providers.to_vec());
         self.error = None;
         self.saving = Some(Job::start(ctx, move || {
             draft.check(&store, &places, &providers)?;
+            let uploads = selected?.read()?;
             if open.strong_count() == 0 {
                 return Err(io::Error::other("The editor was closed."));
             }
-            draft.write(&sessions.chats()?)
+            draft.write(&sessions.chats()?, &uploads)
         }));
     }
 
@@ -284,7 +310,7 @@ impl Editor {
         providers: &[Provider],
     ) -> io::Result<Schedule> {
         self.check(store, places, providers)?;
-        self.write(chats)
+        self.write(chats, &self.files.selected()?.read()?)
     }
 
     /// Whether the target is still what was chosen. It runs Git.
@@ -303,7 +329,37 @@ impl Editor {
         check_place(store, &chosen.project, path, provider, new_run, terminal)
     }
 
-    fn write(&self, chats: &Chats) -> io::Result<Schedule> {
+    fn file_target(&self) -> egui::Id {
+        let (path, provider) = self.destination();
+        egui::Id::new((
+            path,
+            std::mem::discriminant(&provider),
+            self.bot.as_ref().map(|bot| bot.id),
+            self.new_run,
+        ))
+    }
+
+    fn transfer(&self) -> bool {
+        !self.kept.is_empty()
+            && (self
+                .original
+                .as_ref()
+                .is_some_and(|job| job.files_need_review)
+                || self
+                    .previous_target
+                    .is_some_and(|old| old != self.file_target()))
+    }
+
+    fn write(
+        &self,
+        chats: &Chats,
+        uploads: &[ruca_sessions::chat::copies::Upload],
+    ) -> io::Result<Schedule> {
+        if self.transfer() && self.approved_target != Some(self.file_target()) {
+            return Err(io::Error::other(
+                "Review the files for the new destination first.",
+            ));
+        }
         let (path, provider) = self.destination();
         let target = match &self.bot {
             Some(bot) => Target::Bot(bot),
@@ -363,28 +419,27 @@ impl Editor {
                     script,
                 }),
         };
-        chats.save_schedule(
+        chats.save_schedule_with_files(
             action,
             target,
-            &self.name,
-            &self.prompt,
+            (&self.name, &self.prompt),
             timing,
             Some(options),
+            Some(Changes {
+                keep: &self.kept,
+                attach: uploads,
+            }),
         )
     }
 
-    /// A bot's automations run in its chats.
     fn in_terminal(&self) -> bool {
-        self.terminal && self.bot.is_none()
+        self.terminal
     }
 
     fn place_controls(&mut self, ui: &mut Ui, store: &Store) {
         let p = theme::palette(ui.ctx());
         let (_, provider) = self.destination();
-        let why = match self.bot {
-            Some(_) => Some("A bot’s automations run in a chat."),
-            None => agent_report::unavailable(store.profile_dir(), provider),
-        };
+        let why = agent_report::unavailable(store.profile_dir(), provider);
         let terminal = self.in_terminal();
         ui.label("Open in").on_hover_text(PLACE_HELP);
         ui.vertical(|ui| {
@@ -536,6 +591,8 @@ impl Editor {
                 && self.bot.is_none()
             {
                 self.bot = first.cloned();
+                // Terminal exposes a personal bot's role in process arguments.
+                self.terminal = false;
             }
         });
         ui.end_row();
@@ -561,6 +618,7 @@ impl Editor {
                                 .on_hover_text(format!("{}\n{}", bot.cwd.display(), bot.id))
                                 .clicked()
                             {
+                                self.terminal &= chosen;
                                 self.bot = Some(bot.clone());
                                 ui.close();
                             }
@@ -797,6 +855,7 @@ impl Editor {
         &mut self,
         ctx: &egui::Context,
         store: &Store,
+        sessions: &ruca_sessions::Store,
         places: &[Place],
         providers: &[Provider],
         bots: &[BotTarget],
@@ -821,6 +880,7 @@ impl Editor {
                     .strong(),
                 );
                 ui.add_space(6.);
+                let mut can_send = true;
                 egui::ScrollArea::vertical()
                     .max_height((ctx.screen_rect().height() - 160.).clamp(160., 620.))
                     .show(ui, |ui| {
@@ -838,12 +898,19 @@ impl Editor {
                                 .size(12.)
                                 .color(p.muted_foreground),
                         );
-                        ui.add(
+                        let field = ui.add(
                             egui::TextEdit::multiline(&mut self.prompt)
                                 .hint_text("Prompt")
                                 .desired_rows(5)
                                 .desired_width(f32::INFINITY),
                         );
+                        self.previews.edit(ui, sessions, &mut self.kept);
+                        if !self.in_terminal() || !self.files.is_empty() {
+                            self.files.show(
+                                ui, sessions, &field, "this automation",
+                                "Saving keeps a copy of each file. Every Chat run receives that saved version, even if the original changes.",
+                            );
+                        }
                         egui::Grid::new("automation-editor-fields")
                             .num_columns(2)
                             .spacing([12., 8.])
@@ -852,8 +919,33 @@ impl Editor {
                                 self.timing_controls(ui);
                                 self.option_controls(ui, store);
                             });
-                        if self.bot.is_some() {
-                            ui.weak("Runs use this bot’s workspace, agent, role and saved memory.");
+                        if let Some(bot) = &self.bot {
+                            if self.in_terminal() {
+                                can_send = super::bot_terminal_preview(ui, bot, &self.prompt);
+                            } else {
+                                ui.weak(
+                                    "Runs use this bot’s workspace, agent, role and saved memory.",
+                                );
+                            }
+                        }
+                        if self.in_terminal() && (!self.files.is_empty() || !self.kept.is_empty()) {
+                            can_send = false;
+                            ui.colored_label(
+                                p.status_warning,
+                                "Choose Chat to send these files, or remove them before saving.",
+                            );
+                        }
+                        if self.transfer() {
+                            let current = self.file_target();
+                            let mut allowed = self.approved_target == Some(current);
+                            let destination = self.bot.as_ref().map_or_else(
+                                || self.workspace.display().to_string(), |bot| bot.name.clone(),
+                            );
+                            let label = format!("Send the saved files to {destination} on future runs");
+                            if ui.checkbox(&mut allowed, label).changed() {
+                                self.approved_target = allowed.then_some(current);
+                            }
+                            can_send &= allowed;
                         }
                         if self.original.is_none() {
                             ui.checkbox(&mut self.start_paused, "Create paused");
@@ -892,6 +984,9 @@ impl Editor {
                     );
                 }
                 let ready = !saving
+                    && !self.previews.confirming()
+                    && self.files.ready()
+                    && can_send
                     && available
                     && (!self.in_terminal()
                         || agent_report::unavailable(store.profile_dir(), provider).is_none())
@@ -923,6 +1018,7 @@ impl Editor {
 pub(super) fn editor_for(row: &Row) -> Editor {
     let mut editor = Editor::new(&row.workspace, row.provider, None, row.bot.clone());
     editor.original = Some(row.schedule.clone());
+    editor.kept = row.schedule.files.clone();
     editor.name = row.schedule.name.clone();
     editor.prompt = row.schedule.prompt.clone();
     editor.timezone = row.schedule.timezone.clone().unwrap_or_default();
@@ -944,6 +1040,7 @@ pub(super) fn editor_for(row: &Row) -> Editor {
             .filter(|setup| setup.project == row.workspace)
             .map(|setup| setup.script.clone());
     }
+    editor.previous_target = Some(editor.file_target());
     if let Some(seconds) = row.schedule.every_seconds {
         editor.preset = Preset::Interval;
         editor.seconds = seconds;
@@ -1011,12 +1108,14 @@ mod tests {
                 label: "app".into(),
                 bare: false,
             }];
+            let root = tempfile::tempdir().unwrap();
+            let sessions = ruca_sessions::Store::at(root.path()).unwrap();
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(900., 1200.))
                 .build_state(
                     move |ctx, editor: &mut Editor| {
                         let store = Store::new("unused".into());
-                        editor.show(ctx, &store, &places, &[Provider::Codex], &[]);
+                        editor.show(ctx, &store, &sessions, &places, &[Provider::Codex], &[]);
                     },
                     editor,
                 );
@@ -1133,9 +1232,10 @@ mod tests {
         drop(closed);
         // It says that it waits, and nothing can be changed or sent twice meanwhile.
         let (shown, offered) = (store.clone(), places.clone());
+        let local = sessions.clone();
         let mut h = egui_kittest::Harness::builder().build_state(
             move |ctx, editor: &mut Editor| {
-                let (save, _) = editor.show(ctx, &shown, &offered, &providers, &[]);
+                let (save, _) = editor.show(ctx, &shown, &local, &offered, &providers, &[]);
                 assert!(!save);
             },
             std::mem::replace(&mut kept, Editor::new(&path, Provider::Codex, None, None)),
@@ -1555,9 +1655,14 @@ mod tests {
         h.state_mut().automations.selected = Some(saved.id);
         settled(&mut h);
         h.get_by_label("Terminal");
-        // An agent that never says it, and hooks turned off since.
+        // Once the hooks are installed Gemini can report the end too.
         edit.provider = Provider::Gemini;
-        assert!(edit.save(&chats, &store, &places, &providers).is_err());
+        assert!(
+            edit.save(&chats, &store, &places, &providers)?
+                .options
+                .terminal
+        );
+        edit = editor_for(&super::super::read(&chats)?.0[0]);
         edit.provider = Provider::Claude;
         agent_report::set_script(&profile, false)?;
         assert!(edit.save(&chats, &store, &places, &providers).is_err());

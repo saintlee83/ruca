@@ -35,6 +35,15 @@ pub(crate) struct Integrations {
     webhooks: super::webhook_keys::Webhooks,
 }
 
+impl Integrations {
+    pub(crate) fn returned(&mut self) {
+        self.scope = None;
+        self.snapshot = None;
+        self.loading = None;
+        ruca_workspace::accounts::gh_sign_in::try_again();
+    }
+}
+
 struct Snapshot {
     accounts: BTreeMap<Service, String>,
     github: github_sign_in::Found,

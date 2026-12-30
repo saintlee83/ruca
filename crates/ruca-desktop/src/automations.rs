@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 /// How often due automations are looked for.
 const PASS_EVERY: Duration = Duration::from_secs(30);
 
-/// The confirmation a Don't ask again skips, as kept in the settings.
+/// Old profiles can list this key. Deletion always requires a fresh confirmation.
 pub(crate) const DELETE_KEY: &str = "delete-automation";
 
 /// Orca's units for how often an interval automation runs.
@@ -189,6 +189,7 @@ pub(crate) struct Automations {
     paused: Option<PauseReason>,
     /// The confirmed operation is conditional on the exact reviewed row.
     deleting: Option<Schedule>,
+    files: crate::chat::attachments::Copies,
     /// Runs started by hand. A new run creates its worktree first.
     starting: Vec<crate::job::Job<()>>,
     /// The terminals that already waited for the user at the last pass.
@@ -325,6 +326,24 @@ fn paused_notice(reason: PauseReason) -> &'static str {
     }
 }
 
+/// Exactly what a personal bot lends a terminal run. Review happens both
+/// in the editor and after a command changed the schedule's options.
+fn bot_terminal_preview(ui: &mut Ui, bot: &BotTarget, prompt: &str) -> bool {
+    let p = theme::palette(ui.ctx());
+    ui.colored_label(p.status_warning, "Other programs may see the role and prompt in process arguments. Terminal runs use the agent’s own tools. Choose Chat to include bot memory, tools and skills.");
+    match bot.terminal_prompt(prompt) {
+        Ok(message) => {
+            ui.label("Terminal message");
+            ui.add(egui::Label::new(RichText::new(whole(&message)).monospace()).wrap());
+            true
+        }
+        Err(error) => {
+            ui.colored_label(p.destructive, error.to_string());
+            false
+        }
+    }
+}
+
 /// Why an automation is off that the command line made or changed.
 fn proposal(proposed: Proposed) -> &'static str {
     match proposed {
@@ -397,8 +416,14 @@ fn name_and_menu(
     // Orca's row menu.
     name.context_menu(|ui| {
         if ui
-            .add_enabled(row.schedule.enabled, egui::Button::new("Run now"))
+            .add_enabled(
+                row.schedule.enabled && !row.schedule.files_need_review,
+                egui::Button::new("Run now"),
+            )
             .on_disabled_hover_text(match row.schedule.proposed {
+                _ if row.schedule.files_need_review => {
+                    "Edit the automation and review its saved files first."
+                }
                 Some(_) => "Read what it runs and switch it on before running it.",
                 None => "Resume the automation before running it.",
             })
@@ -420,7 +445,14 @@ fn name_and_menu(
             (None, true) => "Pause",
             (None, false) => "Resume",
         };
-        if ui.button(toggle).clicked() {
+        if ui
+            .add_enabled(
+                row.schedule.enabled || !row.schedule.files_need_review,
+                egui::Button::new(toggle),
+            )
+            .on_disabled_hover_text("Edit the automation and review its saved files first.")
+            .clicked()
+        {
             if row.schedule.proposed.is_some() {
                 *selected = Some(row.schedule.id);
             } else {
@@ -455,6 +487,9 @@ fn held(row: &Row, now: u64) -> bool {
 }
 
 fn next_run(row: &Row, now: u64) -> String {
+    if row.schedule.files_need_review {
+        return "Review files".into();
+    }
     if row.bot_paused && row.schedule.enabled {
         return "Bot paused".into();
     }
@@ -470,7 +505,9 @@ fn next_run(row: &Row, now: u64) -> String {
 /// The time itself, and what a run that is due waits for.
 fn next_run_time(row: &Row, now: u64) -> String {
     let at = runs::stamp(row.schedule.next_ms);
-    if held(row, now) {
+    if row.schedule.files_need_review {
+        "Edit this automation to review its saved files for the new destination.".into()
+    } else if held(row, now) {
         format!("Due since {at}. It waits for the last run to end.")
     } else if row.signed_out && due(row, now) {
         format!(
@@ -717,7 +754,7 @@ impl Desktop {
                             }
                             if let Some(bot) = &row.bot {
                                 detail(ui, "Bot", bot.name.clone());
-                                if proposed.is_some() {
+                                if proposed.is_some() && !row.schedule.options.terminal {
                                     ui.weak("Runs also use this bot’s role, memory and skills. Review them in Bots.");
                                 }
                             }
@@ -780,8 +817,19 @@ impl Desktop {
                                 asked = Some(action);
                             }
                             ui.add_space(8.0);
-                            ui.label(RichText::new("Prompt").size(11.5).color(p.muted_foreground));
-                            ui.label(RichText::new(words(&row.schedule.prompt)).size(12.5));
+                            let ready = if let Some(bot) = row.bot.as_ref().filter(|_| options.terminal) {
+                                bot_terminal_preview(ui, bot, &row.schedule.prompt)
+                            } else {
+                                ui.label(RichText::new("Prompt").size(11.5).color(p.muted_foreground));
+                                ui.label(RichText::new(words(&row.schedule.prompt)).size(12.5));
+                                if row.schedule.files_need_review {
+                                    ui.colored_label(p.status_warning, "The agent or workspace changed. Edit and review the saved files before running.");
+                                }
+                                for file in &row.schedule.files {
+                                    page.files.button(ui, &self.sessions, file);
+                                }
+                                true
+                            };
                             if changed {
                                 ui.add_space(12.0);
                                 ui.colored_label(p.status_warning, CHANGED);
@@ -795,7 +843,7 @@ impl Desktop {
                                 }
                             } else if proposed.is_some() {
                                 ui.add_space(12.0);
-                                if controls::primary_button(ui, true, "Switch on").clicked() {
+                                if controls::primary_button(ui, ready && !row.schedule.files_need_review, "Switch on").clicked() {
                                     let read = (row.schedule.clone(), row.target.clone());
                                     asked = Some(Ask::SwitchOn(read.0, read.1));
                                 }
@@ -1081,7 +1129,14 @@ impl Desktop {
         }
         let mut saved = false;
         if let Some(editor) = &mut page.editor {
-            let (save, close) = editor.show(ui.ctx(), &self.store, &places, &providers, &page.bots);
+            let (save, close) = editor.show(
+                ui.ctx(),
+                &self.store,
+                &self.sessions,
+                &places,
+                &providers,
+                &page.bots,
+            );
             let mut limit = std::time::Duration::ZERO;
             if save && !close {
                 editor.start_save(ui.ctx(), &self.sessions, &self.store, &places, &providers);
@@ -1101,7 +1156,8 @@ impl Desktop {
                 _ => {}
             }
         }
-        // Orca asks before an automation goes, unless told not to.
+        page.files.preview(ui);
+        // A stored preference cannot approve deleting this automation.
         let mut delete = None;
         let mut toggle = None;
         let mut switch_on = None;
@@ -1109,18 +1165,7 @@ impl Desktop {
         let mut open_run = None;
         let mut stop_setup = None;
         match asked {
-            Some(Ask::Delete(schedule)) => {
-                if self
-                    .settings
-                    .skipped_confirmations
-                    .iter()
-                    .any(|k| k == DELETE_KEY)
-                {
-                    delete = Some(schedule);
-                } else {
-                    page.deleting = Some(schedule);
-                }
-            }
+            Some(Ask::Delete(schedule)) => page.deleting = Some(schedule),
             Some(Ask::Toggle(schedule)) => toggle = Some(schedule),
             Some(Ask::SwitchOn(schedule, target)) => switch_on = Some((schedule, target)),
             Some(Ask::RunNow(schedule)) => run_now = Some(schedule),
@@ -1143,19 +1188,26 @@ impl Desktop {
             None => {}
         }
         if let Some(schedule) = page.deleting.as_ref() {
-            let body = format!(
+            let mut body = format!(
                 "“{}” stops running. The chats it started stay.",
                 reveal(&schedule.name)
             );
-            match controls::confirm(ui.ctx(), DELETE_KEY, "Delete automation?", &body, "Delete") {
-                Some(controls::Answer::Confirm { remember }) => {
-                    if remember {
-                        self.settings
-                            .skipped_confirmations
-                            .push(DELETE_KEY.to_owned());
-                    }
-                    delete = page.deleting.take();
+            if !schedule.files.is_empty() {
+                body.push_str(
+                    "\n\nIts saved copies will also be deleted. The original files stay.",
+                );
+                for file in &schedule.files {
+                    body.push_str(&format!("\n• {}", reveal(file.name())));
                 }
+            }
+            match controls::confirm_always(
+                ui.ctx(),
+                DELETE_KEY,
+                "Delete automation?",
+                &body,
+                "Delete",
+            ) {
+                Some(controls::Answer::Confirm { .. }) => delete = page.deleting.take(),
                 Some(controls::Answer::Cancel) => page.deleting = None,
                 None => {}
             }
@@ -1520,6 +1572,8 @@ mod tests {
             bot: Uuid::new_v4(),
             name: String::new(),
             prompt: String::new(),
+            files: vec![],
+            files_need_review: false,
             every_seconds: every,
             schedule: expression.map(str::to_owned),
             timezone: None,

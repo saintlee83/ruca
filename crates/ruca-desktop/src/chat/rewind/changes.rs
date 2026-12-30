@@ -54,7 +54,11 @@ impl Choice {
 
     /// Whether the user could see all that is about to be done.
     pub fn ready(&self) -> bool {
-        !self.chosen || self.found.is_some()
+        !self.chosen
+            || self
+                .found
+                .as_ref()
+                .is_some_and(|files| files.as_ref().is_ok_and(Files::all_confirmed))
     }
 
     pub fn into_files(self) -> Option<Files> {
@@ -79,7 +83,30 @@ impl Choice {
         };
         ui.add_enabled(can, egui::Checkbox::new(&mut self.chosen, label));
         text(ui, &note, p.muted_foreground);
-        let Some(Ok(files)) = &self.found else { return };
+        let Some(Ok(files)) = &mut self.found else {
+            return;
+        };
+        if self.chosen {
+            let additional: Vec<_> = files
+                .plan
+                .additional_changes()
+                .map(|file| (file.path.clone(), file.does))
+                .collect();
+            if !additional.is_empty() {
+                ui.label("Confirm each additional file");
+                for (path, does) in additional {
+                    let mut accepted = files.confirmed(&path);
+                    let label = match does {
+                        Does::Deleted => format!("Delete {path}"),
+                        Does::BroughtBack => format!("Bring back {path}"),
+                        Does::PutBack => format!("Replace {path}"),
+                    };
+                    if ui.checkbox(&mut accepted, label).changed() {
+                        files.confirm_file(&path, accepted);
+                    }
+                }
+            }
+        }
         let files = &files.plan.files;
         let foreign = files.iter().filter(|file| file.foreign).count();
         if foreign > 0 {

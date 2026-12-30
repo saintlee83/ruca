@@ -135,3 +135,83 @@ fn a_gap_does_not_move_the_rest_out_of_view() {
     }
     assert!(whole(&"\u{200B}\n".repeat(9)).starts_with("⟨U+200B⟩"));
 }
+
+#[test]
+fn automation_deletion_always_names_the_job_even_after_an_old_skip_choice() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    h.state_mut().page = crate::Page::Automations;
+    h.state_mut()
+        .settings
+        .skipped_confirmations
+        .push(DELETE_KEY.to_owned());
+    let made = save(&h, Save::Create { enabled: false }, "Read report")?;
+    read_again(&mut h);
+    let chats = h.state().sessions.chats()?;
+    for action in ["Cancel", "Delete"] {
+        h.get_by_label("Mor⟨U+202E⟩ning").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Delete").click();
+        h.run_steps(4);
+        h.get_by_label("Delete automation?");
+        h.get_by_label_contains("“Mor⟨U+202E⟩ning” stops running");
+        assert!(h.query_by_label("Don't ask again").is_none());
+        assert!(chats.schedule_by_id(made.id).is_ok());
+        press(&mut h, action);
+        assert_eq!(chats.schedule_by_id(made.id).is_ok(), action == "Cancel");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automation_names_the_stored_copy_before_removing_it() -> io::Result<()> {
+    use ruca_sessions::chat::copies::{Changes, Upload};
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    h.set_size(egui::vec2(1050.0, 920.0));
+    h.state_mut().page = crate::Page::Automations;
+    let chats = h.state().sessions.chats()?;
+    let job = chats.save_schedule_with_files(
+        Save::Create { enabled: false },
+        Target::Workspace {
+            cwd: h.state().workspace.as_deref().unwrap(),
+            provider: Provider::Codex,
+        },
+        ("Read report", "Review"),
+        Timing::Interval(3600),
+        None,
+        Some(Changes {
+            keep: &[],
+            attach: &[Upload {
+                name: "brief.txt".to_owned(),
+                bytes: std::sync::Arc::from(&b"copy"[..]),
+            }],
+        }),
+    )?;
+    read_again(&mut h);
+    press(&mut h, "Read report");
+    h.get_by_label("brief.txt · 4 B");
+    press(&mut h, "Edit");
+    h.get_by_label("Remove brief.txt from this automation")
+        .click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Remove this saved copy?");
+    h.get_by_label_contains("“brief.txt”");
+    assert!(h.query_by_label("Don't ask again").is_none());
+    h.get_by_label("Keep copy").click_accesskit();
+    h.run_steps(4);
+    assert!(h.query_by_label("Remove this saved copy?").is_none());
+    h.get_by_label("Remove brief.txt from this automation")
+        .click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Remove copy").click_accesskit();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Remove brief.txt from this automation")
+            .is_none()
+    );
+    // The edit has not been saved. Leaving the editor keeps the copy.
+    press(&mut h, "Cancel");
+    assert_eq!(chats.read_copy(&job.files[0])?, b"copy");
+    Ok(())
+}

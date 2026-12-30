@@ -203,6 +203,8 @@ impl Pane {
                 #[cfg(unix)]
                 crate::agent_hooks::LABEL,
                 #[cfg(unix)]
+                crate::agent_hooks::CODEX_NAMES,
+                #[cfg(unix)]
                 crate::agent_hooks::trust::LABEL,
                 "Open agents as",
                 "Installed",
@@ -231,6 +233,11 @@ impl Pane {
                 crate::chat::behavior::SCROLL,
                 crate::chat::behavior::MARK_NEW,
                 crate::chat::behavior::LINK_PREVIEWS,
+                crate::chat::behavior::WEB_PREVIEWS,
+                crate::chat::behavior::VISUALS,
+                crate::chat::behavior::SPELLING,
+                crate::chat::behavior::PROMPTS,
+                crate::chat::behavior::SUMMARIES,
                 crate::chat::behavior::MARKDOWN,
                 crate::chat::behavior::CONTINUE,
                 crate::chat::shell_variables::LABEL,

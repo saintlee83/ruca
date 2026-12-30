@@ -1091,6 +1091,7 @@ struct Desktop {
     file_launched: Option<job::Job<open_files::Ready>>,
     floating: open_files::Floating,
     installer: settings::install::Installer,
+    bot_request: Option<bots::request::Review>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
     workspace_naming: creation::naming::Naming,
@@ -1501,6 +1502,7 @@ impl Desktop {
             file_launched: None,
             floating: Default::default(),
             installer: Default::default(),
+            bot_request: None,
             chat_panes: HashMap::new(),
             chat_naming: Default::default(),
             workspace_naming: Default::default(),
@@ -2109,7 +2111,10 @@ impl Desktop {
                 for terminal in split.leaves_mut() {
                     terminal.name = self.saved.pane_names.get(&terminal.id()).cloned();
                     if !visit {
-                        terminal.follow_agent(self.settings.agent_status_hooks);
+                        terminal.follow_agent(
+                            self.settings.agent_status_hooks,
+                            self.settings.follow_codex_threads,
+                        );
                         terminal.examine()?;
                     }
                     // Attachment requests focus by default. Only the active pane
@@ -2649,7 +2654,10 @@ impl Desktop {
                         continue;
                     }
                     let place = path.file_name().unwrap_or(path.as_os_str());
-                    terminal.follow_agent(self.settings.agent_status_hooks);
+                    terminal.follow_agent(
+                        self.settings.agent_status_hooks,
+                        self.settings.follow_codex_threads,
+                    );
                     terminal.still_seen(ctx);
                     let before = (terminal.working, terminal.ended);
                     let finished = terminal.poll();
@@ -4035,6 +4043,7 @@ impl Desktop {
         self.poll_transcript_chat(ctx);
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
+        self.review_contact(ctx);
         self.poll_chat_activity(ctx);
         self.poll_unopened(ctx);
         self.stopped_chats(ctx);
@@ -4093,6 +4102,7 @@ impl Desktop {
         self.apply_workspace_fonts(ctx);
         editor_text::share(ctx, &self.settings);
         self.saving_notice(ctx);
+        crate::chat::behavior::begin_frame(ctx, self.settings.chat_behavior);
         crate::diff::begin_frame(ctx, &self.settings);
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
@@ -4246,6 +4256,7 @@ impl Desktop {
         self.remote.show(ctx);
         self.port_forwards(ctx);
         self.update_frame(ctx);
+        self.bot_request_frame(ctx);
         self.install_frame(ctx);
         self.floating
             .show(ctx, &mut self.unsaved_files, &mut self.next);
@@ -4263,10 +4274,12 @@ impl Desktop {
         }
         self.finish_chat_drafts(ctx);
         self.open_side_chats(ctx);
+        self.assist_chats(ctx);
         self.name_chats(ctx);
         self.follow_pointer(ctx);
         self.finish_terminal_keys(ctx);
         self.stop_hidden_tidy_ups();
+        self.follow_bot_sign_ins(ctx);
         self.sync_window_title(ctx);
         #[cfg(target_os = "macos")]
         self.sync_dock_badge();
@@ -4305,6 +4318,7 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         // A bot that was paused just before Ruca quits stays paused.
         self.follow_bot_change(std::time::Duration::from_secs(5));
+        self.finish_bot_sign_ins();
         self.finish_bot_deletion();
         self.agent_runs.finish();
         self.end_side_chats();
