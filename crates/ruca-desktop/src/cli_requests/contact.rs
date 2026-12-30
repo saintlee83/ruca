@@ -90,12 +90,16 @@ impl Recipient {
 
 struct Address {
     id: Uuid,
-    made: Instant,
+    expires: Instant,
     recipient: Recipient,
 }
 impl Address {
+    fn remaining(&self) -> Duration {
+        self.expires.saturating_duration_since(Instant::now())
+    }
+
     fn valid(&self) -> bool {
-        self.made.elapsed() < TTL
+        !self.remaining().is_zero()
     }
 }
 
@@ -125,7 +129,7 @@ impl Offer {
         }
         entries.push_back(Address {
             id,
-            made: Instant::now(),
+            expires: Instant::now() + TTL,
             recipient: self.recipient.clone(),
         });
         id
@@ -399,7 +403,7 @@ impl Desktop {
                 Err(why) => toast::warning(ctx, why),
             }
         } else if let Some(instance) = self.instance.as_mut() {
-            ctx.request_repaint_after(TTL.saturating_sub(review.link.made.elapsed()));
+            ctx.request_repaint_after(review.link.remaining());
             if !review.shown {
                 ctx.request_repaint();
             }
@@ -416,6 +420,13 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use std::io;
 
+    fn ready(h: &mut Harness) {
+        crate::job::calm::settle(h);
+        // The draft reader has its own worker. An incoming CLI request
+        // cannot draw the frame that applies the recovered text.
+        crate::chat::drafts::tests::known(h);
+    }
+
     fn target(h: &mut Harness, path: &Path) -> io::Result<Uuid> {
         let chat = h.state().sessions.chats()?.create(path, Provider::Codex)?;
         let mut panel = Chat::of(chat);
@@ -426,9 +437,7 @@ mod tests {
             .entry(path.to_owned())
             .or_default()
             .reveal(Tab::Conversation(chat, "Recipient".into()));
-        h.run_steps(6);
-        crate::job::calm::settle(h);
-        h.run_steps(4);
+        ready(h);
         Ok(chat)
     }
 
@@ -482,6 +491,41 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_workspace_blocks_insertion_before_the_tab_refreshes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, path) = owned(root.path())?;
+        let id = target(&mut h, &path)?;
+        let command = proposal(&h, &path, id);
+        request(&mut h, command).unwrap();
+        let app = h.state_mut();
+        let review = app
+            .instance
+            .as_mut()
+            .unwrap()
+            .commands
+            .contacts
+            .review
+            .take()
+            .unwrap();
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let db = rusqlite::Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3"))
+            .map_err(io::Error::other)?;
+        let stored = serde_json::to_vec(other.canonicalize()?.as_os_str())?;
+        assert_eq!(
+            db.execute(
+                "UPDATE chats SET cwd=? WHERE id=?",
+                rusqlite::params![stored, id.to_string()]
+            )
+            .map_err(io::Error::other)?,
+            1
+        );
+        assert_eq!(app.insert_contact(review).unwrap_err(), STALE);
+        assert!(app.conversations[&id].composer().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn a_queue_added_elsewhere_blocks_both_arrival_and_final_insertion() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut h, path) = owned(root.path())?;
@@ -525,14 +569,13 @@ mod tests {
             .contacts
             .book
             .clone();
-        book.0.lock().unwrap().back_mut().unwrap().made = Instant::now() - TTL;
-        assert!(request(&mut h, expired).is_err());
+        // A freshly booted Windows runner can have less than a TTL of uptime.
+        book.0.lock().unwrap().back_mut().unwrap().expires = Instant::now();
+        assert_eq!(request(&mut h, expired).unwrap_err(), STALE);
         let replaced = proposal(&h, &path, id);
         h.state_mut().conversations.insert(id, Chat::of(id));
-        h.run_steps(5);
-        crate::job::calm::settle(&mut h);
-        h.run_steps(4);
-        assert!(request(&mut h, replaced).is_err());
+        ready(&mut h);
+        assert_eq!(request(&mut h, replaced).unwrap_err(), STALE);
         let pending = proposal(&h, &path, id);
         request(&mut h, pending).unwrap();
         let app = h.state_mut();
@@ -549,7 +592,7 @@ mod tests {
             .get_mut(&id)
             .unwrap()
             .add_to_composer("My own words");
-        assert!(app.insert_contact(review).is_err());
+        assert_eq!(app.insert_contact(review).unwrap_err(), BUSY);
         assert_eq!(app.conversations[&id].composer(), "My own words");
         Ok(())
     }

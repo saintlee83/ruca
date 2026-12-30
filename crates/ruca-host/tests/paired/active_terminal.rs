@@ -228,7 +228,7 @@ async fn process_inspection_uses_launch_identity_and_rechecks_native_process_bir
     let program = tmp.path().join("claude");
     fs::write(
         &program,
-        "#!/bin/sh\necho PRIVATE_OUTPUT\nsleep 90 &\nwait\n",
+        "#!/bin/sh\n(echo PRIVATE_OUTPUT; exec /bin/sleep 90) &\nwait \"$!\"\n",
     )?;
     crate::program::executable(&program)?;
     let sessions = Sessions::at(&profile)?;
@@ -242,6 +242,16 @@ async fn process_inspection_uses_launch_identity_and_rechecks_native_process_bir
         ],
         &std::env::current_exe()?,
     )?);
+    // The shell can be recorded as running before its child is scheduled.
+    // Start the observation window only after the child itself has written.
+    anyhow::ensure!(
+        matches!(
+            pty.0
+                .wait_for(Some("PRIVATE_OUTPUT"), Duration::from_secs(60))?,
+            ruca_sessions::Waited::Found(_)
+        ),
+        "the terminal fixture child did not start"
+    );
     let id = pty.0.id();
     let db = rusqlite::Connection::open(
         profile

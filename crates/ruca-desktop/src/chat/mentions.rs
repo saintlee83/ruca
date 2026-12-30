@@ -7,7 +7,15 @@ use super::{Uuid, hidden, picker::rank};
 use crate::cli_requests::contact::{BUSY, ChatKey, STALE};
 use crate::{Desktop, activity, search::fold, tabs::Tab};
 use ruca_sessions::chat::mentions::{Mention, Target, parts, split};
+use ruca_workspace::simplified_path;
 use std::path::Path;
+
+// The session database can retain a Windows verbatim drive prefix that the
+// workspace catalog omits. Compare the recorded paths without resolving a
+// moved folder again while a draft is under review.
+fn same_workspace(recorded: &Path, workspace: &Path) -> bool {
+    simplified_path(recorded) == simplified_path(workspace)
+}
 
 impl super::Chat {
     pub(crate) fn contact_key(&self, id: Uuid, workspace: &Path) -> Option<ChatKey> {
@@ -20,7 +28,7 @@ impl super::Chat {
         let info = self.list.iter().find(|item| item.id == id)?;
         if info.provider == super::Provider::Unsupported
             || info.imported.is_some()
-            || info.cwd != workspace
+            || !same_workspace(&info.cwd, workspace)
             || info.account.as_ref().is_some_and(|account| !account.active)
         {
             return None;
@@ -67,7 +75,7 @@ impl super::Chat {
         let chats = sessions.chats().map_err(|_| STALE)?;
         chats
             .with_idle_contact(id, |info, thread| {
-                if info.cwd != workspace
+                if !same_workspace(&info.cwd, workspace)
                     || info.provider != key.provider
                     || info.created_ms != key.created
                     || info.imported.is_some()
