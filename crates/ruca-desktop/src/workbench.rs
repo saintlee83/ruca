@@ -3493,7 +3493,8 @@ impl Desktop {
                 };
                 kept.colors
                     .update(ui, &laid.galley.job, language.as_deref());
-                kept.problems.update(ui, &laid.galley.job, &doc.path);
+                kept.problems
+                    .update(ui, &laid.galley.job, &doc.path, self.workspace.as_deref());
                 let shown = text_layout::rows_in_view(&output, clip);
                 // What was there before is a label, whose operators would look different.
                 let ligatures = !changes && editor_text::ligatures(ui.ctx());

@@ -288,7 +288,7 @@ fn why_not(workspace: &Path, doc: &Document) -> Option<&'static str> {
 
 /// Whether a file holds passwords or keys by its name. The names that `chat::drafts` looks for in
 /// a text are among them.
-fn secret(path: &Path) -> bool {
+pub(crate) fn secret(path: &Path) -> bool {
     const FOLDERS: [&str; 4] = [".ssh", ".aws", ".gnupg", ".kube"];
     const NAMES: [&str; 13] = [
         ".netrc",
