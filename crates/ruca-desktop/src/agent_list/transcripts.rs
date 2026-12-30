@@ -418,6 +418,54 @@ fn find(agent: &'static str, root: &Path) -> (Vec<File>, bool) {
     (files, entries <= MAX_ENTRIES)
 }
 
+/// Resolves an ID from a terminal hook to the agent's history. A file
+/// name alone can be ambiguous (Gemini only uses the first eight digits).
+/// Verify the full ID in the log and never substitute a folder's latest file.
+pub(crate) fn reported_log(agent: &'static str, root: &Path, id: &str) -> io::Result<PathBuf> {
+    let uuid = id
+        .parse::<ruca_sessions::Uuid>()
+        .map_err(io::Error::other)?;
+    let id = uuid.to_string();
+    let part = if agent == "gemini" { &id[..8] } else { &id };
+    let (files, _) = find(agent, root);
+    let mut candidates: Vec<_> = files
+        .into_iter()
+        .filter(|file| {
+            file.path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(part) && !name.ends_with(".zst"))
+        })
+        .collect();
+    candidates.sort_by_key(|file| std::cmp::Reverse(file.modified));
+    candidates
+        .into_iter()
+        .take(32)
+        .find_map(|file| {
+            let row = parse::row(&file).ok()??;
+            (row.session == id).then_some(file.path)
+        })
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+/// Gemini rewrites previous messages with patches. Read the resulting text
+/// using the same parser as session search, without making a search copy.
+pub(crate) fn gemini_messages(path: &Path, id: &str) -> io::Result<(parse::Said, bool)> {
+    let meta = path.symlink_metadata()?;
+    let file = File {
+        agent: "gemini",
+        path: path.to_owned(),
+        size: meta.len(),
+        modified: meta.modified()?,
+        stored: None,
+    };
+    let (row, words) = parse::whole(&file)?
+        .filter(|(row, _)| row.session == id)
+        .ok_or(io::ErrorKind::NotFound)?;
+    let cut = row.partial || row.messages > words.len() as u64;
+    Ok((words, cut))
+}
+
 /// Whether a folder below an agent's root can hold conversations, or a file can be one, by
 /// the layout each agent uses.
 fn wanted(agent: &str, names: &[String], folder: bool) -> bool {

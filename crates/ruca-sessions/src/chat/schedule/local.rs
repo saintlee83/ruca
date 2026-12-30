@@ -29,6 +29,7 @@ pub struct BotTarget {
     pub provider: Provider,
     pub asks: bool,
     revision: String,
+    terminal_role: String,
     workspace_helper: bool,
 }
 
@@ -41,8 +42,41 @@ impl BotTarget {
             provider: bot.provider,
             asks: bot.settings.permission.as_deref() == Some("ask"),
             revision: bot.role.revision()?,
+            terminal_role: bot.role.context("", &[]),
             workspace_helper: workspace_helper(&bot.role),
         })
+    }
+
+    pub(super) fn terminal_revision(&self) -> io::Result<String> {
+        use ring::digest::{SHA256, digest};
+        let key = serde_json::to_vec(&(
+            self.id,
+            self.provider,
+            self.cwd.as_os_str(),
+            self.asks,
+            &self.revision,
+        ))?;
+        Ok(hex::encode(digest(&SHA256, &key)))
+    }
+
+    /// The exact text a terminal receives. Process arguments can be read
+    /// outside Ruca, so a personal bot lends its reviewed role only.
+    pub fn terminal_prompt(&self, prompt: &str) -> io::Result<String> {
+        if self.is_workspace_helper() {
+            return Ok(prompt.to_owned());
+        }
+        let text = format!("{}{prompt}", self.terminal_role);
+        let normalized = text
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if ruca_workspace::redact::shown(&text) != normalized.trim() {
+            return Err(invalid(
+                "The bot role or prompt may contain a secret or hidden characters. Remove them or choose Chat.",
+            ));
+        }
+        Ok(text)
     }
 
     /// Classify the reviewed role using the same rule as a workspace save.
@@ -131,6 +165,8 @@ impl Schedule {
             && self.bot == other.bot
             && self.name == other.name
             && self.prompt == other.prompt
+            && self.files == other.files
+            && self.files_need_review == other.files_need_review
             && self.every_seconds == other.every_seconds
             && self.schedule == other.schedule
             && self.timezone == other.timezone
@@ -224,6 +260,20 @@ impl Chats {
         timing: Timing<'_>,
         options: Option<Options>,
     ) -> io::Result<Schedule> {
+        self.save_schedule_with_files(action, target, (name, prompt), timing, options, None)
+    }
+
+    /// A change to the file list is explicit and atomic with the reviewed
+    /// schedule definition. Text-only callers cannot replace or move files.
+    pub fn save_schedule_with_files(
+        &self,
+        action: Save<'_>,
+        target: Target<'_>,
+        (name, prompt): (&str, &str),
+        timing: Timing<'_>,
+        options: Option<Options>,
+        changes: Option<crate::chat::copies::Changes<'_>>,
+    ) -> io::Result<Schedule> {
         let name = bots::validate_prompt(name, prompt)?;
         let local_zone = matches!(timing, Timing::Calendar { timezone: None, .. });
         let (seconds, expression, rule) = match timing {
@@ -262,6 +312,18 @@ impl Chats {
             _ => None,
         };
         let bot = self.schedule_target(target, original.as_ref())?;
+        let files = original
+            .as_ref()
+            .map_or(&[][..], |job| job.files.as_slice());
+        if proposed && (changes.is_some() || !files.is_empty())
+            || !files.is_empty()
+                && changes.is_none()
+                && original.as_ref().is_some_and(|old| old.bot != bot)
+        {
+            return Err(invalid(
+                "Review the attached files in Ruca before changing this automation.",
+            ));
+        }
         let at = now();
         let interval = seconds.map(|s| s * 1000);
         let next = if let Some(old) = &original
@@ -314,8 +376,17 @@ impl Chats {
                 (previous.id, on && !proposed)
             }
         };
+        if let Some(changes) = changes {
+            let any = !changes.keep.is_empty() || !changes.attach.is_empty();
+            changes.save(&tx, id, files)?;
+            self.approve_copies(id, bot, any)?;
+        }
         self.store_definition(id, bot, new_run.as_ref(), &options, enabled)?;
         self.store_local_zone(&id.to_string(), local_zone)?;
+        if !proposed && options.terminal {
+            let target = BotTarget::capture(&self.bot(bot)?)?;
+            self.review_terminal_role(id, &target, prompt)?;
+        }
         if proposed {
             self.propose(id, original.is_none())?;
         } else {

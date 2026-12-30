@@ -130,6 +130,14 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(super) fn code_word(&self, at: usize) -> bool {
+        self.blocks.iter().any(|b| b.range.contains(&at))
+            || self
+                .runs
+                .iter()
+                .any(|(r, style)| r.contains(&at) && style & INLINE != 0)
+    }
+
     /// Whether the byte `at` is within code, also in a block that is not closed yet.
     pub fn in_code(&self, text: &str, at: usize) -> bool {
         let inline = |at: usize| {

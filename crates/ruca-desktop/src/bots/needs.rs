@@ -8,7 +8,13 @@ use super::{
     manage::{self, Edit},
     theme,
 };
-use crate::{chat::hidden, job::Job};
+use crate::{
+    chat::{
+        attachments::{Copies, Draft},
+        hidden,
+    },
+    job::Job,
+};
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
@@ -34,6 +40,8 @@ pub(super) struct Selected {
     read: Option<Job<Detail>>,
     detail: Option<io::Result<Detail>>,
     draft: String,
+    files: Draft,
+    copies: Copies,
     edit: Option<Edit>,
     /// The time being typed to snooze until.
     picking: Option<String>,
@@ -49,7 +57,7 @@ pub(super) struct Selected {
 impl Selected {
     pub(super) fn unsent(&self, places: &mut Vec<String>) {
         let edited = self.edit.as_ref().is_some_and(Edit::changed);
-        if edited || !self.draft.trim().is_empty() {
+        if edited || !self.draft.trim().is_empty() || !self.files.is_empty() {
             places.push(format!("Bot’s item #{}", self.number));
         }
     }
@@ -60,6 +68,8 @@ impl Selected {
             read: None,
             detail: None,
             draft: String::new(),
+            files: Draft::default(),
+            copies: Copies::default(),
             edit: None,
             picking: None,
             request: Uuid::new_v4(),
@@ -71,7 +81,10 @@ impl Selected {
     }
 
     pub(super) fn idle(&self) -> bool {
-        self.draft.is_empty() && self.edit.is_none() && self.saving.is_none()
+        self.draft.is_empty()
+            && self.files.is_empty()
+            && self.edit.is_none()
+            && self.saving.is_none()
     }
 
     /// A write is under way or has failed: reading again now would hide its outcome.
@@ -83,10 +96,12 @@ impl Selected {
     pub(super) fn saved(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
         let number = self.number;
         let draft = std::mem::take(&mut self.draft);
+        let files = std::mem::take(&mut self.files);
         let kept = self.keeps_draft;
         *self = Self::new(number);
         if kept {
             self.draft = draft;
+            self.files = files;
         }
         self.load(ctx, sessions, bot, 0);
     }
@@ -203,9 +218,13 @@ impl Selected {
                         ui.separator();
                         ui.label(RichText::new(label).weak().size(11.));
                         ui.label(text);
+                        for file in &event.files {
+                            self.copies.button(ui, sessions, file);
+                        }
                     }
                 }
             });
+        self.copies.preview(ui);
         ui.separator();
         let revision = item.revision;
         let number = self.number;
@@ -272,9 +291,19 @@ impl Selected {
             crate::motion::spinner(ui);
             return;
         }
+        ui.add_enabled_ui(actionable, |ui| {
+            self.files.show(
+                ui,
+                sessions,
+                &field,
+                "this reply",
+                "This item keeps a private copy. Saving the reply won’t start the bot.",
+            )
+        });
         let text = self.draft.trim();
         let fits = manage::fits(text, 8000);
-        let valid = actionable && !text.is_empty() && fits;
+        let attached = !self.files.is_empty();
+        let valid = actionable && (!text.is_empty() || attached) && fits && self.files.ready();
         let (save, reload) = ui
             .horizontal(|ui| {
                 let save = controls::primary_button(ui, valid, "Save reply").clicked();
@@ -285,13 +314,31 @@ impl Selected {
                 (save, reload)
             })
             .inner;
+        if attached && save {
+            let files = self.files.selected();
+            let body = if text.is_empty() {
+                "Attached files".to_owned()
+            } else {
+                text.to_owned()
+            };
+            self.write(ui.ctx(), sessions, false, move |chats, request| {
+                let files = files?.read()?;
+                chats
+                    .comment_with_files(bot, number, revision, request, body, &files)
+                    .map(drop)
+            });
+            return;
+        }
         let mut keeps_draft = false;
         let mut change = save.then(|| Change::OwnerComment {
             number,
             text: text.to_owned(),
         });
         let mut assign = None;
-        if let Some(bots) = manage {
+        if attached && manage.is_some() {
+            ui.weak("Save your reply or remove the files before changing the item.");
+        }
+        if let Some(bots) = manage.filter(|_| !attached) {
             let closed = manage::closed(&item.status);
             let mut snooze = None;
             let mut edit = false;

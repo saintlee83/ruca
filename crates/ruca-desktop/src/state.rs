@@ -310,6 +310,9 @@ pub struct Settings {
     pub notify_needs_input: bool,
     /// Orca's Agent status hooks: entries in the agents' own config that report what they do.
     pub agent_status_hooks: bool,
+    /// Opt in to Codex's session ID hooks. Terminal status works without them.
+    #[serde(default)]
+    pub follow_codex_threads: bool,
     /// Orca's Automatically trust folders for agents: a workspace is marked as trusted in the
     /// config of the agent started there.
     pub agent_workspace_trust: bool,
@@ -678,6 +681,7 @@ impl Default for Settings {
             notify_introduced: false,
             notify_needs_input: true,
             agent_status_hooks: true,
+            follow_codex_threads: false,
             agent_workspace_trust: true,
             notify_bell: false,
             notify_suppress_focused: true,

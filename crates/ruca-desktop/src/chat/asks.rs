@@ -19,6 +19,7 @@ use ruca_sessions::{
 use std::{collections::HashMap, mem, path::PathBuf};
 
 mod attached;
+pub(super) use attached::Files;
 mod form;
 mod keys;
 pub(super) use keys::{Place, words};

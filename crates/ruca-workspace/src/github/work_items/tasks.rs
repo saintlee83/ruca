@@ -36,6 +36,28 @@ pub struct Page {
     pub access: Option<Box<Access>>,
 }
 
+/// A read-only account check and its matching issue list. Both requests
+/// use the same verified GitHub origin and the same credential.
+pub struct OriginIssues(crate::github::instance::Selection);
+
+impl OriginIssues {
+    pub fn for_path(path: &Path) -> io::Result<Self> {
+        Remote::Origin.selection(path).map(Self)
+    }
+
+    pub fn identity(&self) -> io::Result<Value> {
+        use crate::github::lookup::{Lookup, lookup};
+        lookup(&self.0.target.base, self.0.token.as_deref(), Lookup::Auth)
+    }
+
+    pub fn first_page(&self) -> io::Result<Vec<Value>> {
+        let issues = Query::open(Kind::Issue);
+        Ok(issues
+            .read_at(&self.0.target.base, 1, self.0.token.as_deref())?
+            .rows)
+    }
+}
+
 impl Query {
     pub fn open(kind: Kind) -> Self {
         Self {

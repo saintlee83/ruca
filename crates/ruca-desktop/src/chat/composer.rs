@@ -4,6 +4,7 @@
 mod code;
 mod composition;
 mod lines;
+mod spelling;
 mod style;
 
 use composition::{Phase, Styling};
@@ -338,7 +339,10 @@ pub(super) fn show(
     let mut colors = code::Highlights::load(ui, id);
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         let text = text.as_str();
-        let job = Styling::layout(held.as_ref(), ui, text, width, markdown, &mut colors);
+        let mut job = Styling::layout(held.as_ref(), ui, text, width, markdown, &mut colors);
+        if held.is_none() && super::behavior::current(ui).spelling {
+            spelling::underline(ui, &mut job);
+        }
         ui.fonts(|f| f.layout_job(job))
     };
     let (cursor, chosen) = egui::ScrollArea::vertical()

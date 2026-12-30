@@ -92,6 +92,15 @@ impl Panel {
         }
     }
 
+    /// These editors live outside chat history and would otherwise disappear with the bot.
+    pub(super) fn editing(&self, id: Uuid) -> bool {
+        self.tools.get(&id).is_some_and(Tools::editing_or_busy)
+            || self.memories.get(&id).is_some_and(Memory::editing_or_busy)
+            || self.homes.get(&id).is_some_and(|home| {
+                home.bulk.written() || home.opened.values().any(|item| !item.idle())
+            })
+    }
+
     /// Ends the tidy-ups under way: Settings no longer shows them.
     pub(super) fn stop_tidying(&mut self) {
         self.memories.values_mut().for_each(Memory::leave);

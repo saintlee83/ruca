@@ -79,7 +79,17 @@ impl Offered {
                     (_, Some(bot)) => Some(sessions.chats()?.bot_skills_folder(bot)),
                     _ => None,
                 };
-                Ok(offers(of.agent, &own, &of.workspace, bot))
+                let projects = if of.chat.is_some() || of.bot.is_some() {
+                    sessions.chats()?.linked_skill_folders(of.chat, of.bot)?
+                } else {
+                    vec![]
+                };
+                Ok(offers(
+                    of.agent,
+                    &own,
+                    &of.workspace,
+                    bot.into_iter().chain(projects),
+                ))
             }));
         }
     }

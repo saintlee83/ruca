@@ -63,6 +63,13 @@ if opening["method"] == "account/read":
     emit({"id": opening["id"], "result": {
         "account": {"type": signed} if signed != "none" else None, "requiresOpenaiAuth": True}})
     opening = receive()
+if opening["method"] == "skills/extraRoots/set":
+    note("started", opening["params"])
+    if Path("no-roots").exists():
+        emit({"id": opening["id"], "error": {"code": -32601, "message": "unsupported"}})
+        sys.exit(0)
+    emit({"id": opening["id"], "result": {}})
+    opening = receive()
 given = opening["params"]
 # Told a folder, the real one marks a new thread's project as trusted.
 assert ("cwd" in given) == (opening["method"] == "thread/resume"), given
@@ -86,7 +93,7 @@ emit({"id": opening["id"], "result": {
     "thread": {"id": THREAD}, "approvalPolicy": setting("policy", given["approvalPolicy"]),
     "approvalsReviewer": setting("reviewer", "user"),
     "sandbox": {"type": {"read-only": "readOnly", "workspace-write": "workspaceWrite",
-                         "danger-full-access": "dangerFullAccess"}[given["sandbox"]]}}})
+                         "danger-full-access": "dangerFullAccess"}[given.get("sandbox","read-only")]}}})
 start = request("turn/start")
 note("ran", ["server", start["params"]])
 mode = start["params"]["input"][-1]["text"]

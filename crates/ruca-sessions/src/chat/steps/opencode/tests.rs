@@ -17,6 +17,31 @@ fn line(step: &Step) -> (&str, &str, Option<&str>) {
 }
 
 #[test]
+fn a_known_server_identifies_a_tool_without_guessing_at_underscores() {
+    let make = || {
+        told(json!({"id":"1","tool":"my_tools_find_issues","state":{
+        "status":"completed","input":{"query":"term"},"output":"seen"}}))
+        .remove(0)
+    };
+    let mut step = make();
+    for servers in [
+        vec!["my".into(), "my_tools".into()],
+        vec!["my.tools".into(), "my_tools".into()],
+        vec!["other".into()],
+    ] {
+        identify(&mut step, &servers);
+        assert_eq!(step.mcp(), None);
+    }
+    identify(&mut step, &["my.tools".into()]);
+    assert_eq!(step.mcp(), Some(("my.tools", "find_issues")));
+    assert_eq!(step.target, "term");
+    assert_eq!(step.output.as_deref(), Some("seen"));
+    let app = told(json!({"id":"2","tool":"my_tools_find_issues","state":{
+        "status":"completed","metadata":{"metadata":{"mcpApp":{"server":"my_tools"}}}}}));
+    assert_eq!(app[0].mcp(), Some(("my_tools", "find_issues")));
+}
+
+#[test]
 fn both_opencodes_tell_a_command_with_its_exit_code_and_time() {
     let time = json!({"start": 1000, "end": 3500});
     let two = json!({"id": "call_1", "partID": "prt_1", "type": "tool", "tool": "shell", "state": {

@@ -10,7 +10,12 @@ pub(crate) const PERMISSION: &str = "Permissions for new chats";
 pub(crate) const QUEUE: &str = "Queue follow-ups";
 pub(crate) const SCROLL: &str = "Scroll to latest when sending";
 pub(crate) const MARK_NEW: &str = "Mark new messages";
-pub(crate) const LINK_PREVIEWS: &str = "Link previews";
+pub(crate) const LINK_PREVIEWS: &str = "GitHub link previews";
+pub(crate) const WEB_PREVIEWS: &str = "Web page link previews";
+pub(crate) const VISUALS: &str = "Inline visuals";
+pub(crate) const SPELLING: &str = "Underline misspellings";
+pub(crate) const PROMPTS: &str = "Suggested prompts";
+pub(crate) const SUMMARIES: &str = "Background compaction";
 pub(crate) const OPENED_PULLS: &str = "Opened pull requests";
 pub(crate) const MARKDOWN: &str = "Format Markdown as you type";
 /// Orca's Show Continue in terminal button, by the name the button has here.
@@ -56,9 +61,13 @@ pub(crate) struct Behavior {
     pub queue_follow_ups: bool,
     pub scroll_on_send: bool,
     pub mark_new: bool,
-    /// Orca's switch is for its previews of web pages and leaves GitHub cards on. GitHub cards are
-    /// the only previews here, so it turns those off.
+    /// Keep the original key and default for GitHub cards.
     pub link_previews: bool,
+    pub web_previews: bool,
+    pub inline_visuals: bool,
+    pub spelling: bool,
+    pub suggested_prompts: bool,
+    pub background_compaction: bool,
     pub opened_pulls: bool,
     pub markdown: bool,
     pub continue_button: bool,
@@ -78,6 +87,11 @@ impl Default for Behavior {
             scroll_on_send: true,
             mark_new: true,
             link_previews: true,
+            web_previews: false,
+            inline_visuals: true,
+            spelling: false,
+            suggested_prompts: false,
+            background_compaction: false,
             opened_pulls: true,
             markdown: true,
             continue_button: true,
@@ -88,6 +102,17 @@ impl Default for Behavior {
     }
 }
 
+/// The common Markdown and text widgets live below several different kinds of chats.
+/// Publish this window's settings in memory for those callbacks as well.
+pub(crate) fn begin_frame(ctx: &egui::Context, behavior: Behavior) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("chat-behavior"), behavior));
+}
+
+pub(super) fn current(ui: &egui::Ui) -> Behavior {
+    ui.data(|d| d.get_temp(egui::Id::new("chat-behavior")))
+        .unwrap_or_default()
+}
+
 /// Orca's other words for `setting`, for the settings search.
 pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
     let aliases = match setting {
@@ -96,6 +121,11 @@ pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
         SCROLL => "position follow the reply",
         MARK_NEW => "unread",
         LINK_PREVIEWS => "unfurl hover card github",
+        WEB_PREVIEWS => "website url hover title description",
+        VISUALS => "mermaid charts diagrams mockups",
+        SPELLING => "spellcheck spelling dictionary hunspell",
+        PROMPTS => "next prompt suggestion tab ghost text",
+        SUMMARIES => "background compaction context summary",
         OPENED_PULLS => "turn activity pr pull request card ci results checks",
         MARKDOWN => "markdown rich text",
         CONTINUE => "continue in terminal cli",
@@ -153,16 +183,91 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
             "Hover to preview a GitHub pull request or issue. The site can see Ruca’s request.",
         ),
         (
+            &mut behavior.web_previews,
+            WEB_PREVIEWS,
+            "Hover over a public HTTPS link to request its title and description. The site sees your address and the path. Ruca skips query strings, redirects and GitHub.",
+        ),
+        (
+            &mut behavior.inline_visuals,
+            VISUALS,
+            "Show charts and diagrams in Mermaid code blocks. Turn off to read the source.",
+        ),
+        (&mut behavior.spelling, SPELLING, ""),
+        (
+            &mut behavior.suggested_prompts,
+            PROMPTS,
+            "Pass the latest question and reply to the same Claude or Codex agent for one extra request. Tab inserts the suggestion for review. Separate chat accounts and bots are excluded.",
+        ),
+        (
+            &mut behavior.background_compaction,
+            SUMMARIES,
+            "Send recent visible messages from a long Claude or Codex chat to the same agent for a summary. It uses the selected model or the standard one for drafts. The extra request costs usage even if you never open the new draft.",
+        ),
+        (
             &mut behavior.markdown,
             MARKDOWN,
             "Preview formatting in the message box. The agent receives your original Markdown.",
         ),
         (&mut behavior.continue_button, CONTINUE, ""),
     ] {
+        if label == SPELLING {
+            spelling_setting(ui, on, crate::text_menu::spelling::availability(ui.ctx()));
+            continue;
+        }
         controls::switch_row(ui, on, label);
         if !about.is_empty() {
             quiet(ui, about);
         }
+    }
+}
+
+fn spelling_setting(ui: &mut egui::Ui, on: &mut bool, (available, description): (bool, String)) {
+    // Keep a saved preference if this machine has no matching dictionary.
+    if available {
+        controls::switch_row(ui, on, SPELLING);
+    } else {
+        ui.add_enabled_ui(false, |ui| {
+            controls::switch_row(ui, &mut false, SPELLING);
+        });
+    }
+    quiet(ui, &description);
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::*;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn an_available_dictionary_still_requires_opt_in() {
+        let mut h = Harness::new_ui_state(
+            |ui, active: &mut bool| {
+                spelling_setting(ui, active, (true, "Local dictionary.".into()))
+            },
+            Behavior::default().spelling,
+        );
+        h.run_steps(2);
+        assert!(!*h.state());
+        h.get_by_label(SPELLING).click();
+        h.run_steps(2);
+        assert!(*h.state());
+    }
+
+    #[test]
+    fn a_missing_dictionary_disables_the_control_and_preserves_the_preference() {
+        let mut h = Harness::new_ui_state(
+            |ui, active: &mut bool| {
+                spelling_setting(ui, active, (false, "No local dictionary.".into()))
+            },
+            true,
+        );
+        h.run_steps(2);
+        assert!(h.get_by_label(SPELLING).accesskit_node().is_disabled());
+        h.get_by_label("No local dictionary.");
+        assert!(*h.state());
     }
 }
 

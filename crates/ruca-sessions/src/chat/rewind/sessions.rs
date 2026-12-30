@@ -25,6 +25,8 @@ struct Entry {
     at: u64,
     /// A message. Copilot also notes how it was started and set up.
     said: bool,
+    /// Sequence numbers, types and timestamps survive a fork in OpenCode 2, unlike IDs.
+    sequence: Option<(u64, String)>,
 }
 
 /// What `entries` can read.
@@ -63,17 +65,30 @@ fn entries(agent: Provider, home: &Path, session: &str) -> io::Result<Vec<Entry>
     }
     if agent == Provider::OpenCode {
         let store = Database::open(home)?;
-        let sql = "SELECT id,time_created FROM message WHERE session_id=? ORDER BY time_created,id";
+        let second = store.second(session).map_err(db_err)?;
+        let sql = if second {
+            "SELECT id,time_created,seq,type FROM session_message WHERE session_id=? ORDER BY seq"
+        } else {
+            "SELECT id,time_created FROM message WHERE session_id=? ORDER BY time_created,id"
+        };
         let entries = store
             .sqlite
             .prepare(sql)
             .and_then(|mut query| {
                 query
                     .query_map([session], |r| {
+                        let sequence: Option<(u64, String)> = if second {
+                            Some((r.get(2)?, r.get(3)?))
+                        } else {
+                            None
+                        };
                         Ok(Entry {
                             id: r.get(0)?,
                             at: r.get(1)?,
-                            said: true,
+                            said: sequence.as_ref().is_none_or(|(_, kind)| {
+                                matches!(kind.as_str(), "user" | "assistant")
+                            }),
+                            sequence,
                         })
                     })?
                     .collect()
@@ -103,6 +118,7 @@ fn entries(agent: Provider, home: &Path, session: &str) -> io::Result<Vec<Entry>
                 id: event.id,
                 at,
                 said: event.r#type == "user.message",
+                sequence: None,
             });
         }
         Ok(())
@@ -155,20 +171,34 @@ pub(super) fn check_session(agent: Provider, point: &Point) -> io::Result<()> {
     place(agent, point).map(drop)
 }
 
-pub(super) fn check_version(agent: Provider, program: &Agent) -> io::Result<()> {
-    let fits = match agent {
-        Provider::OpenCode => opencode::is_first(program)?.1,
-        _ => copilot::ask_version(&mut program.command())?
-            .is_some_and(|version| version >= copilot::FORKS),
-    };
-    if fits {
-        return Ok(());
+pub(super) fn check_version(
+    agent: Provider,
+    program: &Agent,
+    point: &Point,
+) -> io::Result<copilot::Version> {
+    let version = copilot::ask_version(&mut program.command())?;
+    if agent != Provider::OpenCode {
+        return version
+            .filter(|v| *v >= copilot::FORKS)
+            .ok_or_else(|| invalid(copilot::CANT_FORK));
     }
-    Err(invalid(if agent == Provider::OpenCode {
-        "To go back in an OpenCode chat, Ruca needs OpenCode 1.4.0 or later, but not version 2, whose sessions it can't take back yet."
-    } else {
-        copilot::CANT_FORK
-    }))
+    let version = version.filter(|v| *v >= (1,4,0) && v.0 <= 2)
+        .ok_or_else(|| invalid("To go back in an OpenCode chat, Ruca needs OpenCode 1.4.0 or later in version 1, or OpenCode 2."))?;
+    let store = Database::open(&point.home).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            gone(agent)
+        } else {
+            e
+        }
+    })?;
+    let second = store.second(&point.thread).map_err(db_err)?;
+    store.check()?;
+    if second != (version.0 == 2) {
+        return Err(invalid(
+            "This session is in a different version of OpenCode’s history. Open it in the installed version first, then try again.",
+        ));
+    }
+    Ok(version)
 }
 
 impl Chats {
@@ -221,8 +251,6 @@ impl Chats {
         let Some((thread, message)) = self.pending_fork(chat.id)? else {
             return Ok(None);
         };
-        // An earlier Copilot would empty the session it forks.
-        check_version(agent, program)?;
         let home = match self.thread_home(&thread)? {
             None => home(agent, &program.command(), &chat.cwd),
             home => home,
@@ -232,9 +260,19 @@ impl Chats {
             message,
             home: home.ok_or_else(|| gone(agent))?,
         };
+        // An earlier Copilot would empty the session it forks.
+        let version = check_version(agent, program, &point)?;
         let (all, at) = place(agent, &point)?;
         let until = all.get(at + 1).map(|entry| &*entry.id);
         let fork = match agent {
+            Provider::OpenCode if version.0 == 2 => opencode::fork(
+                program,
+                &chat.cwd,
+                &point.thread,
+                &point.message,
+                until,
+                version,
+            ),
             Provider::OpenCode => opencode_server::fork(program, &point.thread, until),
             _ => copilot::fork(program, &point.thread, until),
         };
@@ -243,7 +281,14 @@ impl Chats {
         // more meanwhile.
         let said = |entries: &[Entry]| entries.iter().filter(|entry| entry.said).count();
         let copied = entries(agent, &point.home, &fork).unwrap_or_default();
-        if fork == point.thread || said(&copied) != said(&all[..=at]) {
+        let original = &all[..=at];
+        let mismatch = agent == Provider::OpenCode
+            && version.0 == 2
+            && (original.len() != copied.len()
+                || original.iter().zip(&copied).any(|(a, b)| {
+                    a.sequence.is_none() || a.sequence != b.sequence || a.at != b.at
+                }));
+        if fork == point.thread || mismatch || said(&copied) != said(original) {
             return Err(invalid(&format!(
                 "{agent:?}'s copy of its conversation does not end where it should, so nothing was sent. Send this message again to retry."
             )));

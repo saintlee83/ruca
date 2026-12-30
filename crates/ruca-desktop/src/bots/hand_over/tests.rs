@@ -436,3 +436,46 @@ fn the_dialog_fits_the_smallest_window_with_the_message_open() -> io::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn handing_a_workspace_to_a_bot_includes_a_private_copy_only_on_send() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, one, _) = setup(root.path())?;
+    let (send, count) = stand_in(database(&h), 0);
+    let site = root.path().join("site");
+    std::fs::create_dir(&site)?;
+    let source = root.path().join("hand.bin");
+    std::fs::write(&source, b"a\0b")?;
+    let app = h.state_mut();
+    app.open_hand_over(site, "Site".into());
+    let dialog = app.bot_list.hand_over.as_mut().unwrap();
+    dialog.send = send;
+    dialog.goal = "Review the file".into();
+    h.run_steps(4);
+    pick(&mut h, "Zebra");
+    h.get_by_label("Attach files to this hand-over").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .mock_selected_files(&ctx, vec![source.clone()]);
+    wait(&mut h, |h| h.query_by_label("hand.bin · 3 B").is_some());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    pressed(&mut h, "Hand over");
+    wait(&mut h, |h| {
+        matches!(h.state().front_tab(), Some(Tab::Conversation(..)))
+    });
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let chats = h.state().sessions.chats()?;
+    let Tab::Conversation(chat, _) = h.state().front_tab().unwrap() else {
+        unreachable!()
+    };
+    let turns = chats.history(*chat, None, 1)?;
+    let prompt = &turns[0].prompt;
+    let (body, copies) = ruca_sessions::chat::files::split(prompt);
+    assert!(body.contains("Review the file"));
+    assert_eq!(copies.len(), 1);
+    assert_eq!(std::fs::read(&copies[0].path)?, b"a\0b");
+    assert!(!prompt.contains(&source.display().to_string()));
+    assert_eq!(chats.bot_of_chat(*chat)?, Some(one));
+    Ok(())
+}

@@ -371,7 +371,10 @@ impl Peer<'_> {
         let cwd = cwd
             .to_str()
             .ok_or_else(|| invalid("Gemini ACP requires a UTF-8 workspace path"))?;
-        let mut session = json!({"cwd":cwd,"mcpServers":[]});
+        if !turn.servers.is_empty() && version.is_none_or(|version| version < OLDEST) {
+            return Err(invalid("Bot tools need Gemini CLI 0.68.0 or later"));
+        }
+        let mut session = json!({"cwd":cwd,"mcpServers":turn.servers});
         let (opened, thread) = if let Some(previous) = previous {
             if able["loadSession"] != true {
                 return Err(invalid(
@@ -422,7 +425,8 @@ impl Peer<'_> {
         const UNTRUSTED: &str =
             "Gemini CLI does not trust this folder. Run `gemini` there once and trust the folder";
         // The versions that do not say it only get pictures.
-        if *told != turn.mode && !(turn.pictures && told.is_null()) {
+        let pictures_only = turn.pictures_only();
+        if *told != turn.mode && !(pictures_only && told.is_null()) {
             return Err(match told.as_str() {
                 Some("default") => invalid(UNTRUSTED),
                 _ => invalid("Gemini CLI did not confirm the permission you chose"),
@@ -430,7 +434,7 @@ impl Peer<'_> {
         }
         // It works in the default mode in any folder, and does not say which one it trusts. But only
         // there can the mode be another. Pictures have no other way, and get what was chosen.
-        if turn.mode == "default" && !turn.pictures {
+        if turn.mode == "default" && !pictures_only {
             for mode in ["autoEdit", "default"] {
                 let set = json!({"sessionId":thread,"modeId":mode});
                 self.ask("session/set_mode", set, |_| Ok(()))?
@@ -445,6 +449,13 @@ impl Peer<'_> {
 struct Wanted {
     mode: &'static str,
     pictures: bool,
+    servers: Vec<Value>,
+}
+
+impl Wanted {
+    fn pictures_only(&self) -> bool {
+        self.pictures && self.servers.is_empty()
+    }
 }
 
 struct Ready {
@@ -472,8 +483,10 @@ impl Chats {
         prompt: &images::Message,
         (approval, model): (&str, Option<&str>),
         (agent, base): (&delegation::Agent, &Command),
+        servers: Vec<Value>,
     ) -> io::Result<Option<Opened<'_>>> {
         let turn = Wanted {
+            servers,
             mode: match approval {
                 "auto_edit" => "autoEdit",
                 "yolo" => "yolo",
@@ -515,7 +528,7 @@ impl Chats {
         };
         match opened {
             Ok(opened) => Ok(Some(opened)),
-            Err(error) if turn.pictures => Err(error),
+            Err(error) if turn.pictures || !turn.servers.is_empty() => Err(error),
             Err(error) => {
                 if self.asks_enabled(sid)? {
                     let why = steps::step("", &error.to_string()).target;
@@ -658,7 +671,7 @@ impl Chats {
             let turn = (chat, sid);
             peer.asker = Some(Asker::start(store, turn, Provider::Gemini, thread, input));
         }
-        let outcome = peer.request("session/prompt", prompt, |event| {
+        let outcome = peer.ask("session/prompt", prompt, |event| {
             check_session(event, thread)?;
             let update = &event["update"];
             context.observe(Provider::Gemini, update);
@@ -705,7 +718,10 @@ impl Chats {
         });
         // Also what it had not finished when it broke off: nothing tells where a message ends.
         store(&answer)?;
-        let result = outcome?;
+        let result = outcome?.map_err(|error| {
+            super::limits::prompt_error(self, Provider::Gemini, sid, &error);
+            failure(&error)
+        })?;
         match result["stopReason"].as_str() {
             Some("end_turn") if answer.trim().is_empty() && taken.is_empty() => {
                 return Err(invalid("Gemini ended its turn without an answer"));
@@ -881,4 +897,21 @@ fn a_gemini_that_does_not_answer_is_not_waited_for_forever() -> io::Result<()> {
         .unwrap_err();
     assert!(error.to_string().contains("in time"), "{error}");
     Ok(())
+}
+
+#[cfg(test)]
+mod bot_tests {
+    use super::*;
+
+    #[test]
+    fn an_image_with_bot_tools_requires_permission_and_trust_checks() {
+        let mut wanted = Wanted {
+            mode: "default",
+            pictures: true,
+            servers: vec![],
+        };
+        assert!(wanted.pictures_only());
+        wanted.servers.push(json!({"name":"lookup"}));
+        assert!(!wanted.pictures_only());
+    }
 }

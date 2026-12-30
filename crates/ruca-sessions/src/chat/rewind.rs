@@ -660,7 +660,7 @@ impl Chats {
             // First, as another version can keep its sessions elsewhere.
             if sessions::kept_by(agent) {
                 let (exe, handoff) = (agent.executable()?, false);
-                sessions::check_version(agent, &Agent { exe, handoff })?;
+                sessions::check_version(agent, &Agent { exe, handoff }, from)?;
             }
             self.check_place(chat, agent, from)?;
             if agent == Provider::Codex {

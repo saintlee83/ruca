@@ -266,8 +266,9 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Link)
     });
-    let carded =
-        web && message.0.previews && super::github_links::peek(ui, &response, &message.0.cwd, href);
+    let carded = web
+        && ((message.0.previews && super::github_links::peek(ui, &response, &message.0.cwd, href))
+            || super::web_previews::peek(ui, &response, href));
     let response = if web && !carded {
         tell_address(response, href)
     } else {
@@ -349,7 +350,9 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
     };
     let index = message.0.block.fetch_add(1, Ordering::Relaxed);
     let key = message.0.id.with(("code", index));
-    if crate::markdown::diagrams::show(ui, lang, code, max_width) {
+    if super::behavior::current(ui).inline_visuals
+        && crate::markdown::diagrams::show(ui, lang, code, max_width)
+    {
         return;
     }
     let language = lang

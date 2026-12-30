@@ -60,6 +60,29 @@ fn said(turn: &Turn) -> (&str, &str, &str) {
 }
 
 #[test]
+fn only_a_quota_report_with_a_known_reset_can_be_continued() -> io::Result<()> {
+    alone(
+        "gemini::only_a_quota_report_with_a_known_reset_can_be_continued",
+        Provider::Gemini,
+        |f| {
+            assert_eq!(f.turn("hello")?.state, "completed");
+            assert_eq!(f.turn("error")?.state, "failed");
+            assert!(f.chats()?.usage_limit(f.id)?.is_none());
+            assert_eq!(f.turn("quota")?.state, "failed");
+            let chats = f.chats()?;
+            let limit = chats.usage_limit(f.id)?.unwrap();
+            assert!(limit.resumable && limit.resets_ms.is_some() && !limit.scheduled);
+            chats.schedule_after_limit(&limit, true)?;
+            assert!(chats.usage_limit(f.id)?.unwrap().scheduled);
+            chats.schedule_after_limit(&limit, false)?;
+            assert_eq!(f.turn("again")?.state, "completed");
+            assert!(chats.usage_limit(f.id)?.is_none());
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn a_plain_message_asks_and_goes_on_in_its_session() -> io::Result<()> {
     alone(
         "gemini::a_plain_message_asks_and_goes_on_in_its_session",

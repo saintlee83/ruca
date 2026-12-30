@@ -27,10 +27,13 @@ const PROMPT: &str = "- Audit \"it\" $(touch made) `touch made`; it's fine\n두 
 
 /// `say-SESSION` holds a word to report with the hooks' script, or `exit N`, and `dialog` shows
 /// something that takes no paste. What is typed lands in `typed-SESSION`.
+/// Publish the argument list as a unit so even a fast reader sees all the words.
 const CLAUDE: &str = r#"#!/bin/sh
 echo started >>"$TEST_ROOT/starts"
 echo "$PPID" >"$TEST_ROOT/worker-$RUCA_TERMINAL_HANDLE"
-for arg in "$@"; do printf '%s\0' "$arg"; done >"$TEST_ROOT/args"
+args=$TEST_ROOT/args-$RUCA_TERMINAL_HANDLE.next
+for arg in "$@"; do printf '%s\0' "$arg"; done >"$args"
+/bin/mv -f "$args" "$TEST_ROOT/args"
 say=$TEST_ROOT/say-$RUCA_TERMINAL_HANDLE
 stty raw -echo
 cat </dev/tty >"$TEST_ROOT/typed-$RUCA_TERMINAL_HANDLE" 2>/dev/null &
@@ -64,7 +67,9 @@ sleep 60
 /// Says which one it is, and at once that it is done, as its plugin does.
 const OPENCODE: &str = r#"#!/bin/sh
 umask 077
-{ printf '%s\0' "${0##*/}"; for arg in "$@"; do printf '%s\0' "$arg"; done; } >"$TEST_ROOT/args"
+args=$TEST_ROOT/args-$RUCA_TERMINAL_HANDLE.next
+{ printf '%s\0' "${0##*/}"; for arg in "$@"; do printf '%s\0' "$arg"; done; } >"$args"
+/bin/mv -f "$args" "$TEST_ROOT/args"
 printf 'done %s opencode\n' "$$" >"$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE/agent-report"
 sleep 60
 "#;
@@ -209,9 +214,16 @@ impl Fixture {
 
     /// Tells the agent of the latest run what to report.
     fn say(&self, job: &Schedule, word: &str) {
-        let next = self.root.join("next");
-        fs::write(&next, word).unwrap();
-        fs::rename(next, self.word(self.latest(job).session.unwrap())).unwrap();
+        self.publish(self.latest(job).session.unwrap(), word)
+            .unwrap();
+    }
+
+    // The stand-in reads and removes the file as soon as the name exists.
+    // Publish a complete word even if the reader runs between open and write.
+    fn publish(&self, session: Uuid, word: &str) -> io::Result<()> {
+        let next = self.root.join(format!("next-{session}"));
+        fs::write(&next, word)?;
+        fs::rename(next, self.word(session))
     }
 
     /// One run that ends well. Returns its terminal.
@@ -231,7 +243,7 @@ impl Fixture {
 
     /// Tells the agent of a terminal what to report, and waits until its worker heard it.
     fn tell(&self, session: Uuid, word: &str, state: Option<&str>) {
-        fs::write(self.word(session), word).unwrap();
+        self.publish(session, word).unwrap();
         wait(word, || {
             !self.word(session).exists() && self.followed(session).0.as_deref() == state
         });
@@ -578,7 +590,7 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     // From the command line, another device or a chat, with no window.
     f.store.open(typed)?.send(b"go on\n")?;
     // What it left in the background has ended, and it goes on by itself.
-    fs::write(f.word(busy), "working")?;
+    f.publish(busy, "working")?;
     f.heard(busy, "working");
     f.store.open(gone)?.stop()?;
     let folder = f.root.join(format!("profile/sessions/{gone}"));
@@ -624,7 +636,7 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     let runs = f.runs(&job);
     assert!(runs.iter().all(|run| run.state == "completed"));
     // Done again, it is closed as well, once its worker heard that too.
-    fs::write(f.word(busy), "done")?;
+    f.publish(busy, "done")?;
     f.heard(busy, "done");
     wait("it closes", || {
         close().unwrap();
@@ -754,7 +766,7 @@ fn starts_at_once_each_get_the_room_of_a_finished_run() -> io::Result<()> {
     let left: Vec<_> = (0..3).map(|_| f.finished(&job)).collect();
     f.store.capacity(Some(Some(3)))?;
     // It goes on by itself, so only two can go.
-    fs::write(f.word(left[0]), "working")?;
+    f.publish(left[0], "working")?;
     f.heard(left[0], "working");
     let start = || {
         let argv = ["/bin/sleep".into(), "600".into()];
@@ -785,37 +797,17 @@ fn starts_at_once_each_get_the_room_of_a_finished_run() -> io::Result<()> {
 #[test]
 fn a_terminal_is_refused_where_nobody_would_hear_that_the_agent_is_done() -> io::Result<()> {
     let f = fixture()?;
-    let refused = |provider, options| f.save(provider, options).unwrap_err().to_string();
-    for provider in [Provider::Gemini, Provider::Copilot] {
-        assert!(refused(provider, terminal()).contains("only with"));
-    }
-    let role = Role {
-        name: "Inspector".into(),
-        purpose: "Inspect".into(),
-        watches: None,
-        does: None,
-        reports: None,
-    };
-    let bot = f.chats.register_bot(&f.project, Provider::Claude, role)?;
-    let bot = BotTarget::capture(&f.chats.bot(bot)?)?;
-    let personal = f.chats.save_schedule(
-        Save::Create { enabled: true },
-        Target::Bot(&bot),
-        "Audit",
-        "Audit",
-        Timing::Interval(3600),
-        Some(terminal()),
-    );
-    assert!(personal.is_err());
     let unavailable = |provider| agent_report::unavailable(&f.root.join("profile"), provider);
     for provider in [Provider::Gemini, Provider::Copilot] {
-        assert!(unavailable(provider).is_some());
+        assert!(unavailable(provider).is_none());
     }
     // Turned off after it was saved: the run says so and no agent starts.
     let job = f.save(Provider::Claude, terminal())?;
     agent_report::set_script(&f.root.join("profile"), false)?;
     assert!(unavailable(Provider::Codex).is_none());
     assert!(unavailable(Provider::OpenCode).is_some());
+    assert!(unavailable(Provider::Gemini).is_some());
+    assert!(unavailable(Provider::Copilot).is_some());
     assert!(!f.dispatch(&job));
     let run = f.latest(&job);
     assert_eq!((run.state.as_str(), run.session), ("failed", None));
@@ -1097,7 +1089,7 @@ fn a_run_starts_fresh_where_the_agent_may_not_be_at_its_prompt() -> io::Result<(
     f.tell(next, "working", Some("working"));
     f.tell(next, "done", Some("done"));
     let next = fresh("a draft from before a question", "draft\r");
-    fs::write(f.word(next), "dialog")?;
+    f.publish(next, "dialog")?;
     wait("the dialog", || !f.word(next).exists());
     std::thread::sleep(Duration::from_secs(1));
     let next = fresh("no paste", "");
@@ -1322,6 +1314,102 @@ fn a_profile_of_an_earlier_ruca_gets_the_tables_and_keeps_its_automations() -> i
     let left: u32 =
         f.db.query_row("SELECT count(*) FROM schedule_terminals", [], |r| r.get(0))
             .unwrap();
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
+fn gemini_and_copilot_report_terminal_runs_through_their_hooks() -> io::Result<()> {
+    for (provider, name, flag) in [
+        (Provider::Gemini, "gemini", "--prompt-interactive"),
+        (Provider::Copilot, "copilot", "-i"),
+    ] {
+        let mut f = fixture()?;
+        let bin = f.root.join("bin");
+        f.path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+        let program = CLAUDE
+            .replace("status.sh\" claude", &format!("status.sh\" {name}"))
+            .replace(
+                "*) json='{}'",
+                "*) json='{\"notification_type\":\"permission_prompt\"}'",
+            );
+        fs::write(bin.join(name), program)?;
+        program::executable(bin.join(name))?;
+        let job = f.save(provider, reuse())?;
+        assert!(f.dispatch(&job), "{:?}", f.latest(&job).error);
+        let first = f.latest(&job).session.unwrap();
+        wait("arguments", || f.root.join("args").exists());
+        let args = fs::read_to_string(f.root.join("args"))?;
+        assert_eq!(args, format!("{flag}\0 {PROMPT}\0"));
+        f.say(&job, "working");
+        f.until(&job, "running");
+        f.say(&job, "waiting");
+        assert_eq!(f.until(&job, "waiting").session, Some(first));
+        assert!(!f.root.join("made").exists());
+        f.say(&job, "done");
+        f.until(&job, "completed");
+        assert!(f.dispatch(&job));
+        wait("a pasted prompt", || f.typed(first).ends_with(&pasted()));
+        assert_eq!(f.finish(&job), first);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bot_lends_only_the_reviewed_role_to_its_terminal() -> io::Result<()> {
+    let f = fixture()?;
+    let role = Role {
+        name: "Inspector".into(),
+        purpose: "Inspect this repository".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let id = f
+        .chats
+        .register_bot(&f.project, Provider::Claude, role.clone())?;
+    f.chats.edit_memory(id, None, Some("Private notes"), None)?;
+    let save = |action: Save<'_>, prompt: &str| {
+        let bot = BotTarget::capture(&f.chats.bot(id)?)?;
+        f.chats.save_schedule(
+            action,
+            Target::Bot(&bot),
+            "Audit",
+            prompt,
+            Timing::Interval(3600),
+            Some(terminal()),
+        )
+    };
+    let create = || Save::Create { enabled: true };
+    assert!(save(create(), "api_key=private").is_err());
+    let job = save(create(), "Check the build")?;
+    let _ = f.finished(&job);
+    let args = fs::read_to_string(f.root.join("args"))?;
+    assert!(args.contains("Inspect this repository"));
+    assert!(args.contains("Check the build"));
+    assert!(!args.contains("Private notes"));
+    let changed = Role {
+        purpose: "Read the report".into(),
+        ..role.clone()
+    };
+    f.chats.update_bot_role(id, &role.revision()?, changed)?;
+    assert!(!f.dispatch(&job));
+    assert!(f.latest(&job).error.unwrap().contains("bot role changed"));
+    let edited = save(Save::Edit(&job), "Check the build")?;
+    assert_ne!(f.finished(&edited), Uuid::nil());
+    assert!(fs::read_to_string(f.root.join("args"))?.contains("Read the report"));
+    let confirmed =
+        f.db.query_row("SELECT count(*) FROM schedule_terminal_roles", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap();
+    assert_eq!(confirmed, 1);
+    f.chats.delete_reviewed_schedule(&edited)?;
+    let left =
+        f.db.query_row("SELECT count(*) FROM schedule_terminal_roles", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap();
     assert_eq!(left, 0);
     Ok(())
 }

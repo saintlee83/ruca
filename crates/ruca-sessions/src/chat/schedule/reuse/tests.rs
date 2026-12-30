@@ -71,7 +71,7 @@ impl Fixture {
         let run = self.chats.claim_due(at)?.unwrap().dispatch.chat.unwrap();
         let chat = self.chats.free_conversation(job)?.unwrap_or(run);
         let turn = self.turn(chat, &job.prompt, state);
-        self.chats.record_run_turn(run, chat, turn)?;
+        drop(self.chats.record_run_turn(run, chat, turn)?);
         self.chats
             .db
             .execute(
@@ -475,7 +475,7 @@ fn the_run_claimed_last_is_the_latest_also_after_the_clock_went_back() -> io::Re
     let new = claimed(&job, now())?;
     let open = |run| {
         f.chats
-            .claim_terminal(job.id, run, Uuid::new_v4(), &job.prompt)
+            .claim_terminal(&job, run, Uuid::new_v4(), &job.prompt)
     };
     assert!(open(old).is_err());
     open(new)

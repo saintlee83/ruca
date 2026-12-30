@@ -1,11 +1,17 @@
 //! Putting a snapshot back. Every file it replaces or deletes is copied first, and goes back when
 //! something fails on the way.
 use super::*;
+#[cfg(windows)]
+#[path = "restore_windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{known_by, put};
 
 /// The files as they are on disk, by what other names could reach them: on some systems a name in
 /// other letters is the same file.
 pub(super) struct OtherNames(BTreeSet<Vec<u8>>);
 
+#[cfg(unix)]
 fn known_by(dir: &Dir, path: &[u8]) -> Option<Vec<u8>> {
     let meta = dir.symlink_metadata(local(path)).ok()?;
     // Hard links are files of their own here.
@@ -56,13 +62,18 @@ fn check(at: &Dir, change: &Change) -> io::Result<()> {
         meta => meta?,
     };
     let content = match &change.now {
+        #[cfg(unix)]
         Some((kind, _)) if meta.is_symlink() && kind == LINK => {
             use std::os::unix::ffi::OsStringExt;
             Some(at.read_link_contents(name)?.into_os_string().into_vec())
         }
-        Some((kind, _)) if meta.is_file() && kind != LINK => {
+        Some((kind, _)) if meta.is_file() && kind != "120000" => {
             let mut content = vec![];
             let file = access::open(at, name)?;
+            #[cfg(windows)]
+            if change.now_access.as_ref() != Some(&Rights::of(&file)?.fingerprint()) {
+                return Err(invalid("A file’s access rules changed."));
+            }
             file.take(FILE_LIMIT + 1).read_to_end(&mut content)?;
             Some(content)
         }
@@ -84,7 +95,7 @@ fn check(at: &Dir, change: &Change) -> io::Result<()> {
 
 fn delete(dir: &Dir, change: &Change) -> io::Result<()> {
     let path = &change.path;
-    let mut way = match way(dir, path) {
+    let way = match way(dir, path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         way => way?,
     };
@@ -98,11 +109,13 @@ fn delete(dir: &Dir, change: &Change) -> io::Result<()> {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => (),
     }
-    leave(&mut way, path);
+    #[cfg(unix)]
+    leave(&mut { way }, path);
     Ok(())
 }
 
 /// Git knows no empty folders. One that holds something stays.
+#[cfg(unix)]
 fn leave(way: &mut Vec<Dir>, path: &[u8]) {
     let mut folders: Vec<_> = parents(path).collect();
     while let Some(folder) = folders.pop() {
@@ -114,6 +127,7 @@ fn leave(way: &mut Vec<Dir>, path: &[u8]) {
 }
 
 /// A new file that nobody else can read until it gets its own permissions.
+#[cfg(unix)]
 pub(super) fn create(dir: &Dir, at: &Path) -> io::Result<File> {
     use cap_std::fs::OpenOptionsExt;
     let mut options = cap_std::fs::OpenOptions::new();
@@ -123,6 +137,7 @@ pub(super) fn create(dir: &Dir, at: &Path) -> io::Result<File> {
 
 /// Gives a folder of Ruca's own the permissions that the one in the workspace has to get. The
 /// owner can always get in, or nothing could be put there.
+#[cfg(unix)]
 fn admit(folder: &Path, mut rights: Rights) -> io::Result<()> {
     rights.mode |= 0o700;
     rights.give(&File::open(folder)?)
@@ -130,6 +145,7 @@ fn admit(folder: &Path, mut rights: Rights) -> io::Result<()> {
 
 /// The permission bits a file may have in a folder that had `then`. Where that keeps out fewer by
 /// now, the file has to do it, and can't tell those from the others that it lets in.
+#[cfg(unix)]
 fn allowed(dir: &File, then: Rights) -> io::Result<u32> {
     use std::os::unix::fs::MetadataExt;
     let meta = dir.metadata()?;
@@ -144,6 +160,7 @@ fn allowed(dir: &File, then: Rights) -> io::Result<u32> {
 
 /// Opens the folder a file goes to, see [`way`]. Those that are missing are made, with the
 /// permissions they have below `from`. Gives also the permission bits that the file may have.
+#[cfg(unix)]
 fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
     let mut at = dir.try_clone()?;
     let mut private = cap_std::fs::DirBuilder::new();
@@ -171,9 +188,11 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
 }
 
 /// By now files are only half in their places, so what is left of the time doesn't count.
+#[cfg(unix)]
 const LOOKUP: Duration = Duration::from_secs(5);
 
 /// Puts the file, or link, that is below `from` in its place, whole or not at all.
+#[cfg(unix)]
 fn put(top: &Dir, change: &Change, kind: &str, from: &Path) -> io::Result<()> {
     let path = &change.path;
     let (dir, allowed) = enter(top, path, from)?;
@@ -260,6 +279,10 @@ impl Restored<'_> {
                 path: c.path,
                 now: c.then,
                 then: c.now,
+                #[cfg(windows)]
+                now_access: c.then_access,
+                #[cfg(windows)]
+                then_access: c.now_access,
             })
             .collect();
         let all = back.len();
@@ -295,6 +318,7 @@ impl Restored<'_> {
 
 impl Snapshots {
     /// The new content of every file, ready to be moved into its place.
+    #[cfg(unix)]
     fn stage(&self, dir: &Dir, plan: &Plan, to: &Path) -> io::Result<()> {
         let modes: Option<BTreeMap<&[u8], Rights>> = plan.modes.as_deref().map(|list| {
             paths(list)
@@ -379,6 +403,7 @@ impl Snapshots {
     }
 
     /// Copies of the files that get replaced or deleted.
+    #[cfg(unix)]
     fn copy(&self, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
         let copies = Dir::open_ambient_dir(to, cap_std::ambient_authority())?;
         for change in changes {

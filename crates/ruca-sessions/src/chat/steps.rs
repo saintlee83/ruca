@@ -139,9 +139,29 @@ impl Step {
         self.path.as_deref().filter(|_| has_place(&self.action))
     }
 
+    /// Keep the provider's exact server name, even if the two parts of the
+    /// combined name contain the same separator. The target is still the input.
+    pub(super) fn name_mcp(&mut self, server: &str, tool: &str) {
+        let valid = |name: &str| {
+            !name.trim().is_empty() && name.len() <= LINE && !name.contains(char::is_control)
+        };
+        if valid(server) && valid(tool) && !self.given_up() {
+            self.action = format!("mcp__{server}__{tool}");
+            self.server = Some(server.to_owned());
+        }
+    }
+
     /// The MCP server whose tool was called, and the tool's own name.
     pub fn mcp(&self) -> Option<(&str, &str)> {
         if let Some(server) = &self.server {
+            if let Some(tool) = self
+                .action
+                .strip_prefix("mcp__")
+                .and_then(|rest| rest.strip_prefix(&**server)?.strip_prefix("__"))
+                .filter(|tool| !tool.is_empty())
+            {
+                return Some((server, tool));
+            }
             let named = self.action.strip_prefix("mcp_");
             let named = named.and_then(|rest| rest.strip_prefix(&**server)?.strip_prefix('_'));
             return Some((server, named.unwrap_or(&self.target)));

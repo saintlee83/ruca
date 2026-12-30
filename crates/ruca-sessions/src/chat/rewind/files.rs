@@ -6,7 +6,7 @@ use crate::{
     agent_report::{Reports, State as Agent},
 };
 use ruca_workspace::{
-    file_snapshots::{GONE, Plan, Snapshots},
+    file_snapshots::{Additional, GONE, Plan, Snapshots},
     index::activity,
     simplified_path,
 };
@@ -31,7 +31,11 @@ const PAUSED: &str =
 
 /// `why`: there is no snapshot, for this reason.
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_file_snapshots(
-    session TEXT PRIMARY KEY,why TEXT);";
+    session TEXT PRIMARY KEY,why TEXT);
+    CREATE TABLE IF NOT EXISTS chat_extra_snapshots(
+        chat TEXT NOT NULL,cwd BLOB NOT NULL,path TEXT NOT NULL,module TEXT,PRIMARY KEY(chat,cwd,path));
+    CREATE TRIGGER IF NOT EXISTS chat_extra_snapshots_removed AFTER DELETE ON chats
+        BEGIN DELETE FROM chat_extra_snapshots WHERE chat=OLD.id; END;";
 
 /// What going back, or undoing that, does to the workspace's files, as the user was shown it.
 #[derive(Clone, Debug)]
@@ -39,9 +43,28 @@ pub struct Files {
     /// The snapshot they go to: a turn's, or that of the undo.
     snapshot: Uuid,
     pub plan: Plan,
+    confirmed: BTreeSet<String>,
 }
 
 impl Files {
+    pub fn confirm_file(&mut self, path: &str, yes: bool) {
+        if yes && self.plan.additional_changes().any(|file| file.path == path) {
+            self.confirmed.insert(path.to_owned());
+        } else {
+            self.confirmed.remove(path);
+        }
+    }
+
+    pub fn confirmed(&self, path: &str) -> bool {
+        self.confirmed.contains(path)
+    }
+
+    pub fn all_confirmed(&self) -> bool {
+        self.plan
+            .requires_confirmation()
+            .all(|path| self.confirmed(path))
+    }
+
     /// Puts the files back as shown and has `chat` follow, or does neither. With `undo`, the files
     /// as they are before stay under that name. Gives the folder with the replaced and deleted
     /// files.
@@ -51,6 +74,11 @@ impl Files {
         undo: Option<Uuid>,
         chat: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Option<PathBuf>> {
+        if !self.all_confirmed() {
+            return Err(invalid(
+                "Confirm every additional file first. Nothing was changed.",
+            ));
+        }
         let restored = snapshots
             .restore(self.snapshot, &self.plan, undo)
             .map_err(took_too_long)?;
@@ -74,17 +102,72 @@ fn overlap(a: &Path, b: &Path) -> bool {
 }
 
 impl Chats {
+    pub fn extra_rewind_files(&self, chat: Uuid) -> io::Result<Vec<Additional>> {
+        self.db.prepare(
+            "SELECT path,module FROM chat_extra_snapshots e JOIN chats c ON e.chat=c.id AND e.cwd=c.cwd
+             WHERE e.chat=? ORDER BY path"
+        ).map_err(db_err)?.query_map([chat.to_string()], |r| Ok(Additional {
+            path: r.get(0)?, module: r.get(1)?
+        })).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    pub fn review_extra_file(&self, chat: Uuid, path: &Path) -> io::Result<Additional> {
+        if !self.rewinds(chat)? {
+            return Err(invalid("This chat cannot rewind files."));
+        }
+        let cwd = self.info(chat)?.cwd;
+        let snapshots = Snapshots::open(self.profile(), &cwd, Instant::now() + ASKED_FOR)?;
+        snapshots.review_file(path)
+    }
+
+    pub fn add_extra_file(&self, chat: Uuid, shown: &Additional) -> io::Result<()> {
+        let cwd = self.info(chat)?.cwd;
+        let mut snapshots = Snapshots::open(self.profile(), &cwd, Instant::now() + ASKED_FOR)?;
+        if &snapshots.review_file(&cwd.join(&shown.path))? != shown {
+            return Err(invalid("The selection changed. Review it again."));
+        }
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        if !self.rewinds(chat)? || self.info(chat)?.cwd != cwd {
+            return Err(invalid("This workspace changed. Review the file again."));
+        }
+        let mut chosen = self.extra_rewind_files(chat)?;
+        chosen.push(shown.clone());
+        snapshots.include(&chosen)?;
+        tx.execute(
+            "INSERT INTO chat_extra_snapshots(chat,cwd,path,module) SELECT id,cwd,?,? FROM chats WHERE id=?",
+            params![shown.path,shown.module,chat.to_string()],
+        ).map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    pub fn remove_extra_file(&self, chat: Uuid, path: &str) -> io::Result<()> {
+        self.db
+            .execute(
+                "DELETE FROM chat_extra_snapshots WHERE chat=? AND path=?",
+                params![chat.to_string(), path],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    fn file_snapshots(&self, chat: Uuid, cwd: &Path, until: Instant) -> io::Result<Snapshots> {
+        let mut snapshots = Snapshots::open(self.profile(), cwd, until)?;
+        snapshots.include(&self.extra_rewind_files(chat)?)?;
+        Ok(snapshots)
+    }
+
     /// Keeps the workspace's files as they are before this turn. Without a snapshot the turn goes
     /// ahead all the same.
     pub(in crate::chat) fn snapshot_files(&self, turn: Uuid) -> io::Result<()> {
-        let Some(cwd) = self.has_snapshots(turn)? else {
+        let Some((chat, cwd)) = self.has_snapshots(turn)? else {
             return Ok(());
         };
         if self.snapshots_pause(turn)? {
             return self.keep_snapshot(turn, Some(PAUSED));
         }
         let until = Instant::now() + BEFORE_TURN;
-        let snapshots = Snapshots::open(self.profile(), &cwd, until);
+        let snapshots = self.file_snapshots(chat, &cwd, until);
         let taken = snapshots.as_ref().map_or_else(
             |e| Err(io::Error::new(e.kind(), e.to_string())),
             |snapshots| snapshots.take(turn),
@@ -129,7 +212,7 @@ impl Chats {
     }
 
     /// The folder of a turn whose chat can go back.
-    fn has_snapshots(&self, turn: Uuid) -> io::Result<Option<PathBuf>> {
+    fn has_snapshots(&self, turn: Uuid) -> io::Result<Option<(Uuid, PathBuf)>> {
         let chat: String = self
             .db
             .query_row(
@@ -140,7 +223,7 @@ impl Chats {
             .map_err(db_err)?;
         let chat = chat.parse().map_err(io::Error::other)?;
         Ok(match self.rewinds(chat)? {
-            true => Some(self.info(chat)?.cwd),
+            true => Some((chat, self.info(chat)?.cwd)),
             false => None,
         })
     }
@@ -151,7 +234,7 @@ impl Chats {
 
     /// After a turn, drops the snapshots that no turn needs any more.
     pub(in crate::chat) fn tidy_snapshots(&self, turn: Uuid) -> io::Result<()> {
-        let Some(cwd) = self.has_snapshots(turn)? else {
+        let Some((_, cwd)) = self.has_snapshots(turn)? else {
             return Ok(());
         };
         let until = Instant::now() + ASKED_FOR;
@@ -289,11 +372,16 @@ impl Chats {
         let cwd = self.info(chat)?.cwd;
         self.check_alone(chat, &cwd)?;
         let until = Instant::now() + ASKED_FOR;
-        let mut plan = Snapshots::open(self.profile(), &cwd, until)
+        let mut plan = self
+            .file_snapshots(chat, &cwd, until)
             .and_then(|snapshots| snapshots.plan(snapshot))
             .map_err(took_too_long)?;
         plan.files.sort_by_key(|file| !file.foreign);
-        Ok(Files { snapshot, plan })
+        Ok(Files {
+            snapshot,
+            plan,
+            confirmed: BTreeSet::new(),
+        })
     }
 
     /// Goes back with the files as the user was shown both, or with neither. Gives the folder
@@ -317,7 +405,9 @@ impl Chats {
     ) -> io::Result<T> {
         let cwd = self.info(chat)?.cwd;
         let until = Instant::now() + ASKED_FOR;
-        let snapshots = Snapshots::open(self.profile(), &cwd, until).map_err(took_too_long)?;
+        let snapshots = self
+            .file_snapshots(chat, &cwd, until)
+            .map_err(took_too_long)?;
         // No Ruca window changes the checkout, and no agent starts in it, until this is over.
         let _changes = activity::try_exclusive(self.profile(), &snapshots.top).map_err(|_| {
             invalid("Git is busy in this workspace. Wait until it is done, then try again.")

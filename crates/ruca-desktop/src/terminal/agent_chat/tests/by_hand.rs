@@ -280,7 +280,7 @@ fn an_agent_started_by_hand_is_shown_as_a_chat_and_back() -> io::Result<()> {
 
     // The agent is gone and the shell reads the terminal.
     fs::remove_file(shell.folder.join("agent-report"))?;
-    shell.pane(&mut h).follow_agent(false);
+    shell.pane(&mut h).follow_agent(false, false);
     h.state_mut().settings.agent_status_hooks = false;
     h.run_steps(3);
     assert!(!can_send(&h));
@@ -704,5 +704,429 @@ fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Res
     h.run_steps(30);
     assert_ne!(shell.view(&mut h).scroll, Some(300.));
     assert!(shell.view(&mut h).draft.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_reported_codex_or_gemini_session_is_read_without_typing_for_it() -> io::Result<()> {
+    for agent in ["codex", "gemini"] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (shell, mut h) = ByHand::window(&root)?;
+        let home = root.join("home");
+        TEST_HOME.set(Some(home.clone()));
+        let id = Uuid::new_v4().to_string();
+        if agent == "codex" {
+            shell.says(&mut h, agent, "done", &id);
+            assert!(!offered(&h));
+            assert!(shell.pane(&mut h).told_chat().is_none());
+            h.state_mut().settings.follow_codex_threads = true;
+            shell.pane(&mut h).follow_agent(true, true);
+            let sessions = home.join(".codex/sessions/2026/01/01");
+            let file = sessions.join(format!("rollout-2026-01-01T01-01-01-{id}.jsonl"));
+            save(&file, &[
+                format!(r#"{{"type":"session_meta","payload":{{"id":"{id}","source":"cli"}}}}"#),
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Check it"}}"#.into(),
+                r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Done"}}"#.into(),
+            ]);
+            save(
+                &home.join(".codex/session_index.jsonl"),
+                &[format!(r#"{{"id":"{id}","thread_name":"Checked"}}"#)],
+            );
+        } else {
+            let folder = home.join(".gemini/tmp/project/chats");
+            let file = folder.join(format!("session-2026-01-01-{}.jsonl", &id[..8]));
+            save(
+                &file,
+                &[
+                    format!(r#"{{"sessionId":"{id}"}}"#),
+                    r#"{"type":"user","id":"u","content":"Check it"}"#.into(),
+                    r#"{"type":"gemini","id":"a","content":"old"}"#.into(),
+                    r#"{"$patch":{"id":"a","content":"Done"}}"#.into(),
+                ],
+            );
+            let other = folder.join(format!("session-2026-01-02-{}.jsonl", &id[..8]));
+            save(
+                &other,
+                &[
+                    format!(r#"{{"sessionId":"{}"}}"#, Uuid::new_v4()),
+                    r#"{"type":"user","id":"u","content":"Another chat"}"#.into(),
+                ],
+            );
+        }
+        shell.says(&mut h, agent, "done", &id);
+        assert!(offered(&h));
+        click(&mut h, "Continue in chat");
+        shell.reads(&mut h, "Done");
+        assert_eq!(shell.view(&mut h).turns[0].prompt, "Check it");
+        assert!(shows(&h, "Last reported conversation"));
+        assert!(h.query_by_role_and_label(Role::Button, "Send").is_none());
+        assert!(shell.input().is_empty());
+        if agent == "codex" {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while shell.pane(&mut h).session_title() != Some("Checked") {
+                assert!(Instant::now() < deadline);
+                h.step();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        click(&mut h, "Continue in terminal");
+        assert!(!shell.pane(&mut h).chat_visible());
+        if agent == "codex" {
+            h.state_mut().settings.follow_codex_threads = false;
+            shell.pane(&mut h).follow_agent(true, false);
+            assert!(shell.pane(&mut h).told_chat().is_none());
+            assert!(shell.pane(&mut h).session_title().is_none());
+            assert!(shell.pane(&mut h).linked_chat.is_none());
+        }
+        TEST_HOME.set(None);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automation_or_older_worker_keeps_its_own_input_while_its_chat_is_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let id = Uuid::new_v4();
+    claude.save(
+        id,
+        &[("user", "Audit".into()), ("assistant", "Done".into())],
+    );
+    shell.pane(&mut h).takes_messages = false;
+    shell.says(&mut h, "claude", "done", id);
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, "Done");
+    assert!(h.query_by_role_and_label(Role::Button, "Send").is_none());
+    assert!(shell.input().is_empty());
+    drop(claude);
+    Ok(())
+}
+
+#[test]
+fn an_orchestration_draft_never_types_or_answers_a_waiting_terminal() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let id = Uuid::new_v4();
+    claude.save(
+        id,
+        &[("user", "Example".into()), ("assistant", "Reply".into())],
+    );
+    shell.says(&mut h, "claude", "done", id);
+    let stamp = shell.pane(&mut h).contact_key().unwrap();
+    assert!(
+        shell
+            .pane(&mut h)
+            .check_contact(&shell.path, &stamp)
+            .is_ok()
+    );
+    shell.says(&mut h, "claude", "waiting", id);
+    assert!(
+        shell
+            .pane(&mut h)
+            .check_contact(&shell.path, &stamp)
+            .is_err()
+    );
+    assert!(shell.pane(&mut h).insert_contact("yes".into()).is_err());
+    assert!(shell.input().is_empty());
+    let next = Uuid::new_v4();
+    shell.says(&mut h, "claude", "done", next);
+    assert!(
+        shell
+            .pane(&mut h)
+            .check_contact(&shell.path, &stamp)
+            .is_err()
+    );
+    let stamp = shell.pane(&mut h).contact_key().unwrap();
+    shell
+        .pane(&mut h)
+        .check_contact(&shell.path, &stamp)
+        .map_err(io::Error::other)?;
+    shell
+        .pane(&mut h)
+        .insert_contact("Check this first".into())
+        .map_err(io::Error::other)?;
+    assert_eq!(shell.view(&mut h).draft, "Check this first");
+    assert!(shell.pane(&mut h).chat_visible());
+    assert!(
+        shell
+            .pane(&mut h)
+            .insert_contact("overwrite".into())
+            .is_err()
+    );
+    assert_eq!(shell.view(&mut h).draft, "Check this first");
+    assert!(shell.input().is_empty());
+    Ok(())
+}
+
+fn codex_log(root: &Path, id: Uuid) {
+    let home = root.join("home");
+    TEST_HOME.set(Some(home.clone()));
+    save(
+        &home.join(format!(".codex/sessions/2026/01/01/rollout-2026-01-01T01-01-01-{id}.jsonl")),
+        &[
+            format!(r#"{{"type":"session_meta","payload":{{"id":"{id}","source":"cli"}}}}"#),
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"From hook"}}"#.into(),
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Hook-only reply"}}"#.into(),
+        ],
+    );
+    save(
+        &home.join(".codex/session_index.jsonl"),
+        &[format!(
+            r#"{{"id":"{id}","thread_name":"Hook-only title"}}"#
+        )],
+    );
+}
+
+#[test]
+fn a_managed_codex_keeps_the_original_chat_and_unsent_input_after_opt_out() -> io::Result<()> {
+    for hooks in [true, false] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (pane, mut h, id) = ByHand::managed(&root, Provider::Codex)?;
+        codex_log(&root, id);
+        h.state_mut().settings.follow_codex_threads = true;
+        pane.pane(&mut h).follow_agent(true, true);
+        let source = pane.pane(&mut h).chat_source().unwrap();
+        pane.says(&mut h, "codex", "done", id);
+        click(&mut h, "Continue in chat");
+        pane.reads(&mut h, "Hook-only reply");
+        assert!(pane.view(&mut h).own && pane.view(&mut h).told);
+        text(&mut h, "My unsent message");
+        assert_eq!(pane.view(&mut h).draft, "My unsent message");
+        if !hooks {
+            click(&mut h, "Continue in terminal");
+        }
+
+        h.state_mut().settings.agent_status_hooks = hooks;
+        h.state_mut().settings.follow_codex_threads = !hooks;
+        pane.pane(&mut h).follow_agent(hooks, !hooks);
+        h.run_steps(4);
+        assert_eq!(pane.pane(&mut h).chat_visible(), hooks);
+        assert_eq!(pane.pane(&mut h).chat_source(), Some(source));
+        assert!(pane.pane(&mut h).unsent_message());
+        assert!(pane.pane(&mut h).told_chat().is_none());
+        let view = pane.view(&mut h);
+        assert!(!view.own && !view.told && view.local.is_none());
+        assert_eq!(view.turns.last().unwrap().answer, "saved answer");
+        assert_eq!(view.draft, "My unsent message");
+        if !hooks {
+            click(&mut h, "Continue in chat");
+        }
+        assert!(shows(&h, "saved answer"));
+        assert!(!shows(&h, "Hook-only reply"));
+        pane.says(&mut h, "codex", "done", id);
+        assert_eq!(pane.view(&mut h).draft, "My unsent message");
+        assert!(!pane.view(&mut h).told);
+        assert!(pane.input().is_empty());
+        TEST_HOME.set(None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hand_launched_codex_loses_its_history_immediately_on_opt_out() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let id = Uuid::new_v4();
+    codex_log(&root, id);
+    h.state_mut().settings.follow_codex_threads = true;
+    shell.pane(&mut h).follow_agent(true, true);
+    shell.says(&mut h, "codex", "done", id);
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, "Hook-only reply");
+    h.state_mut().settings.follow_codex_threads = false;
+    shell.pane(&mut h).follow_agent(true, false);
+    shell.says(&mut h, "codex", "done", id);
+    assert!(shell.pane(&mut h).linked_chat.is_none());
+    assert!(shell.pane(&mut h).told_chat().is_none());
+    assert!(shell.pane(&mut h).session_title().is_none());
+    assert!(!offered(&h) && !shows(&h, "Hook-only reply"));
+    assert!(shell.input().is_empty());
+    TEST_HOME.set(None);
+    Ok(())
+}
+
+#[test]
+fn a_reviewed_draft_needs_another_review_after_switching_cli_conversations() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    for id in [first, second] {
+        claude.save(
+            id,
+            &[("user", "Question".into()), ("assistant", "Done".into())],
+        );
+    }
+    shell.says(&mut h, "claude", "done", first);
+    let original = "Review before publishing";
+    shell
+        .pane(&mut h)
+        .insert_contact(original.into())
+        .map_err(io::Error::other)?;
+    h.run_steps(4);
+    assert!(can_send(&h));
+    let activate = |h: &mut Window, label: &str| {
+        // The pane header exposes its controls on focus or hover. Reviewing
+        // a draft leaves focus in the dialog rather than the terminal.
+        if label.starts_with("Continue in ") {
+            h.get_all_by_role_and_label(Role::Button, label)
+                .next()
+                .unwrap()
+                .hover();
+            h.run_steps(3);
+        }
+        h.get_all_by_role_and_label(Role::Button, label)
+            .find(|button| !button.accesskit_node().is_disabled())
+            .unwrap_or_else(|| panic!("expected an enabled {label}"))
+            .click_accesskit();
+        h.run_steps(5);
+    };
+    let change = |h: &mut Window, id: Uuid| {
+        assert!(shell.view(h).reviewing.is_none());
+        activate(h, "Continue in terminal");
+        assert!(!shell.view(h).visible);
+        shell.says(h, "claude", "done", id);
+        activate(h, "Continue in chat");
+        assert!(shell.view(h).visible);
+        assert_eq!(shell.view(h).thread, id.to_string());
+    };
+    change(&mut h, second);
+    assert!(!can_send(&h));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(shell.input().is_empty());
+    click(&mut h, "Review draft destination…");
+    assert!(shows(&h, &first.to_string()) && shows(&h, &second.to_string()));
+    activate(&mut h, "Cancel");
+    assert!(shell.view(&mut h).reviewing.is_none());
+    assert_eq!(shell.view(&mut h).draft, original);
+    assert!(!can_send(&h));
+    change(&mut h, first);
+    assert!(can_send(&h));
+    change(&mut h, second);
+    click(&mut h, "Review draft destination…");
+    // A session change while the authorization dialog is open invalidates it.
+    shell.says(&mut h, "claude", "done", first);
+    assert!(h.query_by_label("Use draft here").is_none());
+    assert!(shell.input().is_empty());
+    shell.says(&mut h, "claude", "done", second);
+    assert!(!can_send(&h));
+    click(&mut h, "Review draft destination…");
+    activate(&mut h, "Use draft here");
+    assert!(shell.view(&mut h).reviewing.is_none());
+    assert_eq!(shell.view(&mut h).draft, original);
+    assert!(can_send(&h));
+    assert!(shell.input().is_empty(), "a review cannot type or send");
+    click(&mut h, "Send");
+    assert_eq!(shell.input()[0].0, original.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn an_initial_empty_codex_rollout_keeps_local_answers_but_a_later_reset_clears_them()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let (pane, mut h, _) = ByHand::managed(&root, Provider::Codex)?;
+    click(&mut h, "Continue in chat");
+    let view = pane.pane(&mut h).linked_chat.as_mut().unwrap();
+    let empty = || history::Shown {
+        turns: Default::default(),
+        earlier: false,
+    };
+    view.followed(empty());
+    assert_eq!(view.turns.last().unwrap().answer, "saved answer");
+    assert!(!view.own && view.local.is_none());
+    let mut rollout = view.turns.as_ref().clone();
+    rollout.last_mut().unwrap().answer = "Real reply".into();
+    view.followed(history::Shown {
+        turns: Arc::new(rollout),
+        earlier: false,
+    });
+    assert!(view.own);
+    assert_eq!(view.turns.last().unwrap().answer, "Real reply");
+    view.followed(empty());
+    assert!(view.turns.is_empty());
+    Ok(())
+}
+
+#[test]
+fn opting_out_after_codex_changed_sessions_cannot_reenable_sending() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let (pane, mut h, id) = ByHand::managed(&root, Provider::Codex)?;
+    codex_log(&root, id);
+    h.state_mut().settings.follow_codex_threads = true;
+    pane.pane(&mut h).follow_agent(true, true);
+    pane.says(&mut h, "codex", "done", id);
+    click(&mut h, "Continue in chat");
+    pane.reads(&mut h, "Hook-only reply");
+    text(&mut h, "Still for the first session");
+    pane.says(&mut h, "codex", "done", Uuid::new_v4());
+    h.state_mut().settings.follow_codex_threads = false;
+    pane.pane(&mut h).follow_agent(true, false);
+    h.run_steps(4);
+    assert!(!can_send(&h));
+    assert_eq!(pane.view(&mut h).draft, "Still for the first session");
+    assert!(pane.input().is_empty());
+    h.state_mut().settings.follow_codex_threads = true;
+    pane.pane(&mut h).follow_agent(true, true);
+    pane.says(&mut h, "codex", "done", id);
+    assert!(can_send(&h));
+    assert!(pane.input().is_empty());
+    TEST_HOME.set(None);
+    Ok(())
+}
+
+#[test]
+fn an_earlier_hand_written_draft_survives_a_read_only_codex_session_and_opt_out() -> io::Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let first = Uuid::new_v4();
+    claude.save(
+        first,
+        &[("user", "Test".into()), ("assistant", "Ready".into())],
+    );
+    shell.says(&mut h, "claude", "done", first);
+    click(&mut h, "Continue in chat");
+    text(&mut h, "My original draft");
+    click(&mut h, "Continue in terminal");
+
+    let second = Uuid::new_v4();
+    codex_log(&root, second);
+    h.state_mut().settings.follow_codex_threads = true;
+    shell.pane(&mut h).follow_agent(true, true);
+    shell.says(&mut h, "codex", "done", second);
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, "Hook-only reply");
+    click(&mut h, "Continue in terminal");
+    h.state_mut().settings.follow_codex_threads = false;
+    shell.pane(&mut h).follow_agent(true, false);
+    h.run_steps(4);
+    assert!(shell.pane(&mut h).unsent_message());
+    click(&mut h, "Review unsent draft");
+    let detached = shell.view(&mut h);
+    assert!(detached.read_only && !detached.told && detached.thread.is_empty());
+    assert!(detached.turns.is_empty());
+    assert_eq!(detached.draft, "My original draft");
+    assert!(!shows(&h, "Hook-only reply"));
+    assert!(h.query_by_role_and_label(Role::Button, "Send").is_none());
+    click(&mut h, "Continue in terminal");
+    shell.says(&mut h, "claude", "done", first);
+    click(&mut h, "Continue in chat");
+    assert_eq!(shell.view(&mut h).draft, "My original draft");
+    assert!(can_send(&h));
+    assert!(shell.input().is_empty());
     Ok(())
 }

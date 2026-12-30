@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Offline OpenCode 1 with its database. It answers with the messages it knows of, and forks as
-1.19.6 does: the copy has new IDs and the old times, and is whole if the place is not found."""
+"""Offline OpenCode 1 and 2 with their databases. Both copies have new IDs and the old times."""
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,8 +10,10 @@ import sys
 import threading
 import time
 
+version = Path("version").read_text() if Path("version").exists() else "1.19.6"
+second = version.startswith("2.")
 if sys.argv[1:] == ["--version"]:
-    print(Path("version").read_text() if Path("version").exists() else "1.19.6")
+    print(version)
     sys.exit()
 with open("argv.jsonl", "a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
@@ -26,8 +27,13 @@ events = queue.Queue()
 def run(sql, *values):
     db = sqlite3.connect(data / "opencode.db", isolation_level=None, timeout=30)
     db.execute("PRAGMA journal_mode=WAL")
-    db.execute("CREATE TABLE IF NOT EXISTS message"
-               "(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT)")
+    if second:
+        db.execute("CREATE TABLE IF NOT EXISTS session_v2(id TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE IF NOT EXISTS session_message"
+                   "(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT)")
+    else:
+        db.execute("CREATE TABLE IF NOT EXISTS message"
+                   "(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT)")
     rows = db.execute(sql, values).fetchall()
     db.close()
     return rows
@@ -38,12 +44,21 @@ def new(kind):
 
 
 def rows(session):
+    if second:
+        return run("SELECT id,time_created,data FROM session_message WHERE session_id=? ORDER BY seq", session)
     return run("SELECT id,time_created,data FROM message WHERE session_id=? ORDER BY time_created,id", session)
 
 
 def add(session, at=None, data=None, **more):
     at = at or time.time_ns() // 1000000
-    run("INSERT INTO message VALUES(?,?,?,?)", new("msg"), session, at, data or json.dumps(more))
+    data = data or json.dumps(more)
+    if second:
+        run("INSERT OR IGNORE INTO session_v2 VALUES(?)", session)
+        seq = len(rows(session)) + 1
+        run("INSERT INTO session_message VALUES(?,?,?,?,?,?)",
+            new("msg"), session, json.loads(data)["role"], seq, at, data)
+    else:
+        run("INSERT INTO message VALUES(?,?,?,?)", new("msg"), session, at, data)
 
 
 def answer(session, prompt):
@@ -135,6 +150,45 @@ def turn(session, prompt):
     tell(session, "session.idle")
 
 
+def api():
+    assert second and sys.argv[2] == "--standalone"
+    request = sys.argv[3]
+    if request not in ("session.fork", "session.get"):
+        return {}
+    assert sys.argv[4] == "--param" and sys.argv[5].startswith("sessionID=")
+    session = sys.argv[5].split("=", 1)[1]
+    history = rows(session)
+    if not history:
+        sys.exit("Session not found")
+    if request == "session.get":
+        return {"data": {"id": session}}
+    assert sys.argv[6] == "--data"
+    body = json.loads(sys.argv[7])
+    with open("forks.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps([session, body]) + "\n")
+    if tuple(map(int, version.split("."))) < (2, 0, 4):
+        before = body["boundary"].get("messageID")
+        assert body["boundary"]["type"] == ("before" if before else "through")
+    else:
+        before = body.get("before")
+        assert "boundary" not in body
+    boundary = {"type": "through", "messageID": history[-1][0]}
+    if before:
+        boundary = {"type": "before", "messageID": before}
+        index = [row[0] for row in history].index(before)
+        if not Path("lost").exists():
+            history = history[:index]
+    copy = new("ses")
+    if Path("wrong").exists():
+        boundary["messageID"] = "msg_wrong"
+    for _, at, text in history:
+        add(copy, at + int(Path("changed").exists()), text)
+    return {"data": {"id": copy, "fork": {"sessionID": session, "boundary": boundary}}}
+
+
+if sys.argv[1] == "api":
+    print(json.dumps(api()))
+    sys.exit()
 if sys.argv[1] == "serve":
     # The real one has its database open until it is killed, which leaves the log beside it.
     run("SELECT 1")

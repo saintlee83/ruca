@@ -67,6 +67,32 @@ pub struct Selected {
 }
 
 #[derive(Subcommand)]
+pub enum Orchestration {
+    /// Ask for human review before placing text in an empty draft. Does
+    /// not run an agent or send terminal input. A link works only once.
+    Send {
+        /// Temporary address supplied by an @ mention in this window.
+        #[arg(long)]
+        to: Uuid,
+        /// Exact plain text to show. No file or stdin is read.
+        #[arg(long, allow_hyphen_values = true)]
+        message: String,
+    },
+}
+
+pub fn orchestration(store: &Store, action: Orchestration, json: bool) -> io::Result<()> {
+    let Orchestration::Send { to, message } = action;
+    desktop::check_draft(&message)?;
+    let done = ask(store, &Command::ProposeDraft { to, message })?;
+    print(
+        json,
+        "draft",
+        &json!({"reviewRequested":true, "message":done.message}),
+        [done.message],
+    )
+}
+
+#[derive(Subcommand)]
 pub enum TerminalAction {
     /// List the terminals in the tabs of a workspace: ID, state, the program each was started
     /// with, title and folder.

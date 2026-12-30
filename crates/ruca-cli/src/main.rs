@@ -83,6 +83,9 @@ enum Command {
     /// has not opened since it started. Reading and waiting need no running app.
     #[command(subcommand)]
     Terminal(desktop::TerminalAction),
+    /// Propose a message to a target mentioned in this desktop window.
+    #[command(subcommand)]
+    Orchestration(desktop::Orchestration),
     /// List, create, edit and run automations: prompts for an agent on a schedule. What is created
     /// or edited here stays off until the user switches it on in Ruca's window.
     #[command(subcommand, visible_alias = "automations")]
@@ -948,6 +951,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::File(action) => desktop::file(&store, action, cli.json)?,
         Command::Automation(action) => automation::run(&store, action, cli.json)?,
         Command::Terminal(action) => desktop::terminal(&store, action, cli.json)?,
+        Command::Orchestration(action) => desktop::orchestration(&store, action, cli.json)?,
         Command::Files(FilesAction::Import {
             worktree,
             dest,

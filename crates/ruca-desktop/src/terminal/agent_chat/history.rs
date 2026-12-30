@@ -2,7 +2,7 @@
 //! itself. They are only shown: nothing of them is kept in the profile.
 use super::{Arc, Instant, Provider, Turn, egui, io};
 use crate::{
-    agent_list::transcripts::opencode,
+    agent_list::transcripts::{self, opencode},
     job::Job,
     terminal::{open_regular, session_title},
 };
@@ -126,6 +126,10 @@ impl Reader {
                 // Not a folder but the one file with all its sessions.
                 Provider::OpenCode => opencode::database(),
                 Provider::Copilot => session_title::home_folder(Some("COPILOT_HOME"), ".copilot"),
+                Provider::Codex => session_title::home_folder(Some("CODEX_HOME"), ".codex")
+                    .map(|home| home.join("sessions")),
+                Provider::Gemini => session_title::home_folder(Some("GEMINI_CLI_HOME"), "")
+                    .map(|home| home.join(".gemini/tmp")),
                 _ => session_title::home_folder(Some("CLAUDE_CONFIG_DIR"), ".claude"),
             },
             turns: CliTurns::new(provider),
@@ -139,6 +143,7 @@ impl Reader {
     fn read(&mut self, working: bool) -> io::Result<Option<Shown>> {
         let changed = match self.provider {
             Provider::OpenCode => self.database()?,
+            Provider::Gemini => self.gemini()?,
             _ => self.file.read(self.path()?, &mut self.turns)?,
         };
         let turned = mem::replace(&mut self.working, working) != working;
@@ -165,8 +170,39 @@ impl Reader {
         if self.file.path.is_file() {
             return Ok(self.file.path.clone());
         }
+        if matches!(self.provider, Provider::Gemini | Provider::Codex) {
+            let agent = if self.provider == Provider::Gemini {
+                "gemini"
+            } else {
+                "codex"
+            };
+            return transcripts::reported_log(agent, root, &self.id);
+        }
         let id = self.id.parse().map_err(io::Error::other)?;
         session_title::claude_file(id, root.clone())
+    }
+
+    fn gemini(&mut self) -> io::Result<bool> {
+        let path = self.path()?;
+        let (_, meta) = open_regular(&path)?;
+        let seen = Some((meta.len(), meta.modified().ok()));
+        if self.file.path == path && seen == self.seen && self.file.file == identity(&meta) {
+            return Ok(false);
+        }
+        let (words, cut) = transcripts::gemini_messages(&path, &self.id)?;
+        self.turns.restart();
+        if cut {
+            self.turns.skip();
+        }
+        for (user, text) in words {
+            let kind = if user { "user" } else { "gemini" };
+            self.turns
+                .record(serde_json::json!({"type":kind,"content":text}));
+        }
+        self.file.path = path;
+        self.file.file = identity(&meta);
+        self.seen = seen;
+        Ok(true)
     }
 
     fn database(&mut self) -> io::Result<bool> {

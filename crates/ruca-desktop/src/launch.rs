@@ -347,11 +347,12 @@ impl Desktop {
                             let modes = provider
                                 .filter(|_| launch.chat)
                                 .map(ruca_sessions::chat::options::permissions);
-                            if modes.is_some_and(|modes| !modes.contains(&launch.permission)) {
+                            let modes = modes.unwrap_or(&ruca_sessions::chat::options::PERMISSIONS);
+                            if !modes.contains(&launch.permission) {
                                 launch.permission = "ask";
                             }
                             for (mode, label, about) in chat::PERMISSIONS {
-                                if modes.is_some_and(|modes| !modes.contains(&mode)) {
+                                if !modes.contains(&mode) {
                                     continue;
                                 }
                                 ui.selectable_value(&mut launch.permission, mode, label)

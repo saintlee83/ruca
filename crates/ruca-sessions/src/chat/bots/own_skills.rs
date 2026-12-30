@@ -11,6 +11,8 @@ use super::{
 use ruca_workspace::skill_copy::{self, Contents};
 use std::{ffi::OsStr, fs};
 
+pub mod projects;
+
 #[cfg(test)]
 mod tests;
 
@@ -20,11 +22,16 @@ const PLUGIN: &str =
     r#"{"name":"ruca-bot","description":"The skills of a Ruca bot","version":"1.0.0"}"#;
 
 /// Whether `provider`, as a bot's turn runs it, takes skills without a change to its settings.
-/// `codex exec` does not: only its app-server has a way.
+/// Codex receives an extra root in the turn's app-server. Gemini users can
+/// insert a reviewed skill in one message, without a global installation.
 pub fn supported(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::Claude | Provider::OpenCode | Provider::Copilot
+        Provider::Claude
+            | Provider::OpenCode
+            | Provider::Copilot
+            | Provider::Codex
+            | Provider::Gemini
     )
 }
 
@@ -73,8 +80,22 @@ pub(super) fn claude(cmd: &mut Command, folder: &Path) -> io::Result<()> {
 }
 
 impl Chats {
-    fn bot_plugin(&self, bot: Uuid) -> PathBuf {
+    pub(super) fn plugin_root(&self, bot: Uuid) -> PathBuf {
         self.store.root.join("bot-skills").join(bot.to_string())
+    }
+
+    fn bot_plugin(&self, bot: Uuid) -> PathBuf {
+        let root = self.plugin_root(bot);
+        // A manually reviewed Gemini instruction must not silently become
+        // an executable skill after a switch to a different agent.
+        if self
+            .bot(bot)
+            .is_ok_and(|bot| bot.provider == Provider::Gemini)
+        {
+            root.join("gemini-manual")
+        } else {
+            root
+        }
     }
 
     /// The folder that holds the bot's skills, which may not be there yet.
@@ -88,7 +109,7 @@ impl Chats {
         Ok(bot.map(|bot| self.bot_skills_folder(bot)))
     }
 
-    pub(super) fn bot_skill_names(&self, bot: Uuid) -> io::Result<Vec<String>> {
+    pub(in crate::chat) fn bot_skill_names(&self, bot: Uuid) -> io::Result<Vec<String>> {
         let listed = match self.bot_skills_folder(bot).read_dir() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             listed => listed?,
@@ -108,9 +129,13 @@ impl Chats {
     /// Saves `contents` as the bot's skill `name`. Its next turns start with it.
     pub fn add_bot_skill(&self, bot: Uuid, name: &str, contents: &Contents) -> io::Result<()> {
         check_name(name)?;
+        // The folder and a deletion review share the catalog's write lock.
+        let _tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
         self.bot(bot)?;
         let plugin = self.bot_plugin(bot);
-        for folder in [plugin.parent().expect("it is in the profile"), &plugin] {
+        let root = self.plugin_root(bot);
+        for folder in [root.parent().expect("it is in the profile"), &root, &plugin] {
             private::directory(folder)?;
         }
         let about = plugin.join(".claude-plugin");
@@ -123,16 +148,6 @@ impl Chats {
             file.persist(about).map_err(|e| e.error)?;
         }
         let saved = skill_copy::save(contents, &plugin.join(SKILLS).join(name));
-        // Its owner can have deleted the bot meanwhile, which holds this lock.
-        let _tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
-            .map_err(db_err)?;
-        if let Err(e) = self.bot(bot) {
-            // Any other failure says nothing about the bot, and its skills stay.
-            if e.kind() == io::ErrorKind::NotFound {
-                self.drop_bot_skills(bot)?;
-            }
-            return Err(e);
-        }
         saved.map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => invalid(&format!(
                 "This bot already has a skill in a folder named {name}. Remove that one first."
@@ -157,11 +172,57 @@ impl Chats {
         gone.close()
     }
 
-    pub(super) fn drop_bot_skills(&self, bot: Uuid) -> io::Result<()> {
-        match fs::remove_dir_all(self.bot_plugin(bot)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
+    /// Include skills left by the bot's previous provider in the deletion review.
+    pub(super) fn managed_skills(&self, id: Uuid) -> io::Result<Option<skill_copy::FolderVersion>> {
+        let folder = self.plugin_root(id);
+        let parent = folder.parent().expect("the private skill folder");
+        if parent.try_exists()? && !parent.symlink_metadata()?.is_dir() {
+            return Err(invalid(
+                "The bot skills directory moved. Review it before deleting the bot.",
+            ));
         }
+        skill_copy::folder_version(&folder)
+    }
+
+    /// Stage the reviewed directory on the same volume. If SQLite refuses the commit
+    /// the original remains available at its name, even if the provider was changed.
+    pub(super) fn commit_without_skills(
+        &self,
+        id: Uuid,
+        reviewed: Option<&skill_copy::FolderVersion>,
+        commit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let changed = || invalid("The bot's skills changed. Review them again.");
+        let Some(version) = reviewed else {
+            if self.managed_skills(id)?.is_some() {
+                return Err(changed());
+            }
+            return commit();
+        };
+        let folder = self.plugin_root(id);
+        let staged = folder.with_file_name(format!(".removing-{id}-{}", Uuid::new_v4()));
+        ruca_workspace::rename_new(&folder, &staged)?;
+        let finish = || {
+            if skill_copy::folder_version(&staged)?.as_ref() != Some(version) {
+                return Err(changed());
+            }
+            commit()
+        };
+        if let Err(error) = finish() {
+            if let Err(reason) = ruca_workspace::rename_new(&staged, &folder) {
+                return Err(io::Error::other(format!(
+                    "The bot's skills are safe in {} but could not be put back. {reason}",
+                    staged.display()
+                )));
+            }
+            return Err(error);
+        }
+        fs::remove_dir_all(&staged).map_err(|why| {
+            io::Error::other(format!(
+                "The bot was removed. Its skill copies could not be cleared from {}. {why}",
+                staged.display()
+            ))
+        })
     }
 
     /// The folder of the skills `turn` starts with.

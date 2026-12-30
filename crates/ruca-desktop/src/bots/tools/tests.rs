@@ -165,7 +165,7 @@ fn undo_stays_with_the_tool_and_the_row_it_was_typed_for() -> io::Result<()> {
 }
 
 #[test]
-fn an_agent_that_takes_none_says_so() -> io::Result<()> {
+fn gemini_has_session_only_tools() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, alpha, ..) = setup(root.path())?;
     let role = ruca_sessions::chat::bots::Role {
@@ -181,8 +181,86 @@ fn an_agent_that_takes_none_says_so() -> io::Result<()> {
     open(&mut h, bot);
     shown(
         &mut h,
-        "Gemini cannot be given tools for one bot. Gem starts without them.",
+        "Bot tools require Gemini CLI 0.68.0 or later with ACP enabled. A turn that cannot open the tools through ACP stops before sending.",
     );
-    assert!(h.query_by_label("Add a tool").is_none());
+    assert!(h.query_by_label("Add a tool").is_some());
+    Ok(())
+}
+
+#[test]
+fn oauth_sign_in_requires_a_separate_review_and_cancel_keeps_the_tool() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, bot, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let tool = Tool {
+        name: "docs".into(),
+        server: Server::Url {
+            url: "https://mcp.example.org/docs".into(),
+            headers: vec![],
+        },
+    };
+    chats.save_bot_tool(bot, None, &tool)?;
+    open(&mut h, bot);
+    click(&mut h, "Sign in…");
+    shown(&mut h, "Sign in to docs?");
+    assert!(h.query_by_label("Start sign-in").is_some());
+    click(&mut h, "Cancel");
+    assert!(!h.state().bot_list.panel.tools[&bot].sign_in.busy());
+    assert_eq!(chats.bot_tools(bot)?, [tool]);
+    Ok(())
+}
+
+#[test]
+fn hiding_tools_and_closing_the_window_cancel_an_active_sign_in() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, id, _) = setup(root.path())?;
+    let bot = open(&mut h, id);
+    shown(&mut h, "No tools yet.");
+    for shutdown in [false, true] {
+        let (pending, canceled) = sign_in::pending(&h.ctx, &bot);
+        let app = h.state_mut();
+        let tools = app.bot_list.panel.tools.get_mut(&id).unwrap();
+        tools.sign_in = pending;
+        assert!(tools.editing_or_busy());
+        if shutdown {
+            app.finish_bot_sign_ins();
+        } else {
+            click(&mut h, "Hide tools");
+            crate::job::calm::settle(&mut h);
+        }
+        assert!(canceled.try_recv().is_ok());
+        assert!(!h.state().bot_list.panel.tools[&id].editing_or_busy());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_project_collision_refuses_login_before_provider_discovery() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, alpha, _, bot, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let tool = Tool {
+        name: "docs".into(),
+        server: Server::Url {
+            url: "https://mcp.example.org/docs".into(),
+            headers: vec![],
+        },
+    };
+    chats.save_bot_tool(bot, None, &tool)?;
+    open(&mut h, bot);
+    click(&mut h, "Sign in…");
+    shown(&mut h, "Sign in to docs?");
+    fs::create_dir_all(alpha.join(".codex"))?;
+    fs::write(alpha.join(".codex/config.toml"), "[mcp_servers.docs]\n")?;
+    // Guarantee the fixture cannot ask the system for a real provider.
+    let selected = chats.bot(bot)?;
+    assert!(sign_in::configured_names(selected.provider, &selected.cwd)?.contains("docs"));
+    click(&mut h, "Start sign-in");
+    shown(
+        &mut h,
+        "This server name is already in your agent or project settings. Choose a different name and review the tool again.",
+    );
+    assert_eq!(chats.bot_tools(bot)?, [tool]);
+    assert!(!h.state().bot_list.panel.tools[&bot].editing_or_busy());
     Ok(())
 }

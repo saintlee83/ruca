@@ -283,6 +283,35 @@ impl Server {
         Ok((Self { api, state }, events))
     }
 
+    /// Names only, from this turn's own loopback server. An old or busy server
+    /// leaves the tool's combined name in the transcript.
+    pub fn mcp_names(&self) -> Option<Vec<String>> {
+        let reply = self
+            .api
+            .client
+            .get(format!("{}/mcp", self.api.address))
+            .basic_auth("opencode", Some(&self.api.password))
+            .timeout(Duration::from_millis(600))
+            .send()
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let mut bytes = vec![];
+        reply.take(REPLY_LIMIT).read_to_end(&mut bytes).ok()?;
+        let status: Value = serde_json::from_slice(&bytes).ok()?;
+        let servers = status.as_object()?;
+        if servers.len() > 256 || servers.keys().any(|name| name.len() > 200) {
+            return None;
+        }
+        Some(
+            servers
+                .iter()
+                .filter(|(_, entry)| entry["status"] == "connected")
+                .map(|(name, _)| name.clone())
+                .collect(),
+        )
+    }
+
     /// Whether OpenCode ended the turn because the user dismissed a question, or denied one
     /// of several requests: it withdraws the others, and then does not go on, whatever the user wrote.
     pub fn denied(&self) -> bool {

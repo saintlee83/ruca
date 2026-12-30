@@ -1,11 +1,11 @@
 //! A Codex turn over `codex app-server`, as Orca runs its Codex chats: one that can ask the user,
-//! and one in Full access, which asks nobody. One process runs one turn. What it reports is put in
+//! and one in Full access or an unattended bot skill run, which ask nobody. One process runs one turn. What it reports is put in
 //! the words of `codex exec --json`, so that all that reads a turn stays the same, and both go on
 //! with the same threads and session files.
 //!
 //! These stay on `exec`: a Codex that cannot do this or did not confirm the mode, a turn with a
 //! run's own arguments or a look around, a task from another bot, a chat that keeps to Codex's own
-//! settings, a mode that asks where nobody can answer, a turn with `CODEX_API_KEY`, and the short
+//! settings without bot skills, a turn with `CODEX_API_KEY`, and the short
 //! calls of `quick`.
 use super::{
     BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid,
@@ -171,9 +171,15 @@ pub(super) fn open(
     config: &[String],
     previous: Option<&str>,
     (permission, model): (Option<&str>, Option<&str>),
+    (skills, attended): (Option<&std::path::Path>, bool),
 ) -> io::Result<Option<Opened>> {
-    let Some((sandbox, asks)) = mode(permission) else {
-        return Ok(None);
+    let skills = skills.map(|plugin| plugin.join("skills"));
+    let (sandbox, asks) = match mode(permission) {
+        Some((sandbox, asks)) => (sandbox, asks && attended),
+        // With no explicit sandbox keep the agent's settings. A default
+        // that would grant full access is not sufficient for a bot skill.
+        None if permission.is_none() && skills.is_some() => ("", false),
+        _ => return Ok(None),
     };
     if !asks && has_key(exec) {
         return Ok(None);
@@ -182,7 +188,10 @@ pub(super) fn open(
     // With RUST_LOG set, its log fills the pipe before the thread is open.
     let stderr = last_words(child.stderr.take().unwrap());
     let policy = if asks { "on-request" } else { "never" };
-    let mut params = json!({"model":model,"sandbox":sandbox,"approvalPolicy":policy});
+    let mut params = json!({"model":model,"approvalPolicy":policy});
+    if !sandbox.is_empty() {
+        params["sandbox"] = sandbox.into();
+    }
     if asks {
         params["approvalsReviewer"] = "user".into();
     }
@@ -199,7 +208,7 @@ pub(super) fn open(
     };
     let (send, opened) = mpsc::channel();
     thread::spawn(move || {
-        let thread = handshake(&mut pipes, method, params, asks);
+        let thread = handshake(&mut pipes, method, params, asks, skills);
         let _ = send.send(thread.map(|thread| (thread, pipes)));
     });
     let opened = opened.recv_timeout(OPENING);
@@ -248,6 +257,7 @@ fn handshake(
     method: &str,
     params: Value,
     asks: bool,
+    skills: Option<PathBuf>,
 ) -> io::Result<(Value, Vec<Value>)> {
     let mut early = Vec::new();
     if !greet(pipes, &mut early)? {
@@ -262,6 +272,21 @@ fn handshake(
     };
     if login["account"].is_null() && login["requiresOpenaiAuth"] == true {
         return Err(signed_out::error("Not logged in"));
+    }
+    if let Some(root) = skills {
+        let path = root
+            .to_str()
+            .ok_or_else(|| invalid("Codex needs a UTF-8 skills path"))?;
+        let accepted = call(
+            pipes,
+            &mut early,
+            5,
+            "skills/extraRoots/set",
+            json!({"extraRoots":[path]}),
+        )?;
+        if !accepted.is_object() {
+            return Err(invalid("Codex did not accept the bot’s skill folder"));
+        }
     }
     let thread = call(pipes, &mut early, 2, method, params)?;
     Ok((thread, early))
@@ -330,7 +355,13 @@ fn check(opened: &Value, sandbox: &str, asks: bool) -> io::Result<Option<String>
     let kind = opened["sandbox"]["type"].as_str();
     let policy = &opened["approvalPolicy"];
     if !asks {
-        if *policy != "never" || kind != Some("dangerFullAccess") {
+        let held = match sandbox {
+            "danger-full-access" => kind == Some("dangerFullAccess"),
+            "read-only" => kind == Some("readOnly"),
+            "workspace-write" | "" => matches!(kind, Some("readOnly" | "workspaceWrite")),
+            _ => false,
+        };
+        if *policy != "never" || !held {
             return Ok(None);
         }
     } else if opened["approvalsReviewer"] != "user" {

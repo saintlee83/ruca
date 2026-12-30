@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod projects;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +36,7 @@ struct Picked {
 #[derive(Default)]
 pub(super) struct Skills {
     pub open: bool,
+    projects: projects::Links,
     reading: Option<Job<Listing>>,
     read: Option<Listing>,
     looking: Option<Job<Picked>>,
@@ -126,7 +128,12 @@ impl Skills {
             "Only {name} gets these, in addition to your own skills."
         ));
         let usable = supported(bot.provider);
-        if !usable {
+        if bot.provider == Provider::Codex {
+            ui.weak("Codex loads these in a dedicated app-server for each turn. If it can’t load the skill folder with the selected permissions, the message stays unsent.");
+        }
+        if bot.provider == Provider::Gemini {
+            ui.weak("Gemini can use a skill’s instructions when you review and insert them into a message. Scheduled runs get no skills.");
+        } else if !usable {
             ui.weak(format!(
                 "{:?} cannot be given skills for one bot. {name} starts without them.",
                 bot.provider
@@ -140,6 +147,9 @@ impl Skills {
                 self.error = None;
                 self.load(ui.ctx(), sessions, bot);
             }
+        }
+        if usable {
+            self.projects.ui(ui, sessions, bot, self.saving.is_none());
         }
         let Some(read) = &self.read else {
             if self.reading.is_some() {

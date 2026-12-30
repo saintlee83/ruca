@@ -275,3 +275,24 @@ fn only_a_known_schema_is_requested_and_no_redirect_is_followed() {
     assert_eq!(heads.len(), 1);
     assert!(heads[0].contains("application/schema+json"));
 }
+
+#[test]
+fn previews_read_only_the_start_of_html_and_never_follow_links() {
+    let (base, heads) = server(|path, s| match path {
+        "/large" => reply(
+            s,
+            "200 OK",
+            "Content-Type: text/html; charset=UTF-8\r\n",
+            &vec![b'x'; 100_000],
+        ),
+        "/go" => reply(s, "301 Moved", "Location: /large\r\n", b""),
+        _ => reply(s, "200 OK", "Content-Type: image/png\r\n", b"<html>"),
+    });
+    let get = |path: &str| request(&format!("{base}/{path}"), LOCAL, Kind::Page);
+    assert_eq!(get("large").unwrap().len(), 64 * 1024);
+    assert!(get("image").is_err());
+    assert!(get("go").is_err());
+    assert_eq!(heads.try_iter().count(), 3);
+    assert!(page_head("https://127.0.0.1/").is_err());
+    assert!(page_head("https://example.com/?token=a").is_err());
+}

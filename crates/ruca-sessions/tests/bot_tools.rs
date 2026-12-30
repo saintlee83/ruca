@@ -331,11 +331,98 @@ fn copilot_loads_the_skills_as_a_plugin() -> io::Result<()> {
 }
 
 #[test]
-fn codex_is_started_as_before() -> io::Result<()> {
+fn codex_loads_skills_for_this_process_without_asking_or_extending_access() -> io::Result<()> {
     let world = World::new(Provider::Codex, "codex")?;
+    let root = world.root.path();
+    fs::write(
+        root.join("bin/codex"),
+        include_bytes!("fixtures/codex-provider.py"),
+    )?;
     let plugin = world.add_skill("pdf")?;
     let (_, turn, ran) = world.run()?;
     assert_eq!(turn.state, "completed", "{turn:?}");
-    assert!(!ran["args"].to_string().contains(&plugin));
+    assert_eq!(
+        ran["extraRoots"],
+        serde_json::json!([format!("{plugin}/skills")])
+    );
+    let opened: Value = serde_json::from_str(&fs::read_to_string(root.join("opened"))?)?;
+    assert_eq!(opened["params"]["approvalPolicy"], "never");
+    assert!(opened["params"].get("sandbox").is_none());
+    let sent = fs::read_to_string(root.join("ran"))?;
+    for marker in ["policy", "no-roots"] {
+        let file = root.join(marker);
+        fs::write(&file, "on-request")?;
+        let (_, turn, _) = world.run()?;
+        assert_eq!(turn.state, "failed", "{turn:?}");
+        assert_eq!(fs::read_to_string(root.join("ran"))?, sent);
+        fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn gemini_gets_bot_servers_over_acp_but_never_injects_skills_into_a_task() -> io::Result<()> {
+    let world = World::new(Provider::Gemini, "gemini")?;
+    let root = world.root.path();
+    fs::write(
+        root.join("bin/gemini"),
+        include_bytes!("fixtures/gemini.py"),
+    )?;
+    fs::write(root.join("how.json"), r#"{"bot_tools":true}"#)?;
+    world.add("files", program(key("AUTH", "NOTES_KEY")))?;
+    world.add("notes", url(vec![]))?;
+    world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let servers = ran["servers"].as_array().unwrap();
+    assert!(
+        servers
+            .iter()
+            .any(|s| s["name"] == "files" && s["env"][0]["value"] == VALUE)
+    );
+    assert!(
+        servers
+            .iter()
+            .any(|s| s["name"] == "notes" && s["type"] == "http")
+    );
+    assert!(!world.kept());
+    let sent = fs::read_to_string(root.join("reached"))?;
+    assert!(!sent.contains("pdf") && !sent.contains("SKILL.md") && !sent.contains("name: x"));
+    fs::write(
+        root.join("how.json"),
+        r#"{"bot_tools":true,"version":"0.67.0"}"#,
+    )?;
+    let (_, turn, _) = world.run()?;
+    assert_eq!(turn.state, "failed", "{turn:?}");
+    assert_eq!(fs::read_to_string(root.join("reached"))?, sent);
+    Ok(())
+}
+
+#[test]
+fn a_linked_project_plugin_is_private_to_one_turn() -> io::Result<()> {
+    let world = World::new(Provider::Claude, "claude")?;
+    let root = world.root.path().canonicalize()?;
+    let project = root.join("project");
+    let source = project.join(".claude/skills/team");
+    fs::create_dir_all(&source)?;
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: team\ndescription: Test\n---\n",
+    )?;
+    ruca_workspace::Store::new(root.join("profile"))
+        .add_as(&project, ruca_workspace::ProjectKind::Folder)?;
+    world.add_skill("own")?;
+    let review = world.chats.review_bot_project(world.bot, &project)?;
+    world.chats.link_bot_project(&review)?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    assert_eq!(ran["skills"], serde_json::json!(["own", "team"]));
+    let args = ran["args"].as_array().unwrap();
+    let at = args.iter().position(|a| a == "--plugin-dir").unwrap();
+    assert!(!Path::new(args[at + 1].as_str().unwrap()).exists());
+    world.chats.unlink_bot_project(world.bot, &project)?;
+    let (_, _, ran) = world.run()?;
+    assert_eq!(ran["skills"], serde_json::json!(["own"]));
+    assert!(source.join("SKILL.md").is_file());
     Ok(())
 }

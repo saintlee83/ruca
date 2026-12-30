@@ -253,7 +253,9 @@ impl Desktop {
             self.settings.skipped_confirmations.retain(|key| {
                 !matches!(
                     key.as_str(),
-                    crate::sidebar::DELETE_GROUP_KEY | "delete-artifact"
+                    crate::automations::DELETE_KEY
+                        | crate::sidebar::DELETE_GROUP_KEY
+                        | "delete-artifact"
                 )
             });
             if self.settings.skipped_confirmations.is_empty() {
@@ -262,7 +264,6 @@ impl Desktop {
             let mut again = None;
             for (index, key) in self.settings.skipped_confirmations.iter().enumerate() {
                 let name = match key.as_str() {
-                    crate::automations::DELETE_KEY => "Delete automation",
                     crate::workbench::CLOSE_PINNED_KEY => "Confirm before closing pinned tabs",
                     other => other,
                 };

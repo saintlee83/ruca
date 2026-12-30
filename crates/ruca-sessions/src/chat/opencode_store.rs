@@ -79,6 +79,19 @@ impl Database {
         }
     }
 
+    /// OpenCode 2 keeps the old tables after migrating. Prefer its copy of a
+    /// particular session even when that copy no longer contains any messages.
+    pub fn second(&self, session: &str) -> rusqlite::Result<bool> {
+        if !self.has("session_v2", "id")? {
+            return Ok(false);
+        }
+        self.sqlite.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)",
+            [session],
+            |row| row.get(0),
+        )
+    }
+
     pub fn has(&self, table: &str, column: &str) -> rusqlite::Result<bool> {
         self.sqlite
             .query_row(

@@ -72,10 +72,11 @@ fn a_bot_s_own_skills_are_asked_for_as_its_agent_knows_them() -> io::Result<()> 
     assert_eq!(texts(Provider::Copilot, bot), ["/lint", "/pdf"]);
     let words = ["Use the lint skill", "Use the pdf skill"];
     assert_eq!(texts(Provider::OpenCode, bot), words);
-    // These cannot be given any for one run.
-    for agent in [Provider::Codex, Provider::Gemini] {
-        assert!(texts(agent, bot).is_empty());
-    }
+    assert_eq!(texts(Provider::Codex, bot), ["$lint", "$pdf"]);
+    assert_eq!(
+        texts(Provider::Gemini, bot),
+        ["Review ruca-bot:lint…", "Review ruca-bot:pdf…"]
+    );
     let offers = f.of_bot(Provider::Claude, "repo", bot);
     assert_eq!(rows(&offers)[2], "/ruca-bot:pdf Skill · About pdf");
     assert_eq!(texts(Provider::Claude, None), ["/lint"]);
@@ -747,5 +748,24 @@ fn a_claude_skill_that_is_only_run_by_hand_counts_at_the_start_alone() -> io::Re
     let found = f.offers(Provider::Claude, "repo");
     let inner: Vec<_> = found.iter().map(|it| (&*it.name, it.inner)).collect();
     assert_eq!(inner, [("hand", false), ("pdf", true), ("ship", false)]);
+    Ok(())
+}
+
+#[test]
+fn bot_skill_names_use_codex_roots_or_explicit_gemini_review() -> io::Result<()> {
+    let f = Folders::new()?;
+    f.skill("bot/skills/facts", "facts")?;
+    for agent in [Provider::Gemini, Provider::Codex] {
+        assert!(f.of_bot(agent, "repo", None).is_empty());
+        let found = f.of_bot(agent, "repo", Some("bot/skills"));
+        assert_eq!(found.len(), 1);
+        if agent == Provider::Codex {
+            assert_eq!(found[0].text(true), "$facts");
+            assert!(found[0].review().is_none());
+        } else {
+            assert_eq!(found[0].name, "ruca-bot:facts");
+            assert!(found[0].review().unwrap().ends_with("facts/SKILL.md"));
+        }
+    }
     Ok(())
 }

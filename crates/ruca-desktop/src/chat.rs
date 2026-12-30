@@ -25,7 +25,9 @@ use std::{
 
 pub(crate) mod appearance;
 mod asks;
+mod assist;
 pub(crate) mod attach;
+pub(crate) mod attachments;
 pub(crate) mod automation_runs;
 mod background;
 mod bot_task;
@@ -52,6 +54,7 @@ mod github_links;
 pub(crate) mod hidden;
 mod live;
 mod looks;
+mod web_previews;
 pub(crate) use looks::shared as shared_connection;
 mod mcp_tray;
 pub(crate) mod mentions;
@@ -176,6 +179,7 @@ pub(super) struct Chat {
     /// The conversation whose message was just sent, for the window to name, and whether it was
     /// the user's from the composer or a new workspace rather than one that waited in the queue.
     sent: Option<(Uuid, bool)>,
+    assist: assist::Assist,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
     limit: usage_limit::Limit,
@@ -510,6 +514,7 @@ impl Default for Chat {
             made: Default::default(),
             stopping: None,
             sent: None,
+            assist: Default::default(),
             creation_queue: Vec::new(),
             continuation: Default::default(),
             limit: Default::default(),
@@ -620,6 +625,7 @@ impl Chat {
         if previous == self.current {
             return;
         }
+        self.assist = Default::default();
         self.keep_draft(previous);
         if previous.is_none() {
             // The next one has its own model and mode.
@@ -935,6 +941,7 @@ impl Chat {
             match result {
                 Ok(id) => {
                     self.sent = Some((id, typed));
+                    self.assist.sent(id, sent.typed.as_deref());
                     self.made = Default::default();
                     if sent.conversation.is_none() {
                         self.setup.sent();
@@ -1686,6 +1693,10 @@ impl Chat {
                             }
                             self.recovery.status(ui);
                             self.setup_note(ui);
+                            if self.before.is_none() && !self.transcript.off_tail() && self.turns.last().is_some_and(|turn| self.assist.turn_matches(self.current,turn)) {
+                                self.assist.show(ui,field_id,&mut self.prompt,editable && workspace.active && !composing && !continuing && !restored && !self.goal_mode && self.editing.is_none() && self.queued.is_empty() && list==composer::List::Closed);
+                            }
+                            self.mentions.pills(ui,field_id,self.current,&mut self.prompt,editable && !composing);
                             self.documents.rows(ui, documents, editable);
                             if !self.pictures.is_empty() {
                                 self.pictures.draft_row(ui, editable);
@@ -1806,9 +1817,8 @@ impl Chat {
                                     }
                                     // Orca's permission chip, amber once the agent is not asked.
                                     if !matches!(agent, Provider::OpenCode) {
-                                        let full =
-                                            self.permission.as_deref() == Some("full-access");
-                                        let ink = if full {
+                                        let approves = matches!(self.permission.as_deref(), Some("assisted" | "full-access"));
+                                        let ink = if approves {
                                             p.status_warning
                                         } else {
                                             p.muted_foreground
@@ -3096,6 +3106,7 @@ impl Chat {
             let receipt = self.recovery.ticket();
             let of_draft = self.recovery.sends();
             let mentions = self.mentions.named(current, &self.prompt);
+            let assist = self.assist.arm(self.behavior, queues);
             let ctx = ui.ctx().clone();
             self.pending = Some(Pending {
                 conversation: current,
@@ -3149,6 +3160,13 @@ impl Chat {
                             queues,
                             &ruca_workspace::program::path()?,
                         )?;
+                        if let Some(assist) = assist
+                            && queued.is_none()
+                            && let Ok(context) = chats.chat_context(id)
+                            && let Some(number) = context.last_turn
+                        {
+                            let _ = assist.set((id, number));
+                        }
                         Ok((id, queued))
                     })();
                     if sent.is_err() && current.is_none() {
@@ -3547,11 +3565,16 @@ fn model_description(id: &str) -> Option<&'static str> {
 }
 
 /// Orca's permission modes with its words for them.
-pub(crate) const PERMISSIONS: [(&str, &str, &str); 3] = [
+pub(crate) const PERMISSIONS: [(&str, &str, &str); 4] = [
     (
         "ask",
         "Ask for approval",
         "Asks before edits and commands your settings don't allow",
+    ),
+    (
+        "assisted",
+        "Assisted",
+        "Copilot may approve edits and commands after its own AI review. It can make mistakes and asks you about other requests.",
     ),
     (
         "accept-edits",
@@ -3842,6 +3865,10 @@ mod tests {
             h.get_by_label(shown).click();
             h.run_steps(3);
             assert!(h.query_by_label("Full access").is_some());
+            assert_eq!(
+                h.query_by_label("Assisted").is_some(),
+                provider == Provider::Copilot
+            );
             assert_eq!(
                 h.query_all_by_label("Accept edits").count() > 0,
                 accepts_edits

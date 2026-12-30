@@ -1,4 +1,5 @@
 //! All checks use temporary, disabled schedules. No worker or timer is started.
+mod copies;
 use super::*;
 use crate::chat::{
     items::{Change, LinkKind, Status},

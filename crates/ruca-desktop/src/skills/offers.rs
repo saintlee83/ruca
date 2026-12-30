@@ -34,6 +34,8 @@ enum Form {
     Link { label: String, file: String },
     /// In words: the agent knows the names of its skills, and loads one itself.
     Words,
+    /// Gemini has no per-process skills path. Ask before inserting these instructions.
+    Review(PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +65,14 @@ impl Offer {
             Form::Link { label, file } => format!("[${label}]({file})"),
             Form::Words if first => format!("Use the {name} skill"),
             Form::Words => format!("the {name} skill"),
+            Form::Review(_) => format!("Review {name}…"),
+        }
+    }
+
+    pub fn review(&self) -> Option<&Path> {
+        match &self.form {
+            Form::Review(path) => Some(path),
+            _ => None,
         }
     }
 
@@ -78,6 +88,7 @@ impl Offer {
             Form::Slash => self.text(true),
             Form::Dollar | Form::Link { .. } => format!("${}", self.name),
             Form::Words => self.name.clone(),
+            Form::Review(_) => self.text(true),
         };
         let mut about = if self.skill { "Skill" } else { "Command" }.to_owned();
         if twice || self.twice {
@@ -155,6 +166,8 @@ struct Found {
     off: bool,
     /// Not for the agent to load by itself.
     asked_only: bool,
+    /// Insert after an explicit review of this file for this one draft.
+    review: bool,
 }
 
 impl Found {
@@ -308,6 +321,7 @@ fn read(file: PathBuf, skill: bool) -> Option<Head> {
             hint: of("argument-hint").and_then(|text| line(&text, HINT)),
             off: says("user-invocable") == Some(false),
             asked_only: says("disable-model-invocation") == Some(true),
+            review: false,
             file,
             name: String::new(),
         },
@@ -481,8 +495,10 @@ fn codex_plugin(file: &Path) -> Option<String> {
     })
 }
 
-fn codex(own: &Own, project: &Project, workspace: &Path) -> Vec<Found> {
-    let mut found = nested(Provider::Codex, roots(own, Provider::Codex, project));
+fn codex(own: &Own, project: &Project, workspace: &Path, bot: Vec<Root>) -> Vec<Found> {
+    let mut folders = roots(own, Provider::Codex, project);
+    folders.extend(bot);
+    let mut found = nested(Provider::Codex, folders);
     let own = own.of(Provider::Codex);
     let own = own.as_deref();
     for (_, folder) in own.map_or(vec![], |own| codex_plugins::folders(own, Some(workspace))) {
@@ -523,7 +539,7 @@ fn codex(own: &Own, project: &Project, workspace: &Path) -> Vec<Found> {
     found
 }
 
-fn copilot(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
+fn copilot(own: &Own, project: &Project, bot: Vec<Root>) -> Vec<Found> {
     let places = own.places(Provider::Copilot, project);
     let personal = places.iter().position(|place| place.folder == "skills");
     let personal = personal.unwrap_or(places.len());
@@ -565,7 +581,7 @@ fn switch_off(found: &mut [Found], off: &Value) {
     }
 }
 
-fn open_code(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
+fn open_code(own: &Own, project: &Project, bot: Vec<Root>) -> Vec<Found> {
     let mut roots = roots(own, Provider::OpenCode, project);
     let named = named::folders(own, Provider::OpenCode, project).into_iter();
     roots.extend(named.map(|named| Root::named(named, own, Provider::OpenCode, project)));
@@ -659,13 +675,16 @@ pub(crate) fn offers(
     agent: Provider,
     own: &Own,
     workspace: &Path,
-    bot: Option<PathBuf>,
+    bot: impl IntoIterator<Item = PathBuf>,
 ) -> Vec<Offer> {
     let project = Project::of(workspace, own.home.as_deref());
-    let bot = bot.map(|folder| Root {
-        inside: folder.parent().map(Path::to_owned).into_iter().collect(),
-        folder,
-    });
+    let bot = bot
+        .into_iter()
+        .map(|folder| Root {
+            inside: vec![folder.clone()],
+            folder,
+        })
+        .collect::<Vec<_>>();
     let mut found = match agent {
         Provider::Claude => {
             let mut found = claude(own, &project, workspace);
@@ -676,11 +695,21 @@ pub(crate) fn offers(
             );
             found
         }
-        Provider::Codex => codex(own, &project, workspace),
+        Provider::Codex => codex(own, &project, workspace, bot),
         Provider::Copilot => copilot(own, &project, bot),
         Provider::OpenCode => open_code(own, &project, bot),
-        // It takes none for one run, so not those of a bot.
-        Provider::Gemini => gemini(own, &project, workspace),
+        Provider::Gemini => {
+            let mut found = gemini(own, &project, workspace);
+            let mut own = nested(Provider::Gemini, bot);
+            in_words(&mut own);
+            for mut this in own {
+                // Make it distinct from a skill already installed under the same name.
+                this.name = format!("ruca-bot:{}", this.name);
+                this.review = true;
+                found.push(this);
+            }
+            found
+        }
         Provider::Unsupported => vec![],
     };
     // One file can be reached in two ways.
@@ -721,6 +750,7 @@ pub(crate) fn offers(
         // Codex has them all, the others take the first.
         let form = match agent {
             Provider::Codex => codex_form(&this, !twice),
+            Provider::Gemini if this.review => Some(Form::Review(this.file.clone())),
             _ if !first || this.off => None,
             Provider::OpenCode | Provider::Gemini => Some(Form::Words),
             _ => Some(Form::Slash),

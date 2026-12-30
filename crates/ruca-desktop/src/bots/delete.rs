@@ -251,6 +251,29 @@ impl Deleting {
             match &line.shown {
                 Some(Ok(shown)) => {
                     ui.label(shown.goes());
+                    if let Contents::Bot(bot) = shown
+                        && !bot.tool_and_skill_names.is_empty()
+                    {
+                        ui.label("Tools, skill copies and links to remove");
+                        ui.push_id(line.id, |ui| {
+                            controls::line_list(
+                                ui,
+                                "bot-settings",
+                                &bot.tool_and_skill_names,
+                                |name| crate::chat::hidden::reveal(name),
+                            );
+                        });
+                    }
+                    if let Contents::Bot(bot) = shown
+                        && !bot.saved_copies.is_empty()
+                    {
+                        ui.label("Saved file copies to delete");
+                        ui.push_id(line.id, |ui| {
+                            controls::line_list(ui, "saved-files", &bot.saved_copies, |name| {
+                                crate::chat::hidden::reveal(name)
+                            });
+                        });
+                    }
                     ui.weak(shown.stays());
                 }
                 Some(Err(error)) => {
@@ -377,6 +400,30 @@ impl Desktop {
         let Some(deleting) = &mut self.bot_list.deleting else {
             return;
         };
+        if !deleting.group && deleting.delete.is_none() {
+            for line in &mut deleting.lines {
+                if !matches!(line.shown, Some(Ok(_))) {
+                    continue;
+                }
+                let changed = self.new_bot.as_ref().is_some_and(|editor| {
+                    let mut places = Vec::new();
+                    if editor.edits(line.id) {
+                        editor.unsent(&mut places);
+                    }
+                    !places.is_empty()
+                });
+                let renaming = self
+                    .renaming_bot
+                    .as_ref()
+                    .is_some_and(|(id, name)| *id == line.id && *name != line.name);
+                if changed || renaming || self.bot_list.panel.editing(line.id) {
+                    line.shown = Some(Err(format!(
+                        "Finish editing {} first. Save or cancel its open tool, memory or item changes and finish any sign-in before deleting this bot.",
+                        crate::chat::hidden::reveal(&line.name)
+                    )));
+                }
+            }
+        }
         let (delete, close) = deleting.show(ctx);
         if delete {
             deleting.start(ctx, &self.sessions);

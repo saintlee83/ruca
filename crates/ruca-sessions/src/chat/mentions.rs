@@ -1,7 +1,6 @@
 //! What a message says of the other chats and terminals it mentions. Orca ends it with a line for
-//! each, with an address for `orca orchestration send`. Ruca's line has the command that reads it.
-//! Nothing here writes: a message sent to a chat would start its next turn, and what is typed into
-//! a terminal can answer a permission question.
+//! each, with an address for `orca orchestration send`. Keep the original
+//! read command and optionally include a one-use draft review address.
 
 use super::{Chats, Uuid, files, invalid, steps::Step};
 use crate::{State, db_err};
@@ -11,6 +10,9 @@ const CHAT: &str = "[Ruca chat \"";
 const TERMINAL: &str = "[Ruca terminal \"";
 const READ: &str = "\": read it with `";
 const END: &str = "`, newest last. Read only: do not send anything to it.]";
+const SUGGEST: &str = "`, newest last. To propose a draft for human review, use ";
+const SEND: &str = " orchestration send --to ";
+const REVIEW: &str = " --message TEXT`. This never sends a message or types in the terminal.]";
 const NAME_LIMIT: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,43 @@ pub struct Mention {
     pub target: Target,
     /// `ruca-session` as a shell takes it.
     pub tool: String,
+    /// Random address of a review in the window that issued it. Older
+    /// messages, or targets that cannot receive drafts, have none.
+    pub address: Option<Uuid>,
+}
+
+/// Never resolve a delivery command against the caller's PATH. Windows
+/// workers inherit RUCA_CLI_COMMAND but their PATH may have no Ruca entry.
+pub fn draft_command() -> Option<String> {
+    let path = ruca_workspace::program::path().ok()?.canonicalize().ok()?;
+    let file = path.with_file_name(format!("ruca{}", std::env::consts::EXE_SUFFIX));
+    packaged(&file, cfg!(windows))
+}
+
+fn packaged(path: &std::path::Path, windows: bool) -> Option<String> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || !path.is_absolute() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    let text = ruca_workspace::simplified_path(path).to_str()?;
+    if text.contains(char::is_control) || text.contains(['`', '\u{2018}', '\u{2019}']) {
+        return None;
+    }
+    if windows {
+        Some(format!(
+            "PowerShell `& '{}'",
+            text.replace('\\', "/").replace('\'', "''")
+        ))
+    } else {
+        Some(format!("`'{}'", text.replace('\'', "'\\''")))
+    }
 }
 
 impl Mention {
@@ -52,6 +91,7 @@ impl Mention {
             name: short,
             target,
             tool: tool.to_owned(),
+            address: None,
         })
     }
 
@@ -69,13 +109,22 @@ impl Mention {
     }
 
     fn note(&self) -> String {
+        let command = self.address.and_then(|_| draft_command());
+        self.note_with(command.as_deref())
+    }
+
+    fn note_with(&self, command: Option<&str>) -> String {
         let kind = match self.target {
             Target::Chat(_) => CHAT,
             Target::Terminal(_) => TERMINAL,
         };
         let (id, before, after) = self.target.command();
+        let end = self.address.zip(command).map_or_else(
+            || END.to_owned(),
+            |(address, command)| format!("{SUGGEST}{command}{SEND}{address}{REVIEW}"),
+        );
         format!(
-            "{kind}{}{READ}{}{before}{id}{after}{END}",
+            "{kind}{}{READ}{}{before}{id}{after}{end}",
             self.name, self.tool
         )
     }
@@ -85,7 +134,18 @@ impl Mention {
             Some(rest) => (true, rest),
             None => (false, line.strip_prefix(TERMINAL)?),
         };
-        let (name, command) = rest.strip_suffix(END)?.split_once(READ)?;
+        let rest = if let Some(read) = rest.strip_suffix(END) {
+            read
+        } else {
+            let (read, command) = rest.strip_suffix(REVIEW)?.rsplit_once(SUGGEST)?;
+            let (tool, key) = command.rsplit_once(SEND)?;
+            let _: Uuid = key.parse().ok()?;
+            if !tool.starts_with('`') && !tool.starts_with("PowerShell `& ") {
+                return None;
+            }
+            read
+        };
+        let (name, command) = rest.split_once(READ)?;
         let words = if chat {
             command.strip_suffix(" --limit 5")?
         } else {
@@ -102,6 +162,9 @@ impl Mention {
             name: name.to_owned(),
             target,
             tool: words.strip_suffix(verb)?.to_owned(),
+            // A saved message may still contain a consumed address. Only a
+            // new picker selection can add another one to a live draft.
+            address: None,
         })
     }
 }
@@ -209,6 +272,59 @@ pub(super) fn authored(text: &str) -> &str {
 }
 
 impl Chats {
+    /// Check the actual inbox and queue under the same lock as writers,
+    /// then run the in-memory review or insertion while the grant is valid.
+    /// This neither reconciles a turn nor answers any pending request.
+    pub fn with_idle_contact<T>(
+        &self,
+        id: Uuid,
+        ready: impl FnOnce(&super::Conversation, Option<&str>) -> T,
+    ) -> io::Result<Option<T>> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_err)?;
+        let chat = id.to_string();
+        let pending: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
+             OR EXISTS(SELECT 1 FROM chat_prompts WHERE chat=?1)
+             OR EXISTS(SELECT 1 FROM chat_steers WHERE chat=?1 AND sent=0)
+             OR EXISTS(SELECT 1 FROM chat_asks WHERE chat=?1 AND state IN ('pending','answered'))",
+                [&chat],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if pending {
+            return Ok(None);
+        }
+        // Older question and approval tables are created only when used.
+        for (table, sql) in [
+            (
+                "chat_questions",
+                "SELECT EXISTS(SELECT 1 FROM chat_questions WHERE chat=? AND state IN ('pending','selected','sending'))",
+            ),
+            (
+                "chat_tool_approvals",
+                "SELECT EXISTS(SELECT 1 FROM chat_tool_approvals WHERE chat=? AND status IN ('pending','recorded','writing'))",
+            ),
+        ] {
+            if super::bots::inbox::has(&tx, table)?
+                && tx
+                    .query_row(sql, [&chat], |row| row.get::<_, bool>(0))
+                    .map_err(db_err)?
+            {
+                return Ok(None);
+            }
+        }
+        let info = self.info(id)?;
+        let thread = self.thread(id)?;
+        let result = ready(&info, thread.as_deref());
+        drop(tx);
+        Ok(Some(result))
+    }
+
     /// The end of a message sent now from `workspace`. It refuses one that can no longer be read.
     pub fn mention_notes(
         &self,
@@ -295,6 +411,39 @@ impl Chats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orchestration_contact_preserves_the_read_command_and_supports_older_mentions() {
+        let id = Uuid::new_v4();
+        let mut mentioned = Mention::new("Recipient", Target::Chat(id), "ruca-session").unwrap();
+        let legacy = format!(
+            "{}{}",
+            mentioned.token(),
+            notes(std::slice::from_ref(&mentioned))
+        );
+        assert!(legacy.contains("Read only"));
+        assert_eq!(split(&legacy).1, std::slice::from_ref(&mentioned));
+        let address = Uuid::new_v4();
+        mentioned.address = Some(address);
+        let note = format!(
+            "{}\n\n{}",
+            mentioned.token(),
+            mentioned.note_with(Some("`ruca"))
+        );
+        assert!(mentioned.note_with(None).contains("Read only"));
+        assert!(note.contains(&format!("ruca-session chat history {id} --limit 5")));
+        assert!(note.contains(&format!(
+            "ruca orchestration send --to {address} --message TEXT"
+        )));
+        assert_eq!(shown(&note), mentioned.token());
+        mentioned.address = None;
+        assert_eq!(split(&note).1, [mentioned]);
+        assert!(
+            split(&note.replace(&address.to_string(), "invalid"))
+                .1
+                .is_empty()
+        );
+    }
 
     #[test]
     fn a_message_is_told_apart_from_the_lines_about_what_it_mentions() {
@@ -487,6 +636,94 @@ mod tests {
             let said = ask(target).unwrap_err().to_string();
             assert!(said.starts_with("Nothing was sent: @\"X\""), "{said}");
             assert!(said.contains(why), "{said}");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_installed_draft_program_is_offered_and_powershell_quotes_its_path() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let file = root
+            .path()
+            .canonicalize()?
+            .join("a user's CLI")
+            .join("ruca.exe");
+        assert!(packaged(&file, true).is_none());
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, "placeholder")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+            assert!(packaged(&file, false).is_none());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let command = packaged(&file, true).unwrap();
+        assert!(command.starts_with("PowerShell `& '"));
+        assert!(command.ends_with("/a user''s CLI/ruca.exe'"));
+        let mut target =
+            Mention::new("Test", Target::Chat(Uuid::new_v4()), "ruca-session").unwrap();
+        target.address = Some(Uuid::new_v4());
+        let sent = format!("{}\n\n{}", target.token(), target.note_with(Some(&command)));
+        assert_eq!(shown(&sent), target.token());
+        let old = split(&sent).1;
+        assert!(old[0].address.is_none());
+        assert!(!notes(&old).contains("orchestration send"));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_ui_state_cannot_override_a_busy_chat_or_unanswered_approval() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("profile");
+        let store = crate::Store::at(&profile)?;
+        let chats = store.chats()?;
+        let id = chats.create(root.path(), super::super::Provider::Codex)?;
+        let changed = store.chats()?;
+        let ready = || chats.with_idle_contact(id, |_, _| true);
+        assert_eq!(ready()?, Some(true));
+        changed
+            .db
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS chat_tool_approvals(chat TEXT,status TEXT);
+             CREATE TABLE IF NOT EXISTS chat_questions(chat TEXT,state TEXT);",
+            )
+            .map_err(db_err)?;
+        for (start, stop) in [
+            (
+                "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?1,'run','prompt','running',1)",
+                "DELETE FROM turns WHERE chat=?1",
+            ),
+            (
+                "INSERT INTO chat_steers(id,chat,session,prompt,revision,created,image_ids) VALUES('a',?1,'run','note',1,1,'[]')",
+                "DELETE FROM chat_steers WHERE chat=?1",
+            ),
+            (
+                "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES('ask',?1,'run',1,'Pending','pending')",
+                "DELETE FROM chat_asks WHERE chat=?1",
+            ),
+            (
+                "INSERT INTO chat_questions(chat,state) VALUES(?1,'pending')",
+                "DELETE FROM chat_questions WHERE chat=?1",
+            ),
+            (
+                "INSERT INTO chat_tool_approvals(chat,status) VALUES(?1,'pending')",
+                "DELETE FROM chat_tool_approvals WHERE chat=?1",
+            ),
+        ] {
+            changed
+                .db
+                .execute(start, [id.to_string()])
+                .map_err(db_err)?;
+            assert_eq!(ready()?, None, "{start}");
+            changed.db.execute(stop, [id.to_string()]).map_err(db_err)?;
+            assert_eq!(ready()?, Some(true));
         }
         Ok(())
     }

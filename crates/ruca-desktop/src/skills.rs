@@ -8,6 +8,7 @@ mod own;
 pub(crate) use own::WORDS;
 pub(crate) mod places;
 mod plugin_sources;
+mod transfer;
 
 use crate::Desktop;
 use crate::controls;
@@ -367,6 +368,7 @@ pub(crate) struct Skills {
     picked: Option<BTreeSet<PathBuf>>,
     installs: Option<installs::Installs>,
     ruca: own::OwnSkill,
+    transfer: transfer::Transfer,
     markdown: egui_commonmark::CommonMarkCache,
 }
 
@@ -428,6 +430,7 @@ impl Default for Skills {
             picked: None,
             installs: None,
             ruca: Default::default(),
+            transfer: Default::default(),
             markdown: Default::default(),
         }
     }
@@ -461,6 +464,8 @@ fn workspace_name(path: &Path) -> String {
 enum Action {
     Open,
     Manage,
+    Share,
+    Remove,
 }
 
 /// The actions of a row, as Orca's menu has them.
@@ -471,6 +476,14 @@ fn actions(ui: &mut Ui, skill: &Skill) -> Option<Action> {
     }
     if controls::menu_item(ui, Icon::Skills, "Manage installs").clicked() {
         action = Some(Action::Manage);
+    }
+    if controls::menu_item(ui, Icon::Copy, "Share skill…").clicked() {
+        action = Some(Action::Share);
+    }
+    if skill.plugin.is_none()
+        && controls::menu_item(ui, Icon::named("Trash2"), "Move skill to trash…").clicked()
+    {
+        action = Some(Action::Remove);
     }
     if controls::menu_item(ui, Icon::Folder, "Reveal file").clicked()
         && let Some(folder) = skill.file.parent()
@@ -486,7 +499,11 @@ fn actions(ui: &mut Ui, skill: &Skill) -> Option<Action> {
 impl Skills {
     /// Whether Escape closes something on the page before it leaves the page.
     pub(crate) fn owns_escape(&self) -> bool {
-        self.open.is_some() || self.picked.is_some() || self.installs.is_some() || self.ruca.open
+        self.open.is_some()
+            || self.picked.is_some()
+            || self.installs.is_some()
+            || self.ruca.open
+            || self.transfer.opened()
     }
 
     /// Takes a finished scan, and starts one when the list is stale.
@@ -536,6 +553,16 @@ impl Skills {
 }
 
 impl Desktop {
+    pub(crate) fn review_shared_skill(&mut self, data: &str) {
+        if self.skills.owns_escape() {
+            self.error = Some("Close the current skills dialog first.".into());
+        } else if let Err(error) = self.skills.transfer.read_link(data) {
+            self.error = Some(error.to_string());
+        } else {
+            self.page = crate::Page::Skills;
+        }
+    }
+
     pub(crate) fn skills_page(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         let workspace = self.workspace.clone();
@@ -829,6 +856,12 @@ impl Desktop {
                     });
             });
         match chosen {
+            Some((action @ (Action::Share | Action::Remove), chosen)) => {
+                if let Some(skill) = chosen.first() {
+                    page.transfer
+                        .read(ui.ctx(), skill, targets, matches!(action, Action::Remove));
+                }
+            }
             Some((Action::Open, chosen)) => page.open = chosen.first().map(|s| s.file.clone()),
             Some((Action::Manage, chosen)) => {
                 page.installs = Some(installs::Installs::new(
@@ -867,6 +900,7 @@ impl Desktop {
             Some(installs::Outcome::Close) => page.installs = None,
             Some(installs::Outcome::Open) | None => {}
         }
+        refresh |= page.transfer.show(ui.ctx(), targets, &self.bin);
         let done = page.ruca.show(ui.ctx(), targets, seen, &mut page.markdown);
         if let Some((place, now)) = done {
             // At once, also if the folders take long to be read again.

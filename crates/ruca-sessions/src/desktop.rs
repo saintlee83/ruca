@@ -36,6 +36,11 @@ pub const WINDOW: &str = "window";
 pub enum Command {
     /// Bring a hidden or minimized window back without the focus.
     Show,
+    /// Ask the current window to review a one-use mention address.
+    ProposeDraft {
+        to: Uuid,
+        message: String,
+    },
     OpenFile {
         worktree: PathBuf,
         path: PathBuf,
@@ -122,6 +127,24 @@ pub struct Listed {
 }
 
 pub type Reply = Result<Done, String>;
+
+/// A local draft request carries only short, explicit text. Reject control
+/// sequences and payloads that could be mistaken for attachment records.
+pub fn check_draft(message: &str) -> io::Result<()> {
+    if message.trim().is_empty()
+        || message.len() > 8192
+        || message
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        || !crate::chat::files::split(message).1.is_empty()
+        || !crate::chat::mentions::split(message).1.is_empty()
+    {
+        return Err(crate::invalid(
+            "Use plain message text up to 8 KiB, without control characters or Ruca attachments.",
+        ));
+    }
+    Ok(())
+}
 
 /// The profile's request folder and the lock its window holds, made when missing.
 pub fn prepare(profile: &Path) -> io::Result<(PathBuf, fs::File)> {

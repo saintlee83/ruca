@@ -3,7 +3,7 @@ mod gh_login;
 mod gh_selection;
 pub mod gh_sign_in;
 #[cfg(windows)]
-mod others;
+pub(crate) mod others;
 use crate::{Project, ProjectKind, Store, git, invalid, project_index, workspaces};
 pub use gh_login::GhLogin;
 pub use gh_selection::GhLoginChoices;
@@ -518,20 +518,66 @@ pub(crate) fn selected_with_name(
     service: Service,
     path: &Path,
 ) -> io::Result<Option<(String, References)>> {
-    let catalog = Store::open_default()?.catalog()?;
-    let Some(accounts) = catalog.accounts.get(&service) else {
-        return Ok(None);
-    };
-    let name = accounts
-        .repository_selection(path, &catalog.projects)?
-        .or(accounts.selected.as_ref());
-    let Some(name) = name else { return Ok(None) };
-    let refs = accounts
-        .names
-        .get(name)
-        .ok_or_else(|| invalid("Selected account no longer exists"))?;
-    refs.validate(service)?;
-    Ok(Some((name.clone(), refs.clone())))
+    Store::open_default()?.selected_with_name(service, path)
+}
+
+impl Store {
+    fn selected_with_name(
+        &self,
+        service: Service,
+        path: &Path,
+    ) -> io::Result<Option<(String, References)>> {
+        let catalog = self.catalog()?;
+        let Some(accounts) = catalog.accounts.get(&service) else {
+            return Ok(None);
+        };
+        let name = accounts
+            .repository_selection(path, &catalog.projects)?
+            .or(accounts.selected.as_ref());
+        let Some(name) = name else { return Ok(None) };
+        let refs = accounts
+            .names
+            .get(name)
+            .ok_or_else(|| invalid("Selected account no longer exists"))?;
+        refs.validate(service)?;
+        Ok(Some((name.clone(), refs.clone())))
+    }
+
+    /// The selected account name and a fingerprint of the references the user
+    /// reviewed. This reads neither credentials nor remote services. A changed
+    /// origin invalidates an earlier decision to share project task titles.
+    pub fn task_account(&self, service: Service, path: &Path) -> io::Result<(String, [u8; 32])> {
+        use sha2::{Digest, Sha256};
+        let (name, refs) = self
+            .selected_with_name(service, path)?
+            .ok_or_else(|| invalid("Select a named account in Settings → Integrations first."))?;
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&(service, &name, &refs))?);
+        // Jira can identify a different site or owner under the exact same
+        // variable names. Include those resolved identifiers, never a token.
+        if service == Service::Jira {
+            for key in [&refs.site_env, &refs.email_env, &refs.cloud_id_env] {
+                let value = key.as_deref().map(required).transpose()?;
+                hash.update(serde_json::to_vec(&value)?);
+            }
+        }
+        if service == Service::Linear {
+            let grant = self.catalog()?.linear_grant_ids.get(&name).copied();
+            hash.update(serde_json::to_vec(&grant)?);
+        }
+        if matches!(service, Service::Github | Service::Gitlab) {
+            let origin = git::git(&crate::canonical_path(path)?)
+                .args(["remote", "get-url", "--all", "origin"])
+                .output()?;
+            if !origin.status.success() || origin.stdout.is_empty() {
+                return Err(invalid(
+                    "This workspace needs a Git origin to read its tasks.",
+                ));
+            }
+            hash.update(&origin.stdout);
+        }
+        Ok((name, hash.finalize().into()))
+    }
 }
 
 pub(crate) fn required(key: &str) -> io::Result<String> {

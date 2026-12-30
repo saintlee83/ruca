@@ -53,6 +53,7 @@ fn a_test_cannot_reach_the_real_config() {
         ".claude/.claude.json",
         ".claude.json",
         ".codex/config.toml",
+        ".codex/hooks.json",
         ".copilot/hooks/ruca.json",
         ".gemini/settings.json",
     ] {
@@ -60,8 +61,8 @@ fn a_test_cannot_reach_the_real_config() {
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{path}");
     }
     let mut hooks = Hooks::default();
-    hooks.start([true; 3], Path::new("/nonexistent"));
-    assert_eq!(hooks.roots, [None, None, None]);
+    hooks.start([true; 4], Path::new("/nonexistent"));
+    assert_eq!(hooks.roots, [None, None, None, None]);
 }
 
 type Window = egui_kittest::Harness<'static, Desktop>;
@@ -144,11 +145,11 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     assert_eq!(installed(&config)?.len(), CLAUDE_EVENTS.len());
     // Closed before the removal: the next start makes up for it, and only then.
     let mut next = Hooks::default();
-    next.start([false; 3], h.state().store.profile_dir());
-    assert_eq!(next.applied, [None; 3]);
+    next.start([false; 4], h.state().store.profile_dir());
+    assert_eq!(next.applied, [None, None, None, Some(false)]);
     // While another agent has its hooks, one that is hidden may be in use by another profile.
-    next.start([false, true, false], h.state().store.profile_dir());
-    assert_eq!(next.applied, [Some(false), None, Some(false)]);
+    next.start([false, true, false, false], h.state().store.profile_dir());
+    assert_eq!(next.applied, [Some(false), None, Some(false), Some(false)]);
     // An agent hidden from Ruca has none, as in Orca.
     let app = h.state_mut();
     app.agent_preferences
@@ -162,8 +163,8 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
         .insert(OPENCODE.into());
     settle(&mut h);
     assert!(!plugin.exists());
-    next.start([false; 3], h.state().store.profile_dir());
-    assert_eq!(next.applied, [Some(false); 3]);
+    next.start([false; 4], h.state().store.profile_dir());
+    assert_eq!(next.applied, [Some(false); 4]);
     Ok(())
 }
 
@@ -179,7 +180,7 @@ fn copilot_and_gemini_follow_the_setting_and_not_each_other() -> io::Result<()> 
     app.page = crate::Page::Settings;
     app.settings_pane = Pane::Agents;
     app.installed_agents.clear();
-    app.agent_hooks.roots = ["claude", "copilot", "gemini"].map(|name| Some(folder(name)));
+    app.agent_hooks.roots = ["claude", "copilot", "gemini", "codex"].map(|name| Some(folder(name)));
     // Neither is started to ask for its version.
     for agent in [COPILOT, GEMINI] {
         let path = "/nonexistent/agent".to_owned();

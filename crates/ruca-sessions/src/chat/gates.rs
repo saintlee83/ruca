@@ -8,6 +8,32 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
         parent TEXT,question TEXT NOT NULL,choices TEXT NOT NULL,created INTEGER NOT NULL,deadline INTEGER,status TEXT NOT NULL,
         resolution TEXT,chat TEXT UNIQUE,turn INTEGER UNIQUE);CREATE INDEX IF NOT EXISTS bot_gate_pages ON bot_gates(bot,seq);")
 }
+/// What a desktop approval would authorize. Keep values out of the link, and bind the review
+/// to the complete tool definitions, including argument order and environment references.
+#[derive(PartialEq, Eq)]
+pub struct ReviewedBot {
+    pub target: schedule::local::BotTarget,
+    pub tools: Vec<bots::own_tools::Tool>,
+    pub skills: Vec<String>,
+    pub folders: Vec<PathBuf>,
+    pub settings: bots::settings::Settings,
+    pub paused: bool,
+}
+
+impl Chats {
+    pub fn review_gate_bot(&self, id: Uuid) -> io::Result<ReviewedBot> {
+        let bot = self.bot(id)?;
+        Ok(ReviewedBot {
+            target: schedule::local::BotTarget::capture(&bot)?,
+            tools: self.bot_tools(id)?,
+            skills: self.bot_skill_names(id)?,
+            folders: self.linked_skill_folders(None, Some(id))?,
+            settings: bot.settings,
+            paused: bot.paused,
+        })
+    }
+}
+
 #[derive(Copy, Clone, clap::ValueEnum)]
 pub enum Status {
     Pending,
@@ -231,10 +257,34 @@ impl Chats {
         choice: Option<&str>,
         worker: &Path,
     ) -> io::Result<Detail> {
+        self.resolve_reviewed_gate(bot, id, choice, worker, None)
+    }
+
+    /// Resolve a gate from a desktop review, keeping the same bot and task in the transaction.
+    pub fn resolve_reviewed_gate(
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        choice: Option<&str>,
+        worker: &Path,
+        reviewed: Option<(&ReviewedBot, &Detail)>,
+    ) -> io::Result<Detail> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         self.expire_gates(bot)?;
         let detail = self.gate_record(bot, id)?;
+        if let Some((target, read)) = reviewed
+            && (self.review_gate_bot(bot)? != *target
+                || read.gate.id != detail.gate.id
+                || read.gate.question != detail.gate.question
+                || read.gate.parent != detail.gate.parent
+                || read.gate.expires_at_ms != detail.gate.expires_at_ms
+                || read.gate.sequence != detail.gate.sequence
+                || read.saved_prompts != detail.saved_prompts
+                || detail.gate.status != "pending")
+        {
+            return Err(invalid("The bot or its request changed. Review it again."));
+        }
         match detail.gate.status.as_str() {
             "timeout" => {
                 tx.commit().map_err(db_err)?;

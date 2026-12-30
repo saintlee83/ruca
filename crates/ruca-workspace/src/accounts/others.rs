@@ -40,7 +40,7 @@ const WRITE: u32 = GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA;
 /// Whether only this user, the administrators and Windows itself can put something else in the
 /// place of `path`, change it or add something beside it. It need not exist, but has no links on
 /// the way. What cannot be read counts as open.
-pub(super) fn guarded(path: &Path) -> bool {
+pub(crate) fn guarded(path: &Path) -> bool {
     let Ok(user) = user() else {
         return false;
     };
@@ -52,6 +52,22 @@ pub(super) fn guarded(path: &Path) -> bool {
             list => list.is_ok_and(|list| only_for(&list, &user, rights).unwrap_or(false)),
         }
     })
+}
+
+/// Check the handle already opened by the snapshot worker, not a second
+/// object that might have replaced it. Private files must not expose data.
+pub(crate) fn protected(file: &std::fs::File, private: bool) -> io::Result<bool> {
+    use windows_sys::Win32::{Foundation::GENERIC_READ, Storage::FileSystem::FILE_READ_DATA};
+    let read = if private {
+        GENERIC_READ | FILE_READ_DATA
+    } else {
+        0
+    };
+    only_for(
+        &security_descriptor(file)?,
+        &user()?,
+        REPLACE | WRITE | read,
+    )
 }
 
 /// The owner and access list of a file, a folder or a link itself.

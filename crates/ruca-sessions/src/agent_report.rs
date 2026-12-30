@@ -4,10 +4,9 @@
 //! names the conversation the agent has open.
 //!
 //! OpenCode writes the same line from a plugin, which it is told of in the session's
-//! environment, and keeps the second file in step with the page the user has open. Codex says it
-//! to its terminal: see [`from_terminal`]. Its conversation is not known: Codex 0.180.0 says only
-//! its state there, and its hooks tell of `/new` and `/resume` only once the next prompt is sent.
-//! Gemini's hooks do not tell of its `/resume` before that either.
+//! environment, and keeps the second file in step with the page the user has open. Codex says its
+//! state to the terminal: see [`from_terminal`]. Its optional hooks supply the session ID. Neither
+//! Codex nor Gemini always reports a change of session before the next prompt.
 
 use crate::{Session, chat::Provider, owner_directory, private, resources};
 use std::{
@@ -21,7 +20,7 @@ use std::{
 use uuid::Uuid;
 
 /// The agents whose hooks report.
-pub const AGENTS: &[&str] = &["claude", "copilot", "gemini", OPENCODE];
+pub const AGENTS: &[&str] = &["claude", "copilot", "gemini", OPENCODE, TERMINAL_AGENT];
 pub const OPENCODE: &str = "opencode";
 
 const SCRIPTS: &str = "agent-hooks";
@@ -52,7 +51,7 @@ const STATUS: &str = r#"#!/bin/sh
 # always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"session(_id|Id)": *"[0-9a-fA-F-]{36}"|"agent_id":|"agentId":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
+found=$(LC_ALL=C command -p grep -oE '"session(_id|Id)": *"[0-9a-fA-F-]{36}"|"agent_id":|"agentId":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *(true|false)|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
@@ -73,7 +72,8 @@ case $found in
     ;;
   *StopFailure*) [ "$state" = done ] && state=failed ;;
   *'"type":"subagent"'*) [ "$state" = done ] && state=working ;;
-  *'"recoverable"'*) [ "$1 $state" = 'copilot done' ] && state=working ;;
+  *'"recoverable":'*false*) [ "$1 $state" = 'copilot done' ] && state=failed ;;
+  *'"recoverable":'*true*) [ "$1 $state" = 'copilot done' ] && state=working ;;
 esac
 # First, so that whoever reads the report finds the conversation it is of.
 case $found in
@@ -138,22 +138,21 @@ pub fn has_script(profile: &Path) -> bool {
 }
 
 /// Why Ruca cannot follow this agent in a terminal.
-pub(crate) const UNTOLD: &str =
-    "Ruca runs an automation in a terminal only with Claude Code, Codex or OpenCode.";
+pub(crate) const UNTOLD: &str = "This agent does not report terminal runs to Ruca.";
 
 /// Whether this agent says its state in a terminal reliably enough for an automation to wait
 /// for its end. Tried live with Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6. OpenCode 2
-/// has the same name here and was not tried: should it not load the plugin, its runs ask for the
-/// user and are given up after six hours. Other agents, untried too, do not belong here.
+/// has the same name here. Copilot and Gemini use their status hooks. A run whose
+/// agent never reports asks for the user and is given up after six hours.
 pub(crate) fn tells(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "opencode")
+    AGENTS.contains(&agent)
 }
 
 /// Why nobody would hear in this profile that the agent is done in a terminal, if so.
 pub fn unavailable(profile: &Path, provider: Provider) -> Option<&'static str> {
     let agent = provider.name();
     let silent = match agent {
-        "claude" => !has_script(profile),
+        "claude" | "copilot" | "gemini" => !has_script(profile),
         "opencode" => !profile.join(SCRIPTS).join(PLUGIN_CONFIG).exists(),
         _ => false,
     };
@@ -375,7 +374,19 @@ impl Reports {
     /// Looks for a report of `session`. When one came in, tells whether it is news, and not
     /// from before this window followed the session.
     pub fn poll(&mut self, session: &Session) -> Option<bool> {
-        let fresh = self.take(session);
+        self.poll_with_codex_threads(session, false)
+    }
+
+    /// A Codex hook can be shared by several profiles. Only open its ID
+    /// file on behalf of a profile that asked to follow Codex conversations.
+    pub fn poll_with_codex_threads(&mut self, session: &Session, codex: bool) -> Option<bool> {
+        if !codex
+            && let Some(report) = &mut self.current
+            && report.agent == TERMINAL_AGENT
+        {
+            report.conversation = None;
+        }
+        let fresh = self.take(session, codex);
         // Killed, or gone without a word.
         if let Some(report) = &self.current
             && self.above(report.pid).is_none()
@@ -385,14 +396,15 @@ impl Reports {
         }
         // Its state stays the same when the user goes to another page.
         if let Some(report) = &mut self.current
-            && report.agent == OPENCODE
+            && (report.agent == OPENCODE
+                || (codex && report.agent == TERMINAL_AGENT && report.conversation.is_none()))
         {
             report.conversation = conversation(&session.directory, report);
         }
         fresh
     }
 
-    fn take(&mut self, session: &Session) -> Option<bool> {
+    fn take(&mut self, session: &Session, codex: bool) -> Option<bool> {
         // Refuses a link, a pipe and a file others can write.
         let file = private::ownership_file(&session.directory.join(REPORT), false).ok()?;
         let at = file.metadata().and_then(|meta| meta.modified()).ok()?;
@@ -419,9 +431,14 @@ impl Reports {
             return None;
         }
         // Another agent, or the next hook, can be writing there right now.
-        let known = self.current.take().filter(|c| c.pid == report.pid);
-        report.conversation = conversation(&session.directory, &report)
-            .or_else(|| known.and_then(|c| c.conversation));
+        let known = self
+            .current
+            .take()
+            .filter(|c| c.pid == report.pid && c.agent == report.agent);
+        if report.agent != TERMINAL_AGENT || codex {
+            report.conversation = conversation(&session.directory, &report)
+                .or_else(|| known.and_then(|c| c.conversation));
+        }
         self.current = Some(report);
         Some(at >= self.opened)
     }

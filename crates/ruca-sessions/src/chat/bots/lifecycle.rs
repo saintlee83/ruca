@@ -234,7 +234,11 @@ impl Chats {
             return Ok(false);
         }
         let profile = self.bot(id)?;
-        let unused = empty(&tx, id)? && self.bot_skill_names(id)?.is_empty();
+        let managed = self.managed_skills(id)?;
+        let unused = empty(&tx, id)?
+            && managed
+                .as_ref()
+                .is_none_or(|version| version.names.is_empty());
         if profile.role.revision()? != revision || !unused {
             return Err(invalid(
                 "Review the current role and remove only an unused bot",
@@ -253,8 +257,7 @@ impl Chats {
             return Err(invalid("The bot registration changed"));
         }
         // What is left of skills it had once.
-        self.drop_bot_skills(id)?;
-        tx.commit().map_err(db_err)?;
+        self.commit_without_skills(id, managed.as_ref(), || tx.commit().map_err(db_err))?;
         Ok(true)
     }
 }

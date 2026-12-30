@@ -342,6 +342,28 @@ fn a_session_of_copilot_has_its_steps_without_those_of_its_subagents() {
 }
 
 #[test]
+fn a_copilot_tool_keeps_its_server_and_the_arguments_from_the_opening_message() {
+    let turns = of(
+        Provider::Copilot,
+        &[
+            json!({"type":"user.message","data":{"content":"Find a match"}}),
+            json!({"type":"assistant.message","data":{"toolRequests":[
+                {"toolCallId":"1","name":"my__tools-find_issues","arguments":{"query":"term"}}
+            ]}}),
+            json!({"type":"tool.execution_start","data":{"toolCallId":"1","toolName":"my__tools-find_issues",
+                "mcpServerName":"My server","mcpConfigServerName":"my__tools","mcpToolName":"find_issues"}}),
+            json!({"type":"tool.execution_complete","data":{"toolCallId":"1","success":true,
+                "result":{"content":"seen"}}}),
+        ],
+    ).turns(false);
+    assert_eq!(turns[0].steps.len(), 1);
+    let step = &turns[0].steps[0];
+    assert_eq!(step.mcp(), Some(("my__tools", "find_issues")));
+    assert_eq!(step.target, "term");
+    assert_eq!(step.output.as_deref(), Some("seen"));
+}
+
+#[test]
 fn a_session_of_opencode_has_its_steps_and_errors() {
     let message = |role: &str, at: u64, more: Value| {
         let mut message = json!({"role":role,"time":{"created":at}});
@@ -385,4 +407,162 @@ fn a_session_of_opencode_has_its_steps_and_errors() {
     );
     assert_eq!((turns[0].number, turns[0].created_ms), (1000, 1000));
     assert_eq!(turns[1].error.as_deref(), Some("overloaded"));
+}
+
+#[test]
+fn codex_response_items_fill_an_older_log_until_the_conversation_events_arrive() {
+    let item = |role: &str, content: Value| {
+        json!({
+            "type":"response_item",
+            "payload":{"type":"message","role":role,"content":content}
+        })
+    };
+    let event = |payload: Value| json!({"type":"event_msg","payload":payload});
+    let mut turns = CliTurns::new(Provider::Codex);
+    turns.record(json!({"type":"session_meta","payload":{"source":"cli"}}));
+    turns.record(item("developer", json!("internal instructions")));
+    turns.record(item(
+        "user",
+        json!("<environment_context>internal</environment_context>"),
+    ));
+    assert!(turns.turns(false).is_empty());
+    turns.record(event(json!({"type":"task_started","turn_id":"a"})));
+    turns.record(item(
+        "user",
+        json!([{"type":"input_text","text":"# Editor\n## My request for Codex:\n보여 줘"}]),
+    ));
+    turns.record(item(
+        "assistant",
+        json!([
+            {"type":"output_text","text":"Here it is"},
+            {"type":"reasoning","text":"not to show"},
+            {"type":"text","thought":true,"text":"not to show"}
+        ]),
+    ));
+    let shown = turns.turns(true);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].prompt, "보여 줘");
+    assert_eq!(shown[0].answer, "Here it is");
+    assert_eq!(shown[0].state, "running");
+    // The event stream is authoritative once available. Mirrored response
+    // items should then neither duplicate messages nor resurrect a rollback.
+    turns.record(event(json!({"type":"user_message","message":"보여 줘"})));
+    turns.record(event(
+        json!({"type":"agent_message","message":"Answer from the event"}),
+    ));
+    turns.record(item("assistant", json!("Answer from the event")));
+    turns.record(event(json!({"type":"task_complete","turn_id":"a"})));
+    let shown = turns.turns(true);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].prompt, "보여 줘");
+    assert_eq!(shown[0].answer, "Answer from the event");
+    assert_eq!(shown[0].state, "completed");
+    turns.record(event(json!({"type":"thread_rolled_back","num_turns":1})));
+    assert!(turns.turns(false).is_empty());
+
+    turns.restart();
+    turns.record(item("user", json!("First question")));
+    assert_eq!(prompts(&turns), ["First question"]);
+    turns.restart();
+    turns.record(json!({"type":"session_meta","payload":{"history_mode":"paginated"}}));
+    turns.record(item("user", json!("not part of the event history")));
+    assert!(turns.turns(false).is_empty());
+}
+
+#[test]
+fn a_codex_log_with_only_response_items_obeys_the_same_page_limit_and_rollbacks() {
+    let mut turns = CliTurns::new(Provider::Codex);
+    for i in 0..=KEPT {
+        for role in ["user", "assistant"] {
+            turns.record(json!({"type":"response_item","payload":{
+                "type":"message","role":role,"content":format!("{role}-{i}"),
+            }}));
+        }
+    }
+    assert!(turns.earlier());
+    let shown = turns.turns(false);
+    assert_eq!(shown.len(), KEPT);
+    assert_eq!(shown[0].prompt, "user-1");
+    assert!(shown.iter().all(|turn| turn.state == "completed"));
+    assert_eq!(shown.last().unwrap().answer, format!("assistant-{KEPT}"));
+    turns.record(json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":2}}));
+    assert_eq!(turns.turns(false).len(), KEPT - 2);
+    turns.restart();
+    assert!(!turns.earlier());
+    assert!(turns.turns(false).is_empty());
+    turns.skip();
+    assert!(turns.earlier());
+}
+
+#[test]
+fn starting_a_new_codex_task_preserves_legacy_answers_even_after_a_rollback() {
+    let mut turns = CliTurns::new(Provider::Codex);
+    let event = |payload: Value| json!({"type":"event_msg","payload":payload});
+    for (role, text) in [("user", "Before"), ("assistant", "Answer one")] {
+        turns.record(
+            json!({"type":"response_item","payload":{"type":"message","role":role,"content":text}}),
+        );
+    }
+    let original = turns.turns(false)[0].session;
+    turns.record(event(json!({"type":"task_started","turn_id":"second"})));
+    turns.record(event(json!({"type":"user_message","message":"After"})));
+    turns.record(event(
+        json!({"type":"agent_message","message":"Answer two"}),
+    ));
+    turns.record(event(json!({"type":"turn_aborted","turn_id":"second"})));
+    let page = turns.turns(false);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].session, original);
+    assert_eq!(
+        (&*page[0].answer, &*page[0].state),
+        ("Answer one", "completed")
+    );
+    assert_eq!(
+        (&*page[1].prompt, &*page[1].state),
+        ("After", "interrupted")
+    );
+    turns.record(event(json!({"type":"thread_rolled_back","num_turns":1})));
+    assert_eq!(prompts(&turns), ["Before"]);
+}
+
+#[test]
+fn a_mixed_codex_input_keeps_the_question_and_discards_only_context_blocks() {
+    let mut turns = CliTurns::new(Provider::Codex);
+    turns.record(
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+            {"type":"input_text","text":"<environment_context>private</environment_context>"},
+            {"type":"input_text","text":"첫 질문"},
+            {"type":"input_text","text":"<user_instructions>private</user_instructions>"},
+            {"type":"input_text","text":"두 번째 줄"},
+            {"type":"input_text","thought":true,"text":"private"}
+        ]}}),
+    );
+    assert_eq!(prompts(&turns), ["첫 질문\n두 번째 줄"]);
+}
+
+#[test]
+fn codex_merges_a_timestamped_mirror_but_keeps_a_real_repeat_and_rolls_back_once() {
+    let first = "2026-01-02T03:04:00Z";
+    let later = "2026-01-02T03:05:00Z";
+    for (when, count) in [(first, 1), (later, 2)] {
+        let mut turns = CliTurns::new(Provider::Codex);
+        for (role, body) in [("user", "Again"), ("assistant", "Done")] {
+            turns.record(json!({"type":"response_item","timestamp":first,
+                "payload":{"type":"message","role":role,"content":body}}));
+        }
+        for (kind, body) in [("user_message", "Again"), ("agent_message", "Done")] {
+            turns.record(json!({"type":"event_msg","timestamp":when,
+                "payload":{"type":kind,"message":body}}));
+        }
+        let page = turns.turns(false);
+        assert_eq!(page.len(), count);
+        assert!(
+            page.iter()
+                .all(|t| t.prompt == "Again" && t.answer == "Done" && t.state == "completed")
+        );
+        turns.record(
+            json!({"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}),
+        );
+        assert_eq!(turns.turns(false).len(), count - 1);
+    }
 }

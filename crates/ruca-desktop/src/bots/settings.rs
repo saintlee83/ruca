@@ -3,6 +3,34 @@ use crate::settings::{card, group, group_with, quiet, row};
 use eframe::egui::{self, RichText, Ui};
 
 impl Desktop {
+    /// A sign-in must stay visible to its owner while the provider runs.
+    pub(crate) fn follow_bot_sign_ins(&mut self, ctx: &egui::Context) {
+        let visible = self.page == crate::Page::Settings
+            && self.settings_pane == crate::settings::Pane::Bots
+            && self.settings_project.is_none()
+            && !ctx.input(|i| i.viewport().close_requested());
+        let list = &mut self.bot_list;
+        for (id, tools) in &mut list.panel.tools {
+            if tools.sign_in_active()
+                && (!visible || !tools.open || !list.rows.iter().any(|row| row.bot.id == *id))
+            {
+                tools.hide_sign_in(ctx);
+            }
+        }
+    }
+
+    /// Cancel all attempts first, then share one deadline across the window.
+    pub(crate) fn finish_bot_sign_ins(&mut self) {
+        let tools = &mut self.bot_list.panel.tools;
+        for view in tools.values_mut() {
+            view.stop_sign_in();
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        for view in tools.values_mut() {
+            view.settle_sign_in(until);
+        }
+    }
+
     pub(crate) fn bot_settings(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         self.bot_list.refresh(ui.ctx(), &self.sessions);
@@ -146,6 +174,7 @@ impl Desktop {
                         if controls::ghost_button(ui, true, label).clicked() {
                             if tools.open {
                                 tools.open = false;
+                                tools.hide_sign_in(ui.ctx());
                             } else {
                                 tools.show(ui.ctx(), &self.sessions, bot);
                             }

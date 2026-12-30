@@ -27,7 +27,7 @@ pub struct Role {
 }
 
 impl Role {
-    pub(super) fn validate(&mut self) -> io::Result<()> {
+    pub fn validate(&mut self) -> io::Result<()> {
         fn line(value: &mut String, max: usize) -> io::Result<()> {
             *value = value.trim().to_owned();
             if value.is_empty()

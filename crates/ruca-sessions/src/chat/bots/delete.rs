@@ -32,6 +32,11 @@ pub struct Contents {
     pub automations: u64,
     pub groups: u64,
     pub skills: u64,
+    pub tool_and_skill_names: Vec<String>,
+    managed: Option<ruca_workspace::skill_copy::FolderVersion>,
+    /// Names, sizes and IDs of saved copies and of attachments in the
+    /// empty chats being removed. The private snapshot also binds revisions.
+    pub saved_copies: Vec<String>,
 }
 
 pub(in crate::chat) const CHATS: &str =
@@ -50,6 +55,10 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_schedule_chats", "chat", CHATS),
     ("bot_schedule_chats", "schedule", SCHEDULES),
     ("bot_look_reads", "run", CHATS),
+    ("bot_look_sources", "schedule", SCHEDULES),
+    ("schedule_copy_reviews", "run", CHATS),
+    ("schedule_copy_destinations", "schedule", SCHEDULES),
+    ("schedule_terminal_roles", "schedule", SCHEDULES),
     ("scheduled_work", "chat", CHATS),
     ("scheduled_work", "schedule", REMOVED_RUNS),
     ("schedule_run_options", "chat", CHATS),
@@ -88,6 +97,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_look_focus", "bot", "(?1)"),
     ("bot_settings", "bot", "(?1)"),
     ("bot_tools", "bot", "(?1)"),
+    ("bot_skill_projects", "bot", "(?1)"),
     ("bot_tidy_ups", "bot", "(?1)"),
     ("bot_chat_seen", "bot", "(?1)"),
     ("bot_board_seen", "bot", "(?1)"),
@@ -104,9 +114,97 @@ pub(in crate::chat) fn count(db: &Connection, sql: &str, key: &str) -> io::Resul
     db.query_row(sql, [key], |r| r.get(0)).map_err(db_err)
 }
 
-fn contents(db: &Connection, bot: &Bot, skills: Vec<String>) -> io::Result<Contents> {
+/// A reassigned item follows its current owner. Its old events can remain
+/// as history after leaving the board, but no saved file is orphaned.
+const SAVED_COPIES: &str =
+    "(kind='schedule' AND owner IN (SELECT id FROM bot_schedules WHERE bot=?1))
+    OR (kind='item' AND owner IN (SELECT e.request FROM bot_item_events e
+        JOIN bot_items i ON i.number=e.item WHERE i.bot=?1))";
+
+/// Empty chats lose all their uploads, including unfinished ones. A chat
+/// with turns survives as an independent conversation. Its history files
+/// must stay out of this list. Compare every field again under the writer
+/// lock, including partial upload progress and completion.
+fn reviewed_files(db: &Connection, key: &str) -> io::Result<(Vec<String>, Vec<String>)> {
+    let mut query = db
+        .prepare(&format!(
+            "SELECT id,name,length(body),length(body),1,
+                json_array(kind,owner,id,name,length(body),hex(sha))
+         FROM owner_file_copies WHERE {SAVED_COPIES}
+         UNION ALL
+         SELECT a.id,a.name,a.size,a.received,a.ready,
+                json_array('chat',a.chat,a.id,a.name,a.size,a.received,a.ready,a.sha,a.updated)
+         FROM chat_attachments a WHERE a.chat IN {CHATS}
+            AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.chat=a.chat)
+         ORDER BY 6"
+        ))
+        .map_err(db_err)?;
+    let rows = query
+        .query_map([key], |row| {
+            let id: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let size: u64 = row.get(2)?;
+            let received: u64 = row.get(3)?;
+            let complete: bool = row.get(4)?;
+            let revision: String = row.get(5)?;
+            let status = if complete {
+                format!("{size} bytes")
+            } else {
+                format!("{received} of {size} bytes uploaded")
+            };
+            Ok((revision, format!("{name} · {status} · {id}")))
+        })
+        .map_err(db_err)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map(|files| files.into_iter().unzip())
+        .map_err(db_err)
+}
+
+fn contents(
+    db: &Connection,
+    bot: &Bot,
+    managed: Option<ruca_workspace::skill_copy::FolderVersion>,
+) -> io::Result<Contents> {
     let key = bot.id.to_string();
-    let mut named = vec![skills];
+    let (copy_ids, saved_copies) = reviewed_files(db, &key)?;
+    let skills = managed
+        .as_ref()
+        .map(|folder| folder.names.clone())
+        .unwrap_or_default();
+    let mut tool_and_skill_names = skills
+        .iter()
+        .map(|name| format!("Skill · {name}"))
+        .collect::<Vec<_>>();
+    let mut revisions = vec![];
+    let mut tools = db
+        .prepare("SELECT name,server FROM bot_tools WHERE bot=? ORDER BY name")
+        .map_err(db_err)?;
+    let rows = tools
+        .query_map([&key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(db_err)?;
+    for row in rows {
+        let (name, server) = row.map_err(db_err)?;
+        tool_and_skill_names.push(format!("Tool · {name}"));
+        let data = serde_json::to_vec(&(name, server))?;
+        revisions.push(hex::encode(ring::digest::digest(
+            &ring::digest::SHA256,
+            &data,
+        )));
+    }
+    let linked = groups::ids(
+        db,
+        "SELECT hex(project) FROM bot_skill_projects WHERE bot=?1 ORDER BY 1",
+        &key,
+    )?;
+    if !linked.is_empty() {
+        tool_and_skill_names.push(format!(
+            "Linked skill projects · {} (source files stay in place)",
+            linked.len()
+        ));
+    }
+    let mut named = vec![skills, copy_ids, revisions, linked];
     let mut count = |sql: &str| -> io::Result<u64> {
         let found = groups::ids(db, &format!("{sql} ORDER BY 1"), &key)?;
         let count = found.len() as u64;
@@ -134,6 +232,8 @@ fn contents(db: &Connection, bot: &Bot, skills: Vec<String>) -> io::Result<Conte
         )?,
         groups: count("SELECT g FROM bot_group_members WHERE bot=?1")?,
         skills: named[0].len() as u64,
+        tool_and_skill_names,managed,
+        saved_copies,
     };
     contents.named = named;
     Ok(contents)
@@ -326,7 +426,7 @@ impl Chats {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let bot = self.bot(id)?;
         refuse(&tx, &key)?;
-        contents(&tx, &bot, self.bot_skill_names(id)?)
+        contents(&tx, &bot, self.managed_skills(id)?)
     }
 
     /// Returns its chats that had no message and are gone, with their folders.
@@ -337,7 +437,7 @@ impl Chats {
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let bot = self.bot(id)?;
         refuse(&tx, &key)?;
-        if contents(&tx, &bot, self.bot_skill_names(id)?)? != *shown {
+        if contents(&tx, &bot, self.managed_skills(id)?)? != *shown {
             return Err(invalid(
                 "This bot changed since you were asked and was not deleted. Check it again.",
             ));
@@ -380,6 +480,11 @@ impl Chats {
             [&key],
         )
         .map_err(db_err)?;
+        tx.execute(
+            &format!("DELETE FROM owner_file_copies WHERE {SAVED_COPIES}"),
+            [&key],
+        )
+        .map_err(db_err)?;
         for (table, column, what) in GOES {
             if inbox::has(&tx, table)? {
                 tx.execute(
@@ -417,9 +522,7 @@ impl Chats {
         .map_err(db_err)?;
         tx.execute("DELETE FROM bots WHERE id=?", [&key])
             .map_err(db_err)?;
-        // Once the bot is gone, nothing would lead to them any more.
-        self.drop_bot_skills(id)?;
-        tx.commit().map_err(db_err)?;
+        self.commit_without_skills(id, shown.managed.as_ref(), || tx.commit().map_err(db_err))?;
         self.tidy_files();
         Ok(gone)
     }

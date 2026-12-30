@@ -157,6 +157,21 @@ fn a_change_has_its_diff_and_the_place_the_file_is_at() {
 }
 
 #[test]
+fn an_unattended_skill_run_cannot_broaden_its_sandbox_or_ask() {
+    let mut opened = json!({"thread":{"id":"01a2a54d-0fdc-7303-a8c5-720a6d808d1e"},
+        "approvalPolicy":"never","sandbox":{"type":"workspaceWrite"}});
+    assert!(check(&opened, "workspace-write", false).unwrap().is_some());
+    assert!(check(&opened, "read-only", false).unwrap().is_none());
+    opened["sandbox"]["type"] = "dangerFullAccess".into();
+    assert!(check(&opened, "", false).unwrap().is_none());
+    assert!(check(&opened, "workspace-write", false).unwrap().is_none());
+    opened["sandbox"]["type"] = "readOnly".into();
+    assert!(check(&opened, "", false).unwrap().is_some());
+    opened["approvalPolicy"] = "on-request".into();
+    assert!(check(&opened, "read-only", false).unwrap().is_none());
+}
+
+#[test]
 fn only_a_thread_that_asks_the_user_in_the_chosen_mode_is_used() {
     let opened = |reviewer: &str, policy: &str, sandbox: &str| {
         json!({"thread":{"id":"01a2a54d-0fdc-7303-a8c5-720a6d808d1e"},

@@ -220,7 +220,8 @@ fn a_file_or_folder_takes_the_place_of_the_word_at_the_cursor() -> io::Result<()
     press(&mut h, Key::Enter);
     assert_eq!(h.state().composer(), "Compare @src/main.rs with the rest");
     assert_eq!(cursor(&h), "Compare @src/main.rs ".chars().count());
-    assert!(writing(&h) && rows(&h, "main").is_empty());
+    assert!(writing(&h));
+    assert_eq!(rows(&h, "main"), ["Remove File mention src/main.rs"]);
 
     // One Undo has the message as it was, and typing goes on at the word.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -252,7 +253,8 @@ fn escape_closes_the_list_for_that_word_and_a_selection_opens_none() -> io::Resu
     write(&mut h, "See @ma");
     wait(&mut h, |h| h.query_by_label("src/main.rs").is_some());
     press(&mut h, Key::Escape);
-    assert!(writing(&h) && rows(&h, "main").is_empty());
+    assert!(writing(&h));
+    assert!(rows(&h, "main").is_empty());
     send(&mut h, [text("i")]);
     assert_eq!(h.state().composer(), "See @mai");
     assert!(rows(&h, "main").is_empty());
@@ -709,5 +711,65 @@ fn enter_waits_for_the_first_look_but_not_with_a_command_of_ruca() -> io::Result
     write(&mut h, "/perm");
     press(&mut h, Key::Enter);
     assert_eq!(h.state().composer(), "");
+    Ok(())
+}
+
+#[test]
+fn a_gemini_bot_skill_is_reviewed_then_inserted_without_sending() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Gemini)?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let bot = chats.register_bot(
+        &root.path().join("work"),
+        Provider::Gemini,
+        ruca_sessions::chat::bots::Role {
+            name: "Sage".into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        },
+    )?;
+    let skill = chats.bot_skills_folder(bot).join("zz-facts");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: zz-facts\ndescription: Checks facts\n---\nCite a source.",
+    )?;
+    h.state_mut().start_with_bot(bot);
+    h.run_steps(4);
+    // Switching from a saved chat to a new bot draft changes the editor ID.
+    let field = h.state().composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(field));
+    let typed = "/ruca-bot:zz-facts";
+    write(&mut h, typed);
+    wait(&mut h, |h| !rows(h, "Review ruca-bot:zz-facts").is_empty());
+    assert!(writing(&h));
+    press(&mut h, Key::Enter);
+    wait(&mut h, |h| {
+        assert!(
+            h.state().picker.review.is_some(),
+            "review was closed, draft {:?}",
+            h.state().composer()
+        );
+        if let Some(Err(error)) = &h.state().picker.review.as_ref().unwrap().body {
+            panic!("review failed: {error}");
+        }
+        h.query_by_label("Insert into this draft").is_some()
+    });
+    assert_eq!(h.state().composer(), typed);
+    assert!(h.state().pending.is_none());
+    // The dialog changes height when the file replaces the loading indicator.
+    // Activate the reviewed button by identity after that layout has settled.
+    h.run_steps(3);
+    h.get_by_label_contains("Cite a source.");
+    let insert = h.get_by_label("Insert into this draft");
+    assert!(!insert.accesskit_node().is_disabled());
+    insert.click_accesskit();
+    h.run_steps(4);
+    assert!(h.state().picker.review.is_none());
+    assert!(h.state().composer().contains("Cite a source."));
+    assert!(!h.state().composer().contains(typed));
+    assert!(h.state().pending.is_none());
     Ok(())
 }

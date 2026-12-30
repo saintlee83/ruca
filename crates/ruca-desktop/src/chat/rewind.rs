@@ -16,6 +16,7 @@ use std::{
 };
 
 mod changes;
+mod extra;
 mod undo;
 
 const NO_ROOM: &str =
@@ -91,6 +92,7 @@ struct Question {
 #[derive(Default)]
 pub(super) struct State {
     question: Option<Question>,
+    extra: Option<extra::Dialog>,
     /// The chat and the turn it goes back to.
     going: Option<(Uuid, u64, Job<Returned>)>,
     /// The chat has no session of its own until its next turn forks the earlier one.
@@ -253,6 +255,7 @@ impl Chat {
     pub(super) fn show_rewind(&mut self, ctx: &egui::Context, sessions: &Store) {
         self.show_undo(ctx, sessions);
         self.poll_rewind(ctx, sessions);
+        self.show_extra_files(ctx, sessions);
         let room = pictures::MAX.saturating_sub(self.pictures.count());
         let id = self.composer_scope.with("rewind");
         let Some(question) = &mut self.rewind.question else {
@@ -294,6 +297,7 @@ impl Chat {
                             }
                             ui.add_space(4.);
                             question.files.show(ui);
+                            ui.weak("To include an ignored or submodule file in future snapshots, use /rewind-files in the chat.");
                             ready = shown.images.len() <= room;
                             if !ready {
                                 text(ui, NO_ROOM, p.destructive);
@@ -306,7 +310,7 @@ impl Chat {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !matches!(question.found, Some(Err(_))) {
                             go = if question.files.chosen {
-                                controls::destructive_button(ui, ready, "Rewind chat & files")
+                                controls::destructive_button(ui, ready && question.files.ready(), "Rewind chat & files")
                             } else {
                                 controls::primary_button(ui, ready, "Rewind")
                             }

@@ -90,7 +90,7 @@ pub fn preserve(source: &File, destination: &cap_std::fs::File) -> io::Result<()
 }
 
 #[cfg(windows)]
-pub(crate) use windows::security_descriptor;
+pub(crate) use windows::{security_descriptor, verify as verify_windows};
 
 #[cfg(windows)]
 mod windows {

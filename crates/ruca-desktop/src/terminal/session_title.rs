@@ -79,8 +79,7 @@ const PLAIN: &[(&str, bool)] = &[
 
 /// The command with a session ID of Ruca's choice, for an agent that takes one and is started
 /// on a new conversation. A command with any other argument stays as the user wrote it.
-// shortcut: Codex has no option for a new session's ID and names none in its terminal, so its
-// thread names are followed only when a thread is resumed; add it here when it has one.
+// Codex names a new thread via its optional hook instead.
 pub(super) fn with_id(argv: &[OsString]) -> Option<Vec<OsString>> {
     let program = ruca_terminal::agents::program(argv)?;
     if ruca_terminal::agents::agent_id(program) != Some("claude") {
@@ -530,7 +529,8 @@ impl Typed {
 impl Terminal {
     /// Looks for a new title now and then, off the UI thread, while the agent runs.
     pub(crate) fn follow_title(&mut self, ctx: &egui::Context) {
-        self.go_to_told(history_root(Provider::Claude));
+        let provider = self.told_chat().map(|(agent, ..)| agent);
+        self.go_to_told(provider.and_then(history_root));
         if !self.ended
             && let Some(follow) = &mut self.session_title
         {
@@ -559,8 +559,10 @@ impl Terminal {
             self.conversation = false;
             self.prompt = None;
         }
-        if followed != Some(id) {
-            self.session_title = root.map(|root| Follow::at(Provider::Claude, id, root));
+        if followed != Some(id)
+            && let Some((provider, ..)) = self.told_chat()
+        {
+            self.session_title = root.map(|root| Follow::at(provider, id, root));
         }
     }
 

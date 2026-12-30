@@ -1,6 +1,13 @@
 //! What putting a snapshot back does to the files, as the user is shown it before.
 use std::{error::Error, fmt, io};
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Additional {
+    pub path: String,
+    /// The exact gitlink crossed. None means Git ignores this file.
+    pub module: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Does {
     /// It gets its earlier content.

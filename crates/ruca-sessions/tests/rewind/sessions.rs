@@ -24,6 +24,72 @@ with_both! {
     sends_nothing_without_its_fork: opencode_sends_nothing_without_its_fork, copilot_sends_nothing_without_its_fork;
 }
 
+#[test]
+fn opencode_two_continues_only_an_exact_fork_with_either_api() -> io::Result<()> {
+    alone(
+        "sessions::opencode_two_continues_only_an_exact_fork_with_either_api",
+        |chat| {
+            let version = chat.dir.join("version");
+            fs::write(&version, "2.0.3")?;
+            let first = chat.send("one")?;
+            assert_eq!(first.answer, "one", "{first:?}");
+            let two = chat.send("two")?;
+            assert_eq!(two.answer, "one two", "{two:?}");
+            let session = chat.thread()?.unwrap();
+            let kept = || {
+                database(chat).query_row(
+            "SELECT group_concat(id||time_created||data) FROM session_message WHERE session_id=?",
+            [&session], |r| r.get::<_,String>(0)
+        ).unwrap()
+            };
+            let original = kept();
+            chat.rewind(&two)?;
+            let again = chat.send("again")?;
+            assert_eq!(again.answer, "one again", "{again:?}");
+            let fork = chat.thread()?.unwrap();
+            assert_ne!(fork, session);
+            assert_eq!(kept(), original);
+            assert_eq!(
+                rows(chat, "forks.jsonl")?[0][1]["boundary"]["type"],
+                "before"
+            );
+            fs::write(&version, "2.4.0")?;
+            chat.rewind(&again)?;
+            chat.undo()?;
+            assert_eq!(chat.thread()?.unwrap(), fork);
+            chat.rewind(&again)?;
+            for marker in ["wrong", "changed", "lost"] {
+                let path = chat.dir.join(marker);
+                fs::write(&path, "")?;
+                let failed = chat.send("not sent")?;
+                assert_eq!(failed.state, "failed", "{failed:?}");
+                assert!(
+                    failed
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("nothing was sent")
+                );
+                assert_eq!(chat.thread()?, None);
+                fs::remove_file(path)?;
+                chat.rewind(&failed)?;
+            }
+            assert_eq!(chat.send("next")?.answer, "one next");
+            assert!(rows(chat, "forks.jsonl")?[1][1]["before"].is_string());
+            let never_sent: usize = database(chat)
+                .query_row(
+                    "SELECT count(*) FROM session_message WHERE data LIKE '%not sent%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(never_sent, 0);
+            assert_eq!(kept(), original);
+            Ok(())
+        },
+    )
+}
+
 fn is_opencode(chat: &Chat) -> io::Result<bool> {
     Ok(chat.chats()?.info(chat.id)?.provider == Provider::OpenCode)
 }
@@ -260,7 +326,7 @@ fn sends_nothing_without_its_fork(chat: &Chat) -> io::Result<()> {
     chat.refused(&two, why)?;
     if is_opencode(chat)? {
         fs::write(chat.dir.join("version"), "2.2.7")?;
-        chat.refused(&two, "not version 2")?;
+        chat.refused(&two, "different version")?;
     }
     // A new session needs no fork.
     assert!(chat.review(&one)?.starts_over());

@@ -15,10 +15,11 @@ pub(super) enum Action {
     Mcp,
     Resume,
     Fork,
+    RewindFiles,
 }
 
 /// What Ruca answers itself, by name.
-const OWN: [(&str, Action); 10] = [
+const OWN: [(&str, Action); 11] = [
     ("new", Action::New),
     ("model", Action::Model),
     ("effort", Action::Effort),
@@ -29,6 +30,7 @@ const OWN: [(&str, Action); 10] = [
     ("mcp", Action::Mcp),
     ("resume", Action::Resume),
     ("fork", Action::Fork),
+    ("rewind-files", Action::RewindFiles),
 ];
 
 pub(super) struct Row {
@@ -123,6 +125,11 @@ impl Chat {
         add(mcp, "mcp", "Show MCP servers");
         add(true, "resume", "Open Agent Session History");
         add(forks, "fork", "Fork this chat from its latest response");
+        add(
+            open && idle && self.rewind.offered,
+            "rewind-files",
+            "Choose additional files for future snapshots",
+        );
         rows
     }
 
@@ -235,6 +242,7 @@ impl Chat {
                 // Without Plan mode the message is not sent.
                 return !self.set_plan_mode(sessions, true) || self.prompt.is_empty();
             }
+            Action::RewindFiles => self.manage_extra_files(ctx, sessions),
             Action::Model | Action::Effort | Action::Permissions => {
                 self.commands.open = Some(action);
                 self.commands.focus_search = action == Action::Model;

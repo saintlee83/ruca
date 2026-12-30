@@ -22,6 +22,7 @@ use std::{
 
 mod files;
 mod offered;
+mod skill;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -188,6 +189,7 @@ pub(super) struct Picker {
     files: files::Files,
     /// The files that were open lately, the last one first.
     recent: Vec<PathBuf>,
+    review: Option<skill::Review>,
 }
 
 /// How the list may use the keys.
@@ -201,6 +203,7 @@ struct Keys {
 impl Picker {
     /// The draft of another conversation is in the box.
     pub fn leave(&mut self) {
+        self.review = None;
         self.word = None;
         self.dismissed = None;
         self.quiet = None;
@@ -412,6 +415,7 @@ enum Choice<'a> {
     Command(&'static str),
     /// One of the agent's: its name, and what is written for it.
     Offer(String, String),
+    Review(String, PathBuf),
     File(String),
     Bot(Uuid),
     Peer(&'a mentions::Peer),
@@ -423,6 +427,7 @@ impl Choice<'_> {
         match self {
             Self::Command(name) => Id::new(name),
             Self::Offer(name, text) => Id::new((name, text)),
+            Self::Review(name, path) => Id::new(("review", name, path)),
             Self::File(path) => Id::new(("file", path)),
             Self::Bot(id) => Id::new(id),
             Self::Peer(peer) => Id::new(peer.id()),
@@ -456,6 +461,11 @@ impl Chat {
         workspace: Workspace<'_>,
         here: &Here,
     ) -> List {
+        if let Some(review) = self.picker.review.take()
+            && review.show(self, ui, field, here)
+        {
+            return List::Open;
+        }
         if self.prompt.is_empty() {
             self.commands.skill = None;
         }
@@ -621,7 +631,10 @@ impl Chat {
             let same = own.any(|name| name == offer.name) || claude.any(|name| name == offer.name);
             let (name, about) = offer.row(same && offer.is_command());
             let label = Self::command_label(ui, &name, &about);
-            let choice = Choice::Offer(offer.name.clone(), offer.text(first));
+            let choice = match offer.review() {
+                Some(file) => Choice::Review(offer.name.clone(), file.to_owned()),
+                None => Choice::Offer(offer.name.clone(), offer.text(first)),
+            };
             found.push((rank, (choice, label.into())));
         }
         let best = (0..found.len()).min_by_key(|at| found[*at].0);
@@ -698,7 +711,16 @@ impl Chat {
                     self.commands.skill = Some(name.to_lowercase());
                 }
             }
-            Choice::File(file) => word.mention(ui, field, prompt, &file_mention(&file)),
+            Choice::Review(name, file) => {
+                let at = word.command(prompt, &name);
+                self.picker.review = Some(skill::Review::start(self, ui, at, name, file));
+            }
+            Choice::File(file) => {
+                let token = file_mention(&file);
+                word.mention(ui, field, prompt, &token);
+                self.mentions.keep(self.current, prompt);
+                self.mentions.file(self.current, token);
+            }
             Choice::Peer(peer) => {
                 if let Some(token) = self.mentions.pick(self.current, prompt, peer) {
                     word.mention(ui, field, prompt, &token);

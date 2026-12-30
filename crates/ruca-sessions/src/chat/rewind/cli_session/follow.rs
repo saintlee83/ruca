@@ -7,6 +7,8 @@ use crate::chat::{Turn, copilot, import::opencode_text, subagents, wire};
 use serde_json::{Value, json};
 use std::{collections::HashMap, mem};
 
+mod codex;
+
 /// As many as a page of a chat has.
 const KEPT: usize = 25;
 /// A picture is kept with a chat of Ruca's, and this is none.
@@ -15,6 +17,9 @@ const PICTURE: &str = "The tool gave back a picture, which is not shown here.";
 pub struct CliTurns {
     agent: Provider,
     talk: Talk,
+    /// Once a Codex rollout supplies conversation events, response items
+    /// mirror that stream and must not append the same text a second time.
+    codex_events: bool,
     /// How many turns there were once each of Claude's records was said, to see where a prompt
     /// goes on.
     known: HashMap<Uuid, u64>,
@@ -27,6 +32,7 @@ impl CliTurns {
         Self {
             agent,
             talk: Talk::default(),
+            codex_events: false,
             known: HashMap::new(),
             salt: Uuid::new_v4().as_u128(),
         }
@@ -35,6 +41,7 @@ impl CliTurns {
     /// Starts over, as the records come from the first one again.
     pub fn restart(&mut self) {
         (self.talk, self.known) = Default::default();
+        self.codex_events = false;
     }
 
     /// What comes next is not the start of the session.
@@ -58,6 +65,21 @@ impl CliTurns {
     pub fn record(&mut self, record: Value) {
         match self.agent {
             Provider::Claude => self.claude(record),
+            Provider::Codex => self.codex_record(&record),
+            Provider::Gemini => {
+                let at = time(&record["timestamp"]).unwrap_or_default();
+                if let Some(said) = text(&record["content"]) {
+                    match record["type"].as_str() {
+                        Some("user") => self.talk.prompt(said, at),
+                        Some("gemini") => {
+                            let turn = self.talk.turn(at);
+                            add(&mut turn.answer, said, RESULT_LIMIT);
+                            turn.over = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Provider::Copilot => self.talk.copilot(&record),
             Provider::OpenCode => self.talk.opencode(&record),
             _ => {}
@@ -73,11 +95,7 @@ impl CliTurns {
                 }
             }
         }
-        while self.talk.turns.len() > KEPT {
-            self.talk.turns.pop_front();
-            self.talk.gone += 1;
-            self.talk.unshown.earlier = true;
-        }
+        self.talk.keep_page();
     }
 
     fn claude(&mut self, mut record: Value) {
@@ -155,9 +173,10 @@ impl CliTurns {
     /// The turns as a chat shows them. While the agent is `working` the last one goes on, unless
     /// it is said to be over: the agent has a new prompt then, which is not written yet.
     pub fn turns(&self, working: bool) -> Vec<Turn> {
-        let count = self.talk.turns.len();
+        let shown = &self.talk;
+        let count = shown.turns.len();
         let mut before = 0;
-        let turns = self.talk.turns.iter().enumerate();
+        let turns = shown.turns.iter().enumerate();
         let turns = turns.filter_map(|(index, said)| {
             let last = index + 1 == count;
             let running = working && last && said.stop == Stop::Open;
@@ -209,6 +228,14 @@ fn text(value: &Value) -> Option<&str> {
 }
 
 impl Talk {
+    fn keep_page(&mut self) {
+        while self.turns.len() > KEPT {
+            self.turns.pop_front();
+            self.gone += 1;
+            self.unshown.earlier = true;
+        }
+    }
+
     /// The number of the last turn, counted from the first one that was read.
     fn last(&self) -> u64 {
         self.gone + self.turns.len() as u64
@@ -262,6 +289,11 @@ impl Talk {
                         "kind":kind(&call["name"]),"rawInput":input(&call["arguments"])});
                     copilot::tool(&mut turn.steps, &started, at);
                 }
+            }
+            Some("tool.execution_start") if data["mcpToolName"].is_string() => {
+                let began = json!({"toolCallId":data["toolCallId"],"title":data["toolName"],
+                    "rawInput":input(&data["arguments"]),"_meta":{"github.com/copilot":data}});
+                copilot::tool(&mut self.turn(at).steps, &began, at);
             }
             Some("tool.execution_complete") => {
                 let failed = data["success"] == false;

@@ -50,7 +50,7 @@ pub struct Effects {
     pub queued: u64,
     /// Groups in which the bot answered before.
     pub groups: u64,
-    /// Automations that are turned off: their extra arguments are for the agent so far.
+    /// Automations whose arguments or attached files were reviewed for the previous agent.
     pub automations: Vec<String>,
     /// Look around is turned off: Ruca cannot hold the new agent to reading.
     pub look_around: bool,
@@ -144,7 +144,7 @@ impl Chats {
             automations: self
                 .schedules(Some(edit.bot))?
                 .into_iter()
-                .filter(|job| job.options.extra_args.is_some())
+                .filter(|job| job.options.extra_args.is_some() || !job.files.is_empty())
                 .map(|job| job.name)
                 .collect(),
             look_around: !schedule::look_around::supported(edit.provider)
@@ -198,7 +198,7 @@ impl Chats {
             ));
         }
         for job in self.schedules(Some(edit.bot))? {
-            if job.enabled && job.options.extra_args.is_some() {
+            if job.enabled && (job.options.extra_args.is_some() || !job.files.is_empty()) {
                 self.store_enabled(&job.id.to_string(), false)?;
             }
         }

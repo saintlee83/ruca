@@ -82,7 +82,11 @@ while True:
             "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True},
                                   "sessionCapabilities": {} if how.get("stays") else {"close": {}}}})
     elif method in ("session/new", "session/load"):
-        assert params["cwd"] == os.getcwd() and params["mcpServers"] == [], params
+        assert params["cwd"] == os.getcwd(), params
+        if how.get("bot_tools"):
+            note("started", servers=params["mcpServers"])
+        else:
+            assert params["mcpServers"] == [], params
         session = params.get("sessionId", new)
         at = {"default": "default", "auto_edit": "autoEdit", "yolo": "yolo"}[mode]
         if how.get("untrusted"):
@@ -162,6 +166,12 @@ elif do[0] == "mode":
 elif do[0] == "stop":
     say("Cut")
     stop = do[1]
+elif do[0] == "quota":
+    error = {"code": 429, "message": "Daily limit", "details": [
+        {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "QUOTA_EXHAUSTED"},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "3600s"}]}
+    emit(id=request["id"], error={"code": 429, "message": json.dumps({"error": error})})
+    stop = None
 elif do[0] == "error":
     update(sessionUpdate="agent_thought_chunk", _meta={"retry": True},
            content={"type": "text", "text": "[Retry 1/2] Rate limited. Retrying in 0s..."})

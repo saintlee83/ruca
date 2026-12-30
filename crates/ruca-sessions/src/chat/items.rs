@@ -164,6 +164,9 @@ pub struct ItemEvent {
     pub request_id: String,
     pub at_ms: u64,
     pub operation: serde_json::Value,
+    /// Local previews do not grant file access to paired board readers.
+    #[serde(skip)]
+    pub files: Vec<super::copies::Saved>,
 }
 
 #[derive(Serialize)]
@@ -365,9 +368,12 @@ impl Chats {
         let mut events = Vec::new();
         while let Some(r) = rows.next().map_err(db_err)? {
             let operation: String = r.get(3).map_err(db_err)?;
+            let request_id: String = r.get(1).map_err(db_err)?;
+            let files = super::copies::stored(&tx, "item", &request_id)?;
             events.push(ItemEvent {
                 revision: r.get(0).map_err(db_err)?,
-                request_id: r.get(1).map_err(db_err)?,
+                request_id,
+                files,
                 at_ms: r.get(2).map_err(db_err)?,
                 operation: serde_json::from_str(&operation)?,
             });

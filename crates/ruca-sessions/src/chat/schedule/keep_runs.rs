@@ -57,7 +57,11 @@ impl Chats {
                     [&run],
                 )
                 .map_err(db_err)?;
-            for table in ["schedule_run_turns", "schedule_terminal_runs"] {
+            for table in [
+                "schedule_run_turns",
+                "schedule_terminal_runs",
+                "schedule_copy_reviews",
+            ] {
                 self.db
                     .execute(&format!("DELETE FROM {table} WHERE run=?"), [&run])
                     .map_err(db_err)?;

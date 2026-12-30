@@ -42,6 +42,40 @@ impl Desktop {
         }
         // An Enter meant for the web page must not send a draft.
         ctx.memory_mut(|m| m.stop_text_input());
+        if let Link::Plugin(key) = &link {
+            if !self.asking() {
+                self.open_settings(ctx, Some(crate::settings::Pane::Plugins));
+                self.plugins.request_install(key.clone());
+            }
+            return;
+        }
+        if let Link::Connector(connector) = link {
+            if !self.asking() {
+                self.open_settings(ctx, Some(crate::settings::Pane::Integrations));
+                self.settings_target = Some((
+                    match connector {
+                        crate::links::Connector::GitHub => "GitHub",
+                        crate::links::Connector::Linear => "Linear",
+                    }
+                    .to_owned(),
+                    None,
+                ));
+                self.integrations.returned();
+            }
+            return;
+        }
+        if let Link::Access { bot, request } = link {
+            self.review_bot_request(ctx, bot, request);
+            return;
+        }
+        if let Link::BotTemplate(data) = &link {
+            self.open_bot_template(data);
+            return;
+        }
+        if let Link::SharedSkill(data) = &link {
+            self.review_shared_skill(data);
+            return;
+        }
         if let Link::Notification(id) = link {
             self.follow_notification(ctx, id);
             return;

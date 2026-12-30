@@ -110,7 +110,7 @@ fn only_what_the_chat_can_run_is_offered() {
     chat.rewind.offered = true;
     assert_eq!(
         names(&chat, Provider::OpenCode, false),
-        ["new", "model", "clear", "goal", "resume"]
+        ["new", "model", "clear", "goal", "resume", "rewind-files"]
     );
     assert!(names(&chat, Provider::Codex, false).contains(&"fork"));
     // Nothing said yet, so nothing to clear, compact or leave.

@@ -33,8 +33,12 @@ for key, command in settings.items():
         argv = [json.loads(command)] + json.loads(settings[of + "args"])
         started[server[1]] = subprocess.run(argv, env={"PATH": "/usr/bin:/bin", **given}, check=True,
                                             capture_output=True, text=True).stdout
+skills = []
+if "--plugin-dir" in args:
+    folder = Path(args[args.index("--plugin-dir")+1], "skills")
+    skills = sorted(p.name for p in folder.iterdir() if (p / "SKILL.md").is_file())
 with open("started", "a") as f:
-    f.write(json.dumps({"args": args, "env": env, "started": started}) + "\n")
+    f.write(json.dumps({"args": args, "env": env, "started": started, "skills": skills}) + "\n")
 
 session = "01a2a54d-0fdc-7303-a8c5-720a6d808d1e"
 if Path("refuse").exists():

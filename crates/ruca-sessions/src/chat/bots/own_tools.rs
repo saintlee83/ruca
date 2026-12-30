@@ -4,6 +4,7 @@ use super::*;
 use std::collections::HashSet;
 
 pub(crate) mod launch;
+mod sign_in;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -42,7 +43,7 @@ pub struct Tool {
 
 /// Whether Ruca can give `provider` servers for one turn without writing to a settings file.
 pub fn supported(provider: Provider) -> bool {
-    !matches!(provider, Provider::Gemini | Provider::Unsupported)
+    provider != Provider::Unsupported
 }
 
 pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
@@ -222,7 +223,8 @@ impl Chats {
                 "SELECT b.id FROM ({chat}) c JOIN bots b ON b.id=(
                     SELECT bot FROM bot_work WHERE chat=c.chat UNION ALL SELECT bot FROM bot_threads WHERE chat=c.chat
                     UNION ALL SELECT bot FROM bot_group_chats WHERE chat=c.chat)
-                 WHERE NOT EXISTS(SELECT 1 FROM bot_look_chats l JOIN chat_options o ON o.chat=l.chat
+                 WHERE b.provider=(SELECT provider FROM chats WHERE id=c.chat)
+                 AND NOT EXISTS(SELECT 1 FROM bot_look_chats l JOIN chat_options o ON o.chat=l.chat
                     WHERE l.chat=c.chat AND o.permission='ask')"
             ),
             [id.to_string()],
