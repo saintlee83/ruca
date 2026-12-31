@@ -122,26 +122,53 @@ fn a_force_push_and_the_question_before_it_can_be_left() -> io::Result<()> {
     let (mut h, path, remote) = taken_back(root.path())?;
     let there = || git(&remote, &["rev-parse", "topic"]);
     let pushed = there();
+    let stall = |marker: &Path| {
+        let file = marker.to_str().unwrap().replace('\'', "'\\''");
+        format!("echo $$ >'{file}'; exec sleep 300;")
+    };
+    let server = |marker: &Path| {
+        fs::read_to_string(marker)
+            .ok()?
+            .trim()
+            .parse::<libc::pid_t>()
+            .ok()
+            .filter(|pid| *pid > 1)
+    };
+    let gone = |h: &mut Window, pid: libc::pid_t| {
+        // SAFETY: signal zero only checks whether our fixture process still exists.
+        wait(h, "the server to exit", |_| unsafe { libc::kill(pid, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
+    };
     let asked = root.path().join("asked");
-    let stall = format!("echo $$ >'{}'; exec sleep 300;", asked.display());
-    git(&path, &["config", "remote.origin.uploadpack", &stall]);
+    git(
+        &path,
+        &["config", "remote.origin.uploadpack", &stall(&asked)],
+    );
     open(&mut h, "More remote actions", "Force Push…");
     label(&mut h, "Asking the remote where the branch is…");
-    let server = || fs::read_to_string(&asked).ok()?.trim().parse::<i32>().ok();
-    wait(&mut h, "the question", |_| server().is_some());
-    let server = server().unwrap();
+    wait(&mut h, "the question", |_| server(&asked).is_some());
+    let question = server(&asked).unwrap();
     press(&mut h, "Cancel");
-    // SAFETY: signal 0 only asks whether the process is there.
-    wait(&mut h, "its end", |_| unsafe { libc::kill(server, 0) } != 0);
+    gone(&mut h, question);
 
     git(&path, &["config", "--unset", "remote.origin.uploadpack"]);
-    let stall = ["config", "remote.origin.receivepack", "exec sleep 300;"];
-    git(&path, &stall);
+    let receiving = root.path().join("receiving");
+    let receiver = format!("echo waiting-for-force-push >&2; {}", stall(&receiving));
+    git(&path, &["config", "remote.origin.receivepack", &receiver]);
     open(&mut h, "More remote actions", "Force Push…");
     label(&mut h, "It replaces 1 commit on origin/topic:");
     press(&mut h, "Force Push");
-    label(&mut h, "Stop");
+    // Stop can already appear while waiting for the login shell, then
+    // disappear between commands. Wait for output from this push itself.
+    wait(&mut h, "the receiving server", |h| {
+        server(&receiving).is_some()
+            && h.query_by_label_contains("waiting-for-force-push")
+                .is_some()
+            && h.query_by_label("Stop").is_some()
+    });
+    let receiver = server(&receiving).unwrap();
     press(&mut h, "Stop");
+    gone(&mut h, receiver);
     let told = "The push was stopped. topic on origin is as it was";
     wait(&mut h, told, |h| h.query_by_label_contains(told).is_some());
     assert!(h.query_by_label("Push blocked").is_none());

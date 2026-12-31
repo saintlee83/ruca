@@ -379,6 +379,7 @@ fn what_became_of_the_folder_is_found_by_a_look_and_not_by_each_frame() -> io::R
 fn a_disk_that_does_not_answer_holds_up_no_artifact() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut h, store, row) = fixture(temp.path())?;
+    let notes = store.lookup("notes")?;
     let folder = h.state().workspace.clone().unwrap();
     std::fs::create_dir(folder.join(".git"))?;
     std::fs::write(folder.join(".git/HEAD"), "")?;
@@ -387,15 +388,22 @@ fn a_disk_that_does_not_answer_holds_up_no_artifact() -> io::Result<()> {
     store.unpublish(&row.slug, row.revision)?;
     h.state_mut().artifacts.loaded = None;
     h.run_steps(3);
-    assert!(h.state().artifacts.looking.is_some());
-    h.get_by_label("Report");
-    disk.end()?;
     let until = Instant::now() + Duration::from_secs(60);
+    let _writer = disk.answer_probe(|| {
+        h.run_steps(3);
+        assert!(h.state().artifacts.looking.is_some());
+        h.get_by_label("Report");
+    })?;
     while h.query_by_label("Report").is_some() {
         assert!(Instant::now() < until, "the list was never read again");
         std::thread::sleep(Duration::from_millis(10));
         h.step();
     }
     h.get_by_label("Notes");
+    let page = &h.state().artifacts;
+    assert!(page.unlisted.is_none());
+    assert_eq!(page.listed.len(), 1);
+    assert_eq!(page.listed[0].slug, notes.slug);
+    assert_eq!(page.listed[0].revision, notes.revision);
     Ok(())
 }
