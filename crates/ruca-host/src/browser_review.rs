@@ -120,7 +120,7 @@ impl Params {
         }
         let params: Self = serde_json::from_value(raw).map_err(|_| INVALID)?;
         if params.worktree.is_empty()
-            || params.worktree.len() > 4096
+            || params.worktree.len() > ruca_transport::catalog::WORKTREE_PATH_BYTES
             || !Path::new(&params.worktree).is_absolute()
             || params.worktree.chars().any(char::is_control)
             || params.request_id.get_version_num() != 4

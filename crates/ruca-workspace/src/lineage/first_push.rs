@@ -29,6 +29,10 @@ fn single_origin(config: &str, branch: &str) -> bool {
             {
                 tracking = true
             }
+            // A fetch prune or tag preference (including git clone --no-tags)
+            // changes neither the push destination nor the branch mapping.
+            "remote.origin.prune" | "remote.origin.prunetags" => {}
+            "remote.origin.tagopt" if matches!(value, "--no-tags" | "--tags") => {}
             _ if key.starts_with("url.") => rewrites.push(value),
             _ if key.starts_with("branch.")
                 && key.rsplit_once('.').map(|p| p.0) != Some(&branch) => {}
@@ -120,6 +124,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fetch_preferences_leave_one_default_push_destination() {
+        let origin = "remote.origin.url\n/tmp/one\0remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0";
+        for preference in [
+            "remote.origin.prune\ntrue",
+            "remote.origin.prunetags\nfalse",
+            "remote.origin.tagopt\n--no-tags",
+            "remote.origin.tagopt\n--tags",
+        ] {
+            let config = format!("{origin}{preference}\0");
+            assert!(single_origin(&config, "topic"), "{preference}");
+            for conflict in [
+                "remote.other.url\n/tmp/other",
+                "remote.origin.pushurl\n/tmp/other",
+                "remote.origin.fetch\n+refs/heads/topic:refs/remotes/origin/topic",
+                "remote.origin.mirror\ntrue",
+                "remote.origin.push\nHEAD:main",
+                "branch.topic.remote\norigin",
+                "push.autosetupremote\nfalse",
+                "push.default\nnothing",
+            ] {
+                assert!(!single_origin(&format!("{config}{conflict}\0"), "topic"));
+            }
+        }
+    }
+
+    #[test]
     fn one_default_destination_without_overrides() {
         let plain = "remote.origin.url\n/tmp/one\0remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0";
         let accepts = |other: &str| single_origin(&format!("{plain}{other}\0"), "new.topic");
@@ -133,6 +163,10 @@ mod tests {
         ));
         for entry in [
             "remote.origin.url\n/tmp/two",
+            "remote.other.prune\ntrue",
+            "remote.origin.tagopt\nunexpected",
+            "remote.origin.receivepack\ncustom",
+            "remote.origin.unknown\ntrue",
             "remote.other.url\n/tmp/one",
             "remote.origin.pushurl\n/tmp/two",
             "remote.origin.mirror\ntrue",

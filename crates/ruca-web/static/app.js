@@ -126,7 +126,11 @@ function show(report) {
   const list = document.createElement("ul");
   for (const [name, detail, path] of report.rows) {
     const row = document.createElement("li");
-    row.append(item("strong", name), item("small", detail), item("code", path));
+    row.append(
+      item("strong", name),
+      item("small", detail),
+      item("code", path || "Full path unavailable"),
+    );
     if (selection === "worktrees" && path) {
       const browse=item("button","Browse files");
       browse.onclick=()=>openFileTree(path);

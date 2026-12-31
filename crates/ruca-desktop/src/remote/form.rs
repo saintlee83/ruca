@@ -43,6 +43,13 @@ fn field(ui: &mut egui::Ui, name: &str, text: &mut String, hint: &str) -> bool {
 }
 
 impl Form {
+    pub(super) fn for_worktree(path: &str) -> Self {
+        Self::Browser(Proposal {
+            worktree: path.to_owned(),
+            ..Proposal::default()
+        })
+    }
+
     pub(super) fn show(&mut self, ui: &mut egui::Ui, busy: bool, host: Option<&str>) -> Edit {
         let mut edited = false;
         match self {
@@ -100,7 +107,7 @@ fn valid_folder(name: &str) -> bool {
         || name.starts_with(r"\\")
         || matches!(name.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
     absolute
-        && name.len() <= 4096
+        && name.len() <= ruca_remote::WORKTREE_PATH_BYTES
         && !name.chars().any(char::is_control)
         && ruca_workspace::redact::shown(name) == name
 }

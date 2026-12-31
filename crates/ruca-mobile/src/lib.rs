@@ -113,7 +113,11 @@ fn render(
                             "<li><strong>{}</strong><small>{}</small><code>{}</code></li>",
                             escape(&name),
                             escape(&detail),
-                            escape(&path)
+                            escape(if path.is_empty() {
+                                "Full path unavailable"
+                            } else {
+                                &path
+                            })
                         );
                     }
                     html.push_str("</ul>");
@@ -472,6 +476,21 @@ mod tests {
         assert!(!view.contains(token));
         assert!(!view.contains("<script>"));
     }
+    #[test]
+    fn worktree_rows_keep_the_full_directory_or_explain_its_absence() {
+        let profile: MobileProfile =
+            serde_json::from_value(serde_json::json!({"code":"fixture"})).unwrap();
+        let long = format!("{}/chosen", "/abc".repeat(256));
+        let reply = serde_json::json!({"ok":true,"result":{"worktrees":[
+            {"path":long}, {"path":"/work\nspace"}
+        ]}});
+        let report = display_reply(Query::Worktrees, &reply).unwrap();
+        let view = render(Some(&profile), "worktrees", Some(report), None).view;
+        assert!(view.contains(&long));
+        assert!(view.contains("Full path unavailable"));
+        assert!(!view.contains("/workspace"));
+    }
+
     #[test]
     fn existing_single_profile_can_add_switch_rename_and_forget_independent_hosts() {
         let first = "eyJ2IjoyLCJzY29wZSI6Im1vYmlsZSIsImVuZHBvaW50Ijoid3M6Ly8xMjcuMC4wLjE6NDEzMDEiLCJwdWJsaWNLZXlCNjQiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFPSIsImRldmljZVRva2VuIjoic2VjcmV0LWZpeHR1cmUtMSJ9";

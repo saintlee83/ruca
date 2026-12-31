@@ -100,11 +100,21 @@ pub(super) fn reference<'a>(
     byte: usize,
     caret: bool,
 ) -> Option<&'a str> {
+    reference_at(tree, text, language, byte, caret).map(|(name, _)| name)
+}
+
+fn reference_at<'a>(
+    tree: &Tree,
+    text: &'a str,
+    language: Language,
+    byte: usize,
+    caret: bool,
+) -> Option<(&'a str, usize)> {
     let at = |start: usize| {
         let node = tree
             .root_node()
-            .descendant_for_byte_range(start, start + 1)?;
-        name(node, text, language)
+            .descendant_for_byte_range(start, start.checked_add(1)?)?;
+        Some((name(node, text, language)?, node.start_byte()))
     };
     at(byte).or_else(|| caret.then(|| byte.checked_sub(1)).flatten().and_then(at))
 }
@@ -180,6 +190,11 @@ fn declaration(parent: Node<'_>, field: Option<&str>, language: Language) -> Opt
             }
         }
         ("let_declaration", Some("pattern")) => "variable",
+        // In a JS for-in/of header the keyword and the name are direct
+        // children of the loop. Without a keyword this is an assignment.
+        ("for_in_statement", Some("left")) if parent.child_by_field_name("kind").is_some() => {
+            "variable"
+        }
         ("parameter" | "required_parameter" | "optional_parameter", Some("pattern"))
         | (
             "parameter_declaration"
@@ -191,13 +206,13 @@ fn declaration(parent: Node<'_>, field: Option<&str>, language: Language) -> Opt
             Some("name"),
         )
         | ("parameters" | "formal_parameters" | "typed_parameter", None)
-        | ("arrow_function", Some("parameter")) => "parameter",
+        | ("arrow_function" | "catch_clause", Some("parameter")) => "parameter",
         _ => return None,
     })
 }
 
-/// Bindings that hold functions (such as `const run = () => …`) still obey
-/// the enclosing block. The function's own name belongs to its outer scope.
+/// A binding's scope follows its declaration, even for a callable value.
+/// A function declaration's own name belongs to its outer scope.
 fn visible(
     kind: &str,
     language: Language,
@@ -208,9 +223,23 @@ fn visible(
     let Some((declaration, outer)) = parents.split_last() else {
         return false;
     };
-    let binding = matches!(kind, "variable" | "parameter")
-        || matches!(declaration.kind(), "variable_declarator" | "assignment");
-    let enclosing = if kind == "parameter" { parents } else { outer };
+    let js = language.compatible(Language::JavaScript);
+    let loop_binding = declaration.kind() == "for_in_statement";
+    let var = if loop_binding {
+        declaration
+            .child_by_field_name("kind")
+            .is_some_and(|word| word.kind() == "var")
+    } else {
+        declaration.kind() == "variable_declarator"
+            && outer
+                .last()
+                .is_some_and(|p| p.kind() == "variable_declaration")
+    };
+    let enclosing = if kind == "parameter" || loop_binding {
+        parents
+    } else {
+        outer
+    };
     let scope = enclosing
         .iter()
         .enumerate()
@@ -218,13 +247,27 @@ fn visible(
         .find(|(i, node)| match node.kind() {
             // Python's if/else and class bodies do not create function scopes.
             "block" => language != Language::Python,
-            "statement_block" => !matches!(
-                i.checked_sub(1).map(|n| enclosing[n].kind()),
-                Some("internal_module" | "module")
-            ),
+            // A TS namespace contains even hoisted vars. Check exports at
+            // each boundary. Members of a declared namespace are public.
+            "statement_block" => match i.checked_sub(1).map(|n| enclosing[n].kind()) {
+                Some("internal_module" | "module") => {
+                    let exported = enclosing
+                        .get(*i + 1)
+                        .is_some_and(|child| child.kind() == "export_statement");
+                    !exported
+                        && !enclosing[..*i]
+                            .iter()
+                            .any(|n| n.kind() == "ambient_declaration")
+                }
+                _ => !var,
+            },
+            "for_statement" | "for_in_statement" | "switch_body" | "catch_clause" => js && !var,
             "function_item"
             | "function_signature_item"
             | "function_declaration"
+            | "generator_function_declaration"
+            | "generator_function"
+            | "class_static_block"
             | "method_declaration"
             | "function_definition"
             | "function_expression"
@@ -238,8 +281,17 @@ fn visible(
             _ => false,
         });
     if let Some((_, scope)) = scope {
+        // JS variables bind throughout their scope, including references in
+        // earlier closures. A body var is not visible in parameter defaults.
+        let scope = if var {
+            scope.child_by_field_name("body").unwrap_or(*scope)
+        } else {
+            *scope
+        };
+        let ordered = kind == "parameter"
+            || (!js && (kind == "variable" || declaration.kind() == "assignment"));
         return reference
-            .is_some_and(|at| (!binding || start <= at) && scope.byte_range().contains(&at));
+            .is_some_and(|at| (!ordered || start <= at) && scope.byte_range().contains(&at));
     }
     kind != "parameter"
 }
@@ -255,6 +307,10 @@ pub(super) fn collect(
     mut emit: impl FnMut(Symbol) -> bool,
     mut stopped: impl FnMut() -> bool,
 ) -> bool {
+    // A caret after the last identifier can equal the exclusive end of a
+    // scope. Use the same token as the lookup without widening that scope.
+    let reference = reference
+        .and_then(|byte| reference_at(tree, text, language, byte, true).map(|(_, start)| start));
     let mut cursor = tree.walk();
     let mut parents: Vec<Node<'_>> = Vec::new();
     let (mut last, mut column) = (0, 1);
@@ -312,3 +368,6 @@ pub(super) fn collect(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -338,6 +338,14 @@ pub(crate) fn click(output: &TextEditOutput, stamp: u64) {
     }
 }
 
+fn recovered_id(explorer: &Explorer, path: &Path) -> Option<u64> {
+    explorer
+        .documents
+        .iter()
+        .find(|doc| doc.path == path && doc.recovered_source())
+        .map(|doc| doc.id)
+}
+
 impl Desktop {
     fn symbol_origin(&self, ctx: &Context, click: Option<Click>) -> Option<(Call, Source)> {
         let (path, id) = self.front_editor()?;
@@ -401,9 +409,19 @@ impl Desktop {
     }
 
     pub(crate) fn symbol_back(&mut self) {
-        if let Some(from) = self.symbol_history.pop() {
+        if let Some((from, recovery)) = self.symbol_history.pop() {
+            if let Some(expected) = recovery
+                && self
+                    .explorer
+                    .as_ref()
+                    .and_then(|e| recovered_id(e, &from.path))
+                    != Some(expected)
+            {
+                self.error = Some("The original recovery tab is no longer open.".into());
+                return;
+            }
             self.search.chosen = None;
-            self.request_terminal_file(from);
+            self.request_symbol_file(from);
         }
     }
 
@@ -466,11 +484,12 @@ impl Desktop {
                 if self.symbol_history.len() == 64 {
                     self.symbol_history.remove(0);
                 }
-                self.symbol_history.push(from);
+                let recovery = recovered_id(explorer, &from.path);
+                self.symbol_history.push((from, recovery));
             }
             self.quick_open = None;
             self.search.chosen = None;
-            self.request_terminal_file(source);
+            self.request_symbol_file(source);
         }
         true
     }

@@ -48,6 +48,13 @@ pub enum Navigation {
         second: bool,
         file: crate::terminal::Source,
     },
+    /// A symbol in an already open recovery tab without a file on disk.
+    RecoveredSymbol {
+        workspace: PathBuf,
+        file: crate::terminal::Source,
+        document: u64,
+        stamp: u64,
+    },
     /// Where a path printed in a terminal leads, besides a file of the pane's workspace.
     Place(crate::terminal::LinkedPlace),
     /// Explicit file opens from a particular strip are permanent, not previews.
@@ -172,6 +179,23 @@ impl Desktop {
                 second: self.active_group(workspace),
                 file,
             });
+        }
+    }
+
+    pub(crate) fn request_symbol_file(&mut self, file: crate::terminal::Source) {
+        if let Some(workspace) = &self.workspace
+            && let Some(explorer) = &self.explorer
+            && let Some(doc) = explorer.documents.iter().find(|d| d.path == file.path)
+            && doc.recovered_source()
+        {
+            self.next = Some(Navigation::RecoveredSymbol {
+                workspace: workspace.clone(),
+                file,
+                document: doc.id,
+                stamp: doc.text.stamp(),
+            });
+        } else {
+            self.request_terminal_file(file);
         }
     }
 
@@ -425,6 +449,7 @@ impl Desktop {
             Navigation::File(_)
             | Navigation::FileInGroup { .. }
             | Navigation::TerminalFile { .. }
+            | Navigation::RecoveredSymbol { .. }
             | Navigation::Directory(_)
             | Navigation::Reload => None,
             Navigation::Place(place) if self.workspace.as_ref() == Some(&place.workspace) => None,
@@ -561,6 +586,46 @@ impl Desktop {
                     let second = self.active_group(workspace);
                     self.open_document_in_group(path, second, self.settings.preview_tabs, false);
                 }
+            }
+            Navigation::RecoveredSymbol {
+                workspace,
+                file,
+                document,
+                stamp,
+            } => {
+                if self.workspace.as_ref() != Some(&workspace) {
+                    return;
+                }
+                // Do not call open_document_in_group here. That could open a new
+                // file at the old name if the tab was closed during navigation.
+                let selected = self.benches.get_mut(&workspace).and_then(|tabs| {
+                    let at = tabs
+                        .list
+                        .iter()
+                        .position(|tab| matches!(tab, Tab::File(path) if *path == file.path))?;
+                    let explorer = self.explorer.as_mut()?;
+                    if explorer.path != workspace || reach::answers(&workspace).is_err() {
+                        return None;
+                    }
+                    let index = explorer.documents.iter().position(|doc| {
+                        doc.id == document
+                            && doc.path == file.path
+                            && doc.text.stamp() == stamp
+                            && doc.can_revisit_source(explorer)
+                    })?;
+                    explorer.active = index;
+                    tabs.focus(at);
+                    Some(())
+                });
+                if selected.is_none() {
+                    self.error = Some("The recovered editor changed. Review it first.".into());
+                    return;
+                }
+                self.page = crate::Page::Workbench;
+                if let Some(position) = file.position {
+                    self.go_to(ctx, &workspace, &file.path, position);
+                }
+                self.focus_opened_file(ctx, &workspace, &file.path);
             }
             Navigation::TerminalFile {
                 workspace,

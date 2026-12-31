@@ -351,13 +351,20 @@ impl Remote {
                 ui.separator();
                 ui.label(*status);
             }
-            Some(Ok(Display::Catalog(report))) => Self::report(ui, report),
+            Some(Ok(Display::Catalog(kind, report))) => {
+                let worktrees =
+                    matches!(kind, Query::Worktrees) && self.host_key.is_some() && !busy;
+                if let Some(form) = Self::report(ui, report, worktrees) {
+                    self.choose(form);
+                }
+            }
             None => (),
         }
     }
 
-    fn report(ui: &mut egui::Ui, report: &Report) {
+    fn report(ui: &mut egui::Ui, report: &Report, worktrees: bool) -> Option<Form> {
         ui.separator();
+        let mut selected = None;
         match report {
             Report::Status(fields) => {
                 ui.heading("Runtime status");
@@ -393,11 +400,19 @@ impl Remote {
                             ui.weak(detail);
                         }
                     });
-                    ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
+                    if path.is_empty() {
+                        ui.weak("Full path unavailable");
+                    } else {
+                        ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
+                        if worktrees && ui.button("Request tab here…").clicked() {
+                            selected = Some(Form::for_worktree(path));
+                        }
+                    }
                     ui.separator();
                 }
             }
         }
+        selected
     }
 }
 
