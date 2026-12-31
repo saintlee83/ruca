@@ -386,13 +386,21 @@ class Verify(unittest.TestCase):
         ordinary = path.read_bytes()
         symlink = zipfile.ZipInfo("link")
         symlink.external_attr = (stat.S_IFLNK | 0o777) << 16
-        for entry in ("../outside", "C:/file", "sub\\item", SUMS, symlink):
-            path.write_bytes(ordinary)
-            with warnings.catch_warnings(), zipfile.ZipFile(path, "a") as archive:
-                warnings.simplefilter("ignore", UserWarning)
-                archive.writestr(entry, b"untrusted")
-            self.run_cli(error="ZIP entry")
-            self.assertFalse((self.folder.parent / "outside").exists())
+        # ZipInfo normalizes backslashes to slashes on Windows. Write the
+        # literal archive name and check what the verifier will actually read.
+        backslash = zipfile.ZipInfo(r"sub\item")
+        backslash.filename = backslash.orig_filename
+        for entry in ("../outside", "C:/file", backslash, SUMS, symlink):
+            name = entry if isinstance(entry, str) else entry.filename
+            with self.subTest(name=name):
+                path.write_bytes(ordinary)
+                with warnings.catch_warnings(), zipfile.ZipFile(path, "a") as archive:
+                    warnings.simplefilter("ignore", UserWarning)
+                    archive.writestr(entry, b"untrusted")
+                with zipfile.ZipFile(path) as archive:
+                    self.assertEqual(archive.infolist()[-1].orig_filename, name)
+                self.run_cli(error="ZIP entry")
+                self.assertFalse((self.folder.parent / "outside").exists())
         path.write_bytes(b"broken zip")
         self.run_cli(error="zip file")
 
