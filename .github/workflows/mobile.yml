@@ -63,12 +63,12 @@ jobs:
               "$readelf" -lW "$lib" | awk '$1 == "LOAD" { n++; if ($NF != "0x4000" && $NF != "0x10000") bad=1 } END { exit bad || n == 0 }'
             done
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruca-mobile-debug-apk
           path: target/dist/*.apk
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruca-mobile-unsigned-release-bundle
           path: target/dist/*-unsigned.aab
@@ -78,7 +78,7 @@ jobs:
     needs: android
     timeout-minutes: 25
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ruca-mobile-debug-apk
       - name: Launch the packaged app and verify its pairing screen
@@ -167,14 +167,14 @@ jobs:
             if [[ "$launch" != *SBMainWorkspace* || "$attempt" == 3 ]]; then exit 1; fi
             sleep 5
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruca-mobile-ios-simulator
           path: target/dist/*-ios-simulator-*.zip
           if-no-files-found: error
       - name: Build unsigned iPhone Release
         run: ./packaging/mobile.sh ios-device
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruca-mobile-ios-device-unsigned
           path: target/dist/*-ios-device-*-unsigned.zip
