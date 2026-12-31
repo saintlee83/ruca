@@ -2,7 +2,7 @@
 
 **This audit covers 90 headless workflows.** 0 have no dedicated entry point, 73 are partially supported, 17 are supported within the documented scope, and 0 need more evidence. In total, 73 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The [current RPC inventory](rpc-batches.md) tracks all 1,363 names across 12 implementation batches. This workflow audit keeps Orca commit `5340578cddee` for consistent comparisons. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 643 of those names. The other 516 have no matching dispatch entry. For example, an owner can rebase a branch locally even when the host has no matching rebase RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The [current RPC inventory](rpc-batches.md) tracks all 1,363 names across 12 implementation batches. This workflow audit keeps Orca commit `5340578cddee` for consistent comparisons. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 646 of those names. The other 513 have no matching dispatch entry. For example, an owner can rebase a branch locally even when the host has no matching rebase RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
@@ -17,10 +17,10 @@ The [current RPC inventory](rpc-batches.md) tracks all 1,363 names across 12 imp
 | Scope | Supported | Partial | Unavailable | Unverified | Workflows |
 | --- | --- | --- | --- | --- | --- |
 | Headless | 17 | 73 | 0 | 0 | 90 |
-| Shared | 0 | 15 | 4 | 2 | 21 |
+| Shared | 0 | 17 | 2 | 2 | 21 |
 | App | 4 | 10 | 4 | 1 | 19 |
 | Unclassified | 0 | 0 | 0 | 0 | 0 |
-| Total | 21 | 98 | 8 | 3 | 130 |
+| Total | 21 | 100 | 6 | 3 | 130 |
 
 ### Headless gaps by area
 
@@ -155,7 +155,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 
 | Workflow | Scope | Status | Current support and gaps | Evidence |
 | --- | --- | --- | --- | --- |
-| Automate the browser, target pages, capture navigation snapshots, and send input | Shared | Unavailable | The desktop embeds private WebKit tabs on macOS and uses separate native WebView windows on other systems. It does not include the browser control and automation bridge or tunnel available in the original CLI. | [Upstream RPCs (129)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1372) · `crates/ruca-desktop/src/browser.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../README.md) |
+| Automate the browser, target pages, capture navigation snapshots, and send input | Shared | Partial | A paired desktop can propose a new tab or HTTPS link in an explicitly allowed workspace. The local user reviews each proposal. The connection must stay open for approval. Existing tab control, page contents, input automation, network events and tunnels are outside this grant. | [Upstream RPCs (129)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1372) · `crates/ruca-desktop/src/browser.rs` · `crates/ruca-cli/src/main.rs` · `crates/ruca-host/tests/paired/browser_review.rs` · `crates/ruca-desktop/src/cli_requests/browser/tests.rs` · [Usage guide](../README.md) |
 | Use OS accessibility, computer input, and emulator control | Shared | Unavailable | The original CLI directly controls apps, windows, and simulators. There is no dedicated control entry point corresponding to Rust. | [Upstream RPCs (36)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1499) · `crates/ruca-cli/src/main.rs` · `crates/ruca-desktop/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Dictate with speech recognition, download models, and manage keys | Shared | Unavailable | There is no reception stream or model management connecting to the original CLI and app. | [Upstream RPCs (11)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2115) · `crates/ruca-cli/src/main.rs` · `crates/ruca-desktop/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Upload clipboard images and transfer temporary files | Shared | Partial | An explicitly enabled runtime accepts PNG and JPEG images from paired and SSH clients, in one request or connection-bound chunks. It decodes the image before publishing a private temporary file and supports explicit release, abort and expiration. Native clipboard capture and mobile upload access remain open. | [Upstream RPCs (5)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1494) · [ruca-host](../crates/ruca-host/README.md) · `crates/ruca-desktop/src/main.rs` · `crates/ruca-host/tests/paired/clipboard.rs` |
@@ -163,7 +163,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 | Register push devices, send and review notifications, and track desktop presence | Shared | Partial | There is a registration and transmission path for an independent push gateway. It failed to verify the subscription, absence history, and desktop existence status for an app runtime with the same name. | [Upstream RPCs (8)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1879) · [ruca-push-gateway](../crates/ruca-push-gateway/README.md) · [ruca-mobile](../crates/ruca-mobile/README.md) |
 | Operate tabs, panels, and layouts and sync their state | Shared | Partial | There is a basic desktop tool interface. The original CLI, tab navigation across other clients, and window layout and subscription features remain. | [Upstream RPCs (26)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1803) · `crates/ruca-desktop/src/main.rs` · [ruca-host](../crates/ruca-host/README.md) |
 | Open independent desktop IDE windows and restore saved workspace layouts | App | Partial | The desktop window reopens on the last workspace with its sidebars, tabs, terminal split shapes, the tab shown beside the front one, and open files. The desktop restores group and pane divider positions and can edit files in two groups. Independent IDE windows and layouts with more than two groups remain open. | [Upstream RPCs (1)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1521) · [Upstream source 1](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015/src/renderer/src/store/workspace-layout/frames) · `crates/ruca-desktop/src/main.rs` · [Usage guide](../README.md) |
-| Render and capture plugin panels | Shared | Unavailable | The basic worker can be executed. The panel rendering and capture feature, which is called from the original CLI, is not provided. | [Upstream RPCs (7)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1993) · `crates/ruca-desktop/src/main.rs` · `crates/ruca-cli/tests/worker.rs` · [Usage guide](../README.md) |
+| Render and capture plugin panels | Shared | Partial | The desktop and CLI display supported static components without running plugin code. A paired desktop can read one explicitly shared panel of an enabled, pinned installation. Interactive components, script execution, remote panel actions and captures are not supplied by this read. | [Upstream RPCs (7)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1993) · `crates/ruca-desktop/src/main.rs` · `crates/ruca-cli/tests/worker.rs` · `crates/ruca-plugins/src/panels.rs` · `crates/ruca-host/tests/paired/plugins/panels.rs` · [Usage guide](../README.md) |
 | Fold views and configure Jira quick and saved filters | App | Unverified | Did not determine original correspondence for screen state and filter storage method. | [Upstream RPCs (8)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2189) · `crates/ruca-desktop/src/main.rs` · [ruca-mobile](../crates/ruca-mobile/README.md) |
 | Show workspace and review status in sidebar sessions and remote lists | Shared | Unverified | The registration item is queried. The equivalence of individual significance between sidebar data aggregation and host status reporting is unverified. | [Upstream RPCs (11)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2086) · `crates/ruca-desktop/src/main.rs` · [ruca-host](../crates/ruca-host/README.md) |
 | Match upstream contracts for native chat, Markdown tabs, and link previews | Shared | Unverified | Chat history and document reading capabilities are available. Additional verification is needed for the original tab and bridge meaning mapping. | [Upstream RPCs (6)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1853) · `crates/ruca-desktop/src/main.rs` · [ruca-sessions](../crates/ruca-sessions/README.md) |
@@ -221,7 +221,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `artifacts` | 7 | 7 | 0 | 0 |
 | `automation` | 7 | 7 | 0 | 0 |
 | `bots` | 139 | 63 | 76 | 0 |
-| `browser` | 122 | 0 | 122 | 0 |
+| `browser` | 122 | 2 | 120 | 0 |
 | `clipboard` | 5 | 5 | 0 | 0 |
 | `computer` | 16 | 0 | 16 | 0 |
 | `connector` | 6 | 0 | 6 | 0 |
@@ -255,7 +255,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `orchestration` | 63 | 54 | 9 | 0 |
 | `pairedServerAsks` | 6 | 6 | 0 | 0 |
 | `pairing` | 6 | 3 | 3 | 0 |
-| `plugins` | 27 | 15 | 12 | 0 |
+| `plugins` | 27 | 16 | 11 | 0 |
 | `preflight` | 6 | 6 | 0 | 0 |
 | `project` | 2 | 1 | 1 | 0 |
 | `projectGroup` | 9 | 9 | 0 | 0 |
@@ -282,7 +282,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `workspaceCleanup` | 7 | 7 | 0 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 19 | 5 | 0 |
-| Total | 1159 | 643 | 516 | 25 |
+| Total | 1159 | 646 | 513 | 25 |
 
 ## Reproduce the audit
 

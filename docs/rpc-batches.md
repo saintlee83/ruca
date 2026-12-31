@@ -1,6 +1,6 @@
 # RPC progress by implementation batch
 
-The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **689 (50.6%)** and has **674** without a matching route.
+The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **692 (50.8%)** and has **671** without a matching route.
 
 Each upstream method belongs to one batch. An existing route can still have a smaller scope, a different request shape or additional operator approval requirements. See the [implementation plan](backend-plan.md) for tested outcomes.
 
@@ -11,9 +11,9 @@ Change compares the same upstream catalog at the start of this work (Ruca `e9815
 | Scope | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- |
 | Headless | 604 | 931 | 327 | 64.9% | +79 |
-| Shared | 85 | 414 | 329 | 20.5% | +14 |
+| Shared | 88 | 414 | 326 | 21.3% | +17 |
 | App | 0 | 18 | 18 | 0.0% | +0 |
-| **Total** | 689 | 1363 | 674 | 50.6% | +93 |
+| **Total** | 692 | 1363 | 671 | 50.8% | +96 |
 
 The headless scope covers tasks usable without a GUI. Shared methods coordinate client displays, devices or session state. App methods manage windows and UI actions. Names retained from the earlier catalog keep their [workflow scope](remaining-features.md). The generator assigns a planning scope to each new name and checks for omissions or duplicates. New names still need a separate workflow review.
 
@@ -28,12 +28,12 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | 5 | Bot conversations, activity and the sidebar | 73 | 213 | 140 | 34.3% | +13 |
 | 6 | Hosting services and connectors | 174 | 220 | 46 | 79.1% | +2 |
 | 7 | Host management, pairing and updates | 47 | 82 | 35 | 57.3% | +6 |
-| 8 | Accounts, skills, plugins and MCP | 38 | 134 | 96 | 28.4% | +5 |
+| 8 | Accounts, skills, plugins and MCP | 39 | 134 | 95 | 29.1% | +6 |
 | 9 | Mobile clients and sharing | 12 | 37 | 25 | 32.4% | +0 |
 | 10 | Desktop windows, layout and settings | 5 | 55 | 50 | 9.1% | +0 |
-| 11 | Browser integration | 0 | 141 | 141 | 0.0% | +0 |
+| 11 | Browser integration | 2 | 141 | 139 | 1.4% | +2 |
 | 12 | Computer, emulator and speech | 0 | 47 | 47 | 0.0% | +0 |
-|  | **Total** | 689 | 1363 | 674 | 50.6% | +93 |
+|  | **Total** | 692 | 1363 | 671 | 50.8% | +96 |
 
 ## Comparison with the earlier reference
 
@@ -41,15 +41,15 @@ Orca added 209 names and removed 5. Ruca routes 50 of the additions and retains 
 
 | Catalog | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| `d0c61eb25f5b` | 689 | 1363 | 674 | 50.6% |
-| `5340578cddee` | 643 | 1159 | 516 | 55.5% |
+| `d0c61eb25f5b` | 692 | 1363 | 671 | 50.8% |
+| `5340578cddee` | 646 | 1159 | 513 | 55.7% |
 
 The [workflow audit](remaining-features.md) classifies the earlier catalog `5340578cddee`. The following scope counts use that catalog.
 
 | Earlier scope | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
 | Headless | 565 | 783 | 218 | 72.2% |
-| Shared | 78 | 367 | 289 | 21.3% |
+| Shared | 81 | 367 | 286 | 22.1% |
 | App | 0 | 9 | 9 | 0.0% |
 
 ## Outstanding methods
@@ -113,7 +113,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 - **accounts** (48) — `addClaudeFromConfigDir`, `addCodexFromHome`, `addDataFromHome`, `antigravityAddCurrent`, `antigravityChatApiKeyClear`, `antigravityChatApiKeySave`, `antigravityChatApiKeyStatus`, `antigravityChatAuthApply`, `antigravityChatAuthDetect`, `antigravityChatAuthGet`, `antigravityChatSignInCancel`, `antigravityChatSignInComplete`, `antigravityChatSignInStart`, `antigravityChatSignInSubscribe`, `antigravityList`, `antigravityLoginSubscribe`, `antigravityLoginUnsubscribe`, `antigravityMoveUnheldTerminals`, `antigravityReadCurrent`, `antigravityRemove`, `antigravityRename`, `antigravityReorder`, `antigravitySelect`, `beginClaudeSignIn`, `cancelClaudeSignIn`, `consumeCodexResetCredit`, `deepseekClearApiKey`, `deepseekCredentialsStatus`, `deepseekSaveApiKey`, `finishClaudeSignIn`, `hostSignInCancel`, `hostSignInStart`, `hostSignInSubmitCode`, `hostSignInWait`, `listData`, `minimaxClearApiKey`, `minimaxClearSessionCookie`, `minimaxCredentialsStatus`, `minimaxSaveApiKey`, `minimaxSaveSessionCookie`, `removeData`, `selectCodexForTarget`, `selectData`, `setHostLaunchEnv`, `useClaudeResetGrant`, `zcodePlanClearApiKey`, `zcodePlanCredentialsStatus`, `zcodePlanSaveApiKey`
 - **mcpServers** (20) — `add`, `agentFiles.allow`, `cancelProblems`, `connect`, `copy`, `discover`, `move`, `problems`, `remove`, `sessions.restart`, `sessions.stale`, `setAgentEnabled`, `setSharedProcess`, `setWorkspaces`, `signIn.cancel`, `signIn.finish`, `signIn.start`, `signIn.wait`, `signOut`, `update`
 - **orcaAccount** (9) — `selectOrg`, `signIn.cancel`, `signIn.complete`, `signIn.start`, `signIn.wait`, `signOut`, `status`, `subscribe`, `unsubscribe`
-- **plugins** (12) — `devHook`, `devLoad`, `devRequest`, `devUnload`, `open`, `panelAction`, `readPanelEntry`, `restart`, `shot`, `shotChrome`, `shotEditor`, `shotReplay`
+- **plugins** (11) — `devHook`, `devLoad`, `devRequest`, `devUnload`, `open`, `panelAction`, `restart`, `shot`, `shotChrome`, `shotEditor`, `shotReplay`
 - **skills** (7) — `autoUpdateBundledOrca`, `cancelInstall`, `delete`, `executeBundledOrca`, `getInstallProgress`, `install`, `planBundledOrca`
 
 ### 9. Mobile clients and sharing
@@ -138,7 +138,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 
 ### 11. Browser integration
 
-- **browser** (134) — `addWordToDictionary`, `back`, `capture.start`, `capture.stop`, `certificate.proceed`, `check`, `clear`, `click`, `clientHost.attach`, `clientHost.commandResult`, `clientHost.commandResultChunk`, `clientHost.fileChannel.abort`, `clientHost.fileChannel.begin`, `clientHost.fileChannel.read`, `clientHost.fileChannel.write`, `clientHost.pageMetadata`, `clientHost.requestResult`, `clientPage.initializationAction`, `clipboardRead`, `clipboardWrite`, `console`, `cookie.delete`, `cookie.get`, `cookie.set`, `dblclick`, `dialogAccept`, `dialogDismiss`, `download`, `downloadCopyStream`, `drag`, `dropFiles`, `eval`, `exec`, `extensionList`, `extensionReload`, `fileChooserAnswer`, `fill`, `find`, `findInPage`, `focus`, `forward`, `fullScreenshot`, `geolocation`, `get`, `goto`, `grab.await`, `grab.cancel`, `grab.captureSelection`, `grab.extractHover`, `grab.navigate`, `grab.pickedPresent`, `grab.setMode`, `grab.viewportBridge`, `grab.watch`, `highlight`, `hover`, `identity.get`, `identity.set`, `intercept.disable`, `intercept.enable`, `intercept.list`, `is`, `keyboardInsertText`, `keypress`, `mouseClick`, `mouseDown`, `mouseMove`, `mouseUp`, `mouseWheel`, `network`, `openUrl`, `pagePromptAnswer`, `pdf`, `profileClearCookies`, `profileClearDefaultCookies`, `profileClearGoogleCookies`, `profileCookieRefreshSource`, `profileCreate`, `profileDelete`, `profileDetectBrowsers`, `profileImportFromBrowser`, `profileImportSitesFromBrowser`, `profileList`, `profileListSourceSites`, `profileRefreshCookies`, `readImage`, `readPrintPdf`, `releaseDownloadCopy`, `releasePrintPdf`, `reload`, `replaceMisspelling`, `saveImage`, `screencast`, `screencast.ack`, `screencast.reclaimForDesktop`, `screencast.unsubscribe`, `screenshot`, `scroll`, `scrollIntoView`, `select`, `selectAll`, `setAudioMuted`, `setCredentials`, `setDevice`, `setHeaders`, `setMedia`, `setOffline`, `setSiteColorScheme`, `setSiteFitWidth`, `siteDisplay`, `snapshot`, `stop`, `stopFindInPage`, `storage.local.clear`, `storage.local.get`, `storage.local.set`, `storage.session.clear`, `storage.session.get`, `storage.session.set`, `tabAnnotations`, `tabClose`, `tabCreate`, `tabCurrent`, `tabList`, `tabProfileClone`, `tabProfileShow`, `tabSetProfile`, `tabShow`, `tabSwitch`, `type`, `upload`, `viewport`, `wait`, `zoom`
+- **browser** (132) — `addWordToDictionary`, `back`, `capture.start`, `capture.stop`, `certificate.proceed`, `check`, `clear`, `click`, `clientHost.attach`, `clientHost.commandResult`, `clientHost.commandResultChunk`, `clientHost.fileChannel.abort`, `clientHost.fileChannel.begin`, `clientHost.fileChannel.read`, `clientHost.fileChannel.write`, `clientHost.pageMetadata`, `clientHost.requestResult`, `clientPage.initializationAction`, `clipboardRead`, `clipboardWrite`, `console`, `cookie.delete`, `cookie.get`, `cookie.set`, `dblclick`, `dialogAccept`, `dialogDismiss`, `download`, `downloadCopyStream`, `drag`, `dropFiles`, `eval`, `exec`, `extensionList`, `extensionReload`, `fileChooserAnswer`, `fill`, `find`, `findInPage`, `focus`, `forward`, `fullScreenshot`, `geolocation`, `get`, `goto`, `grab.await`, `grab.cancel`, `grab.captureSelection`, `grab.extractHover`, `grab.navigate`, `grab.pickedPresent`, `grab.setMode`, `grab.viewportBridge`, `grab.watch`, `highlight`, `hover`, `identity.get`, `identity.set`, `intercept.disable`, `intercept.enable`, `intercept.list`, `is`, `keyboardInsertText`, `keypress`, `mouseClick`, `mouseDown`, `mouseMove`, `mouseUp`, `mouseWheel`, `network`, `pagePromptAnswer`, `pdf`, `profileClearCookies`, `profileClearDefaultCookies`, `profileClearGoogleCookies`, `profileCookieRefreshSource`, `profileCreate`, `profileDelete`, `profileDetectBrowsers`, `profileImportFromBrowser`, `profileImportSitesFromBrowser`, `profileList`, `profileListSourceSites`, `profileRefreshCookies`, `readImage`, `readPrintPdf`, `releaseDownloadCopy`, `releasePrintPdf`, `reload`, `replaceMisspelling`, `saveImage`, `screencast`, `screencast.ack`, `screencast.reclaimForDesktop`, `screencast.unsubscribe`, `screenshot`, `scroll`, `scrollIntoView`, `select`, `selectAll`, `setAudioMuted`, `setCredentials`, `setDevice`, `setHeaders`, `setMedia`, `setOffline`, `setSiteColorScheme`, `setSiteFitWidth`, `siteDisplay`, `snapshot`, `stop`, `stopFindInPage`, `storage.local.clear`, `storage.local.get`, `storage.local.set`, `storage.session.clear`, `storage.session.get`, `storage.session.set`, `tabAnnotations`, `tabClose`, `tabCurrent`, `tabList`, `tabProfileClone`, `tabProfileShow`, `tabSetProfile`, `tabShow`, `tabSwitch`, `type`, `upload`, `viewport`, `wait`, `zoom`
 - **desktopBrowserBridge** (7) — `attach`, `downloadAbort`, `downloadWrite`, `fileRead`, `result`, `resultChunk`, `setUnroutedStatus`
 
 ### 12. Computer, emulator and speech
