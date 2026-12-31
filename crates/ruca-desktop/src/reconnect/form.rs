@@ -89,13 +89,12 @@ impl Form {
                 .wrap(),
             );
             ui.add_space(8.);
-            let count = request.chats.len();
-            let chats = if count == 1 {
-                "1 personal chat".into()
-            } else {
-                format!("{count} personal chats")
-            };
-            ui.label(format!("Reconnect {chats}, saved drafts, unsaved edits, tabs and project settings when Ruca restarts."));
+            ui.label(match request.chats.len() {
+                0 => "No personal chats need to move.".into(),
+                1 => "1 personal chat will follow this project.".into(),
+                count => format!("{count} personal chats will follow this project."),
+            });
+            ui.label("Ruca will restart and reconnect saved drafts, unsaved edits, tabs and project settings.");
             ui.weak("Project variable names follow the folder. Review script permissions again. Terminals, bots and automations keep their original locations.");
             let links = request.plan.linked();
             if !links.is_empty() {

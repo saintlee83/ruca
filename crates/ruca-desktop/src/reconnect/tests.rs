@@ -255,6 +255,7 @@ fn a_preview_does_not_queue_the_move_and_requires_an_explicit_choice() -> io::Re
     h.get_by_label("Check folder").click_accesskit();
     crate::job::calm::settle(&mut h);
     h.get_by_label("Verified new folder");
+    h.get_by_label("No personal chats need to move.");
     assert!(h.query_by_label("Ready to reconnect").is_none());
     h.get_by_label("Use this folder for the project")
         .click_accesskit();
@@ -396,12 +397,16 @@ fn adding_a_known_folder_at_its_new_name_opens_review_instead_of_registering_it_
     let to = root.join("renamed");
     fs::create_dir(&from)?;
     let project = store.add_as(&from, ProjectKind::Folder)?;
+    let chats = Sessions::at(store.profile_dir())?.chats()?;
+    let id = chats.create(&from, Provider::Codex)?;
+    let previous_cwd = chats.info(id)?.cwd;
     fs::rename(&from, &to)?;
     let ctx = window.ctx.clone();
     window.state_mut().add_project(&ctx, to.clone());
     crate::job::calm::settle(&mut window);
     window.get_by_label("Locate moved project");
     window.get_by_label("Verified new folder");
+    window.get_by_label("1 personal chat will follow this project.");
     assert!(window.query_by_label("Reconnect and restart").is_none());
     window
         .get_by_label("Use this folder for the project")
@@ -412,6 +417,7 @@ fn adding_a_known_folder_at_its_new_name_opens_review_instead_of_registering_it_
     window.run_steps(3);
     assert!(window.state().prompt.is_none());
     assert_eq!(store.get(&from)?, project);
+    assert_eq!(chats.info(id)?.cwd, previous_cwd);
     assert!(store.get(&to).is_err());
     assert!(!store.profile_dir().join(REQUEST).exists());
     Ok(())
