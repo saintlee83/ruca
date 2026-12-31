@@ -7,6 +7,7 @@ pub mod capacity;
 pub mod chat;
 pub mod control;
 pub mod desktop;
+mod first_push;
 pub mod gitlab_issues;
 pub mod legacy_restore;
 pub mod listen;
@@ -847,6 +848,11 @@ impl Store {
             ) = purpose
             {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
+            }
+            // Check the launch directory of terminals and chats alike. Leave the Git
+            // environment of a separately approved paired command alone.
+            if approval.is_none() {
+                first_push::offer(&mut command, Path::new(&boot.profile), &directory);
             }
             own_programs::lend(&mut command, Path::new(&boot.profile), &worker_exe);
             if interactive_workspace {

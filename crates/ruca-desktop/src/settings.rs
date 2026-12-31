@@ -1423,7 +1423,10 @@ impl Desktop {
                     "Editor only",
                     "Runs in a text editor inside a Git workspace.",
                 )
-            } else if command == Command::GoToLine {
+            } else if matches!(
+                command,
+                Command::GoToLine | Command::GoToDefinition | Command::SymbolBack
+            ) {
                 ("Editor only", "Runs in a text editor.")
             } else if command == Command::DeleteWorkspace {
                 (

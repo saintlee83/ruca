@@ -35,7 +35,7 @@ fn keys_a_file_had_before_a_command_came_stay_and_names_of_a_newer_ruca_survive(
     };
     let file = serde_json::json!({"version": 1, "keybindings": {
         "view.tasks": "Mod+Shift+J",
-        "tab.newMarkdown": ["Alt+Z", "Mod+Alt+C", replace],
+        "tab.newMarkdown": ["Alt+Z", "Mod+Alt+C", replace, "F12", "Shift+F12"],
         "workspace.openBoard": ["Mod+Shift+F11", "Mod+Shift+Y"],
         "sidebar.sleepingWorkspaces.toggle": "Mod+Shift+Period",
         "sourceControl.sendReviewNotes": "Mod+Shift+Backspace",
@@ -60,6 +60,8 @@ fn keys_a_file_had_before_a_command_came_stay_and_names_of_a_newer_ruca_survive(
         Command::ReplaceInEditor,
         Command::ToggleWordWrap,
         Command::CopyContext,
+        Command::GoToDefinition,
+        Command::SymbolBack,
     ] {
         assert!(current(&doc.chords, command).is_empty(), "{command:?}");
     }

@@ -242,6 +242,10 @@ impl Desktop {
     pub(super) fn has_editor_target(&self, command: Command) -> bool {
         let source = self.front_source();
         match command {
+            Command::GoToDefinition => {
+                self.in_own_tab() && source.is_some_and(crate::search::symbols::supported)
+            }
+            Command::SymbolBack => source.is_some() && !self.symbol_history.is_empty(),
             Command::ReplaceInEditor => source.is_some_and(|doc| !doc.read_only),
             Command::ToggleWordWrap => source.is_some() || self.diff_in_front(),
             _ => source.is_some(),
@@ -262,6 +266,8 @@ impl Desktop {
 
     pub(super) fn run_in_editor(&mut self, ctx: &Context, command: Command) {
         match command {
+            Command::GoToDefinition => self.definition(ctx, None),
+            Command::SymbolBack => self.symbol_back(),
             Command::ReplaceInEditor => self.open_find(ctx, true),
             Command::ToggleWordWrap => {
                 let source = self.front_source();

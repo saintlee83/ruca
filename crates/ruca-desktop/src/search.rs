@@ -2,6 +2,7 @@
 
 mod content;
 pub(crate) mod latest;
+pub(crate) mod symbols;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -57,6 +58,15 @@ const NAMES_LISTED: usize = 50_000;
 const MAX_DRAFTS: usize = 64;
 const TEXT_DELAY: f64 = 0.300;
 
+/// A Git worktree starts a new set of ignore rules. Its parent folder
+/// can ignore all worktrees, including the one we are searching.
+fn workspace_walk(root: &Path) -> ignore::WalkBuilder {
+    let repository = root.ancestors().any(|dir| dir.join(".git").exists());
+    let mut walk = ignore::WalkBuilder::new(root);
+    walk.require_git(repository);
+    walk
+}
+
 /// The regular files under `root` in the order of their names, by path in it, and as errors the
 /// folders that cannot be read. Symbolic links are not followed.
 fn entries(root: &Path) -> impl Iterator<Item = Result<PathBuf, PathBuf>> + Send + '_ {
@@ -68,12 +78,8 @@ fn entries(root: &Path) -> impl Iterator<Item = Result<PathBuf, PathBuf>> + Send
         }
     }
     let inside = move |path: &Path| path.strip_prefix(root).ok().map(Path::to_owned);
-    // A repository ends what the `.gitignore` files around it say, as for Git: the one in the
-    // folder of a project's worktrees leaves out every file of them. Outside of any they count too.
-    let repository = root.ancestors().any(|dir| dir.join(".git").exists());
-    ignore::WalkBuilder::new(root)
+    workspace_walk(root)
         .hidden(false)
-        .require_git(repository)
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(|entry| entry.file_name() != ".git")
         .build()
@@ -351,6 +357,7 @@ pub struct QuickOpen {
     recent: Vec<PathBuf>,
     /// The rows for a text, and whether the files were listed by then.
     shown: Latest<(String, bool), Shown>,
+    symbols: Option<Box<symbols::Symbols>>,
 }
 
 impl QuickOpen {
@@ -361,11 +368,16 @@ impl QuickOpen {
             there.retain(|path| inside.join(path).is_file());
             there
         });
+        Self::start(workspace, there.unwrap_or(recent))
+    }
+
+    fn start(workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
         Self {
             query: String::new(),
             root: workspace,
             listing: Weak::new(),
-            recent: there.unwrap_or(recent),
+            recent,
+            symbols: None,
             shown: Latest::default(),
         }
     }
@@ -1273,6 +1285,9 @@ impl Desktop {
 
     /// `worktree.quickOpen`: a palette over the workspace's files.
     pub(crate) fn quick_open(&mut self, ctx: &egui::Context) {
+        if self.symbol_palette(ctx) {
+            return;
+        }
         let front = self.front_editor().map(|(file, _)| file.to_owned());
         let documents = self
             .explorer
@@ -1306,13 +1321,14 @@ impl Desktop {
             query,
             root,
             listing: _,
+            symbols: _,
             recent,
             shown,
         } = palette;
         let (chosen, closed) = controls::palette(
             ctx,
             "quick-open",
-            "Go to file",
+            "Go to file, #symbol or :line",
             if let Some(Err(prompt)) = &place {
                 prompt
             } else if shown.known().is_none_or(|((_, listed), _)| !listed) {
@@ -1324,6 +1340,11 @@ impl Desktop {
             query,
             |ui, field| ui.add(field),
             |query| {
+                if query.starts_with('#') {
+                    // First frame after typing the prefix. File rows cannot be chosen here.
+                    ctx.request_repaint();
+                    return vec![];
+                }
                 if let Some(place) = go_to_line::row(text, query) {
                     return place.into_iter().collect();
                 }

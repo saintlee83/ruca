@@ -216,7 +216,10 @@ impl Target {
             if quiet.is_ok() && self.is_private(catalog, &refs).unwrap_or(false) {
                 let branch = self.with_prefix(&slug);
                 match self.rename(&self.branch, &branch) {
-                    Ok(()) => named.branch = branch,
+                    Ok(()) => {
+                        self.renamed_branch(catalog, &branch);
+                        named.branch = branch;
+                    }
                     Err(error) => {
                         // Git moves the branch before its settings, so it can fail halfway.
                         let old = format!("refs/heads/{}", self.branch);

@@ -27,6 +27,9 @@ pub struct Creation {
 pub(super) struct Origin {
     pub checkout: Checkout,
     pub creation: Creation,
+    /// Only a branch Ruca itself made for this checkout, never a review or an existing branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) first_push_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     automatic: Option<crate::auto_name::Record>,
 }
@@ -59,10 +62,22 @@ impl Registry {
                     source: CreationSource::Unknown,
                     created_at_ms,
                 },
+                first_push_branch: None,
                 automatic: Some(record),
             },
         );
     }
+
+    /// Carry the first push along only when Ruca itself verified and renamed the new branch.
+    pub(crate) fn renamed_branch(&mut self, path: &Path, pin: &Checkout, from: &str, to: &str) {
+        if let Some(origin) = self.origins.get_mut(path)
+            && origin.checkout == *pin
+            && origin.first_push_branch.as_deref() == Some(from)
+        {
+            origin.first_push_branch = Some(to.to_owned());
+        }
+    }
+
     pub(crate) fn automatic(
         &mut self,
         path: &Path,
@@ -117,6 +132,35 @@ impl Store {
         checkout: &Checkout,
         source: CreationSource,
     ) -> io::Result<()> {
+        self.record_creation(project, workspace, checkout, source, None)
+    }
+
+    /// As [`Self::record_workspace_creation`], for a new branch that can be published under
+    /// its own name. A review can have a local name of its own and must not take this path.
+    pub fn record_new_branch_creation(
+        &self,
+        project: &Project,
+        workspace: &Workspace,
+        checkout: &Checkout,
+        source: CreationSource,
+    ) -> io::Result<()> {
+        self.record_creation(
+            project,
+            workspace,
+            checkout,
+            source,
+            workspace.branch.clone(),
+        )
+    }
+
+    fn record_creation(
+        &self,
+        project: &Project,
+        workspace: &Workspace,
+        checkout: &Checkout,
+        source: CreationSource,
+        first_push_branch: Option<String>,
+    ) -> io::Result<()> {
         if project.kind != ProjectKind::Git
             || workspace.is_main
             || source == CreationSource::Unknown
@@ -148,6 +192,7 @@ impl Store {
             {
                 if prior.creation.source == CreationSource::Unknown && prior.automatic.is_some() {
                     prior.creation.source = source;
+                    prior.first_push_branch = first_push_branch;
                 }
                 return Ok(());
             }
@@ -161,6 +206,7 @@ impl Store {
                 workspace.path.clone(),
                 Origin {
                     checkout: checkout.clone(),
+                    first_push_branch,
                     automatic: None,
                     creation: Creation {
                         source,

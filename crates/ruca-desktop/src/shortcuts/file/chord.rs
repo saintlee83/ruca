@@ -38,6 +38,8 @@ impl Command {
             Self::ToggleWordWrap => "editor.toggleWordWrap",
             Self::CopyContext => "editor.copyContext",
             Self::GoToLine => "editor.action.gotoLine",
+            Self::GoToDefinition => "editor.action.revealDefinition",
+            Self::SymbolBack => "editor.navigateBack",
             Self::Find => "terminal.search",
             Self::ToggleSidebar => "sidebar.left.toggle",
             Self::ToggleRightSidebar => "sidebar.right.toggle",

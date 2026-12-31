@@ -217,9 +217,9 @@ impl Chats {
                 )
                 .map_err(db_err)?;
         }
-        // Only the sidebar's source filter depends on this record. The run goes ahead without it.
+        // The source filter and the first push use this record. The run goes ahead without it.
         let _ = Checkout::read(&project.path, &workspace.path).and_then(|pin| {
-            store.record_workspace_creation(&project, &workspace, &pin, CreationSource::Automation)
+            store.record_new_branch_creation(&project, &workspace, &pin, CreationSource::Automation)
         });
         Ok(())
     }
