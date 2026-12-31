@@ -671,7 +671,7 @@ pub(super) fn add_worktree(
             Some(watch) => {
                 watch.stopped()?;
                 let output = if files.terminal {
-                    let output = crate::provision::watch(&mut add, watch.stop, &mut |_| {});
+                    let output = crate::provision::terminal_checkout(&mut add, watch.stop);
                     watch.stopped().and(output)
                 } else {
                     watch.run(add, project, &dest, &made)

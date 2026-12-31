@@ -37,10 +37,21 @@ fn run(git: &mut Command, stop: &AtomicBool) -> io::Result<Vec<u8>> {
 
 /// The same for any end of it. `heard` gets what Git said last on standard error whenever there is
 /// more of it.
-pub(crate) fn watch(
+fn watch(git: &mut Command, stop: &AtomicBool, heard: &mut dyn FnMut(&[u8])) -> io::Result<Output> {
+    watch_with_grace(git, stop, heard, Duration::ZERO)
+}
+
+/// At the terminal Ctrl+C reaches Git too. Let it take back an unfinished
+/// checkout before sending another signal that could interrupt that cleanup.
+pub(crate) fn terminal_checkout(git: &mut Command, stop: &AtomicBool) -> io::Result<Output> {
+    watch_with_grace(git, stop, &mut |_| {}, crate::index::remote::GRACE)
+}
+
+fn watch_with_grace(
     git: &mut Command,
     stop: &AtomicBool,
     heard: &mut dyn FnMut(&[u8]),
+    grace: Duration,
 ) -> io::Result<Output> {
     // A server can send any amount of text along.
     const KEPT: usize = 64 * 1024;
@@ -68,8 +79,8 @@ pub(crate) fn watch(
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if stop.load(Ordering::Relaxed) {
-            break end(&mut child)?;
+        if stop.load(Ordering::Acquire) {
+            break end_after(&mut child, grace)?;
         }
         // One that fails is said below, once Git has ended.
         let _ = listen();
@@ -89,13 +100,29 @@ pub(crate) fn watch(
 }
 
 /// Ends a Git that has no process group of its own.
+#[cfg(unix)]
 pub(crate) fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
-    // On this signal Git stops its helpers too.
+    end_after(child, Duration::ZERO)
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn end_after(child: &mut Child, grace: Duration) -> io::Result<std::process::ExitStatus> {
     #[cfg(unix)]
     {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        if !grace.is_zero() && crate::interrupt::was_sigint() {
+            // A direct signal to Ruca must stop Git promptly too. Forward
+            // SIGINT to the child alone. Git may already be handling it,
+            // in which case SIGTERM could interrupt its checkout cleanup.
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+            if let Some(status) = crate::index::remote::ended_within(child, grace)? {
+                return Ok(status);
+            }
+        }
+        // Ask a remaining Git process to stop its helpers and remove its
+        // files within the same overall deadline.
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-        // It first deletes the files it wrote, which can be many.
-        for _ in 0..1500 {
+        while std::time::Instant::now() < deadline {
             if let Some(status) = child.try_wait()? {
                 return Ok(status);
             }

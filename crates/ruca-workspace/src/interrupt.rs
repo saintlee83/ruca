@@ -8,9 +8,20 @@ pub(crate) fn at_terminal() -> bool {
 }
 
 #[cfg(unix)]
+static FIRST_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+pub(crate) fn was_sigint() -> bool {
+    FIRST_SIGNAL.load(Ordering::Relaxed) == libc::SIGINT
+}
+
+#[cfg(unix)]
 pub fn watch() {
-    extern "C" fn note(_: libc::c_int) {
-        INTERRUPTED.store(true, Ordering::Relaxed);
+    extern "C" fn note(signal: libc::c_int) {
+        // Let the checkout distinguish Ctrl+C from a termination request.
+        // A second signal cannot change how we handle the first.
+        let _ = FIRST_SIGNAL.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
+        INTERRUPTED.store(true, Ordering::Release);
     }
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         unsafe {

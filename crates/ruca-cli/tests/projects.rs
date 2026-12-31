@@ -2083,15 +2083,22 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
     let begun = |what: &str| format!("echo > '{}'; sleep 600", root.join(what).display());
     let ssh = format!("{} #", begun("asked"));
     // With no signal it is Ctrl+C at a terminal, where Git can also ask the user something.
-    let interrupt = |args: &[&str], sign: &str, signal: Option<i32>| {
+    let interrupt = |args: &[&str], sign: &str, signal: Option<i32>, shim: Option<&Path>| {
         use std::{
             io::Write,
             os::{fd::FromRawFd, unix::process::CommandExt},
         };
         let _ = fs::remove_file(root.join(sign));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca"));
+        if let Some(bin) = shim {
+            let path = std::env::var_os("PATH").unwrap();
+            let dirs = std::iter::once(bin.to_owned()).chain(std::env::split_paths(&path));
+            cmd.env("PATH", std::env::join_paths(dirs).unwrap())
+                .env("ORIGINAL_PATH", path)
+                .env("SIGNALS", root);
+        }
         let mut keys = None;
-        if signal.is_none() {
+        if signal.is_none() || shim.is_some() {
             let (mut ours, mut its, none) = (0, 0, std::ptr::null_mut());
             // SAFETY: both are open and belong to nobody else once this succeeds. The hook calls
             // only what a child may call before it becomes another program.
@@ -2136,11 +2143,11 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
             assert!(Instant::now() < until, "{args:?} never began");
             std::thread::sleep(Duration::from_millis(20));
         }
-        if let Some(keys) = &mut keys {
-            keys.write_all(b"\x03").unwrap();
-        } else {
+        if let Some(signal) = signal {
             // Only to Ruca: it has to stop Git itself.
-            assert_eq!(unsafe { libc::kill(child.id() as i32, signal.unwrap()) }, 0);
+            assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        } else {
+            keys.as_mut().unwrap().write_all(b"\x03").unwrap();
         }
         let asked = Instant::now();
         let out = child.wait_with_output().unwrap();
@@ -2184,13 +2191,60 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
             ],
             &["review", "--worktree", "main", "prepare-base", "pr", "7"],
         ] {
-            let error = interrupt(args, "asked", signal);
+            let error = interrupt(args, "asked", signal, None);
             assert!(error.contains("The fetch was stopped."), "{error}");
             clean(signal, &error);
         }
         git(&main, &["config", "filter.slow.smudge", &begun("writes")]);
-        let error = interrupt(&create, "writes", signal);
+        let error = interrupt(&create, "writes", signal, None);
         assert!(error.contains("cancelled"), "{error}");
+        clean(signal, &error);
+    }
+
+    // Keep Git's signal handler busy long enough for Ruca to see the interrupt.
+    // All cases have a terminal. Only Ctrl+C also reaches the checkout directly.
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let shim = bin.join("git");
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+case " $* " in
+    *" worktree add "*)
+        trap 'echo TERM >> "$SIGNALS/received"; exit 143' TERM
+        if test -f "$SIGNALS/ignore-int"; then
+            trap '' INT
+        else
+            trap 'trap "" INT; echo INT >> "$SIGNALS/received"; sleep 0.25; echo done >> "$SIGNALS/received"; exit 130' INT
+        fi
+        echo > "$SIGNALS/ready"
+        while :; do sleep 0.05; done
+        ;;
+esac
+PATH="$ORIGINAL_PATH"
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    program::executable(&shim).unwrap();
+    let received = root.join("received");
+    for (signal, ignore_int, expected) in [
+        (None, false, "INT\ndone\n"),
+        (Some(libc::SIGINT), false, "INT\ndone\n"),
+        (Some(libc::SIGTERM), false, "TERM\n"),
+        (Some(libc::SIGINT), true, "TERM\n"),
+    ] {
+        if ignore_int {
+            fs::write(root.join("ignore-int"), "").unwrap();
+        }
+        fs::write(&received, "").unwrap();
+        let error = interrupt(&create, "ready", signal, Some(&bin));
+        assert!(error.contains("cancelled"), "{error}");
+        assert_eq!(
+            fs::read_to_string(&received).unwrap(),
+            expected,
+            "{signal:?}"
+        );
         clean(signal, &error);
     }
 
@@ -2203,7 +2257,7 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
     fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     for (name, signal) in [("copy", Some(libc::SIGINT)), ("other", None)] {
         let create = create.map(|arg| if arg == "copy" { name } else { arg });
-        let error = interrupt(&create, "hook", signal);
+        let error = interrupt(&create, "hook", signal, None);
         assert!(error.contains("remains on disk"), "{error}");
         assert_eq!(
             fs::read_to_string(root.join(name).join("slow")).unwrap(),
