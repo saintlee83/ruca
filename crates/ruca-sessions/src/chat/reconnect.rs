@@ -135,7 +135,7 @@ impl Chats {
                 .map_err(io::Error::other)?;
             if suffix.as_os_str().is_empty()
                 || child.to != first.to.join(suffix)
-                || child.to.canonicalize()? != child.to
+                || child.check_destination().is_err()
             {
                 return Err(invalid("A nested workspace changed."));
             }
@@ -191,6 +191,10 @@ impl Chats {
             ));
         }
         let result = transfer()?;
+        // A newly occupied archive slot must also roll back the chat move.
+        for pair in paths {
+            pair.check_destination()?;
+        }
         tx.commit().map_err(db_err)?;
         Ok(result)
     }
@@ -212,10 +216,7 @@ mod tests {
         let id = chats.create(&from, Provider::Codex)?;
         std::fs::rename(&from, &to)?;
         let to = to.canonicalize()?;
-        let paths = [WorkspaceMove {
-            from: from.clone(),
-            to: to.clone(),
-        }];
+        let paths = [WorkspaceMove::live(from.clone(), to.clone())];
         let rows = chats.review_moved_chats(&paths)?;
         assert_eq!(rows[0].id, id);
         let fail = || Err::<(), _>(io::Error::other("cannot save tabs"));
@@ -240,10 +241,7 @@ mod tests {
         let id = chats.create(&from, Provider::Codex)?;
         std::fs::rename(&from, &to)?;
         let to = to.canonicalize()?;
-        let paths = [WorkspaceMove {
-            from: from.clone(),
-            to: to.clone(),
-        }];
+        let paths = [WorkspaceMove::live(from.clone(), to.clone())];
         let rows = chats.review_moved_chats(&paths)?;
         let item = chats.queue_add(id, "keep these words".into())?;
         assert!(

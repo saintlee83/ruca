@@ -329,14 +329,8 @@ fn reconnect_rebases_nested_file_picks_and_requires_fresh_consent() -> std::io::
     db.change(key(&old), None, saved.as_ref()).unwrap();
     let relocate = |to: &Path| {
         let paths = [
-            WorkspaceMove {
-                from: old.clone(),
-                to: to.to_owned(),
-            },
-            WorkspaceMove {
-                from: old.join("nested"),
-                to: to.join("nested"),
-            },
+            WorkspaceMove::live(old.clone(), to.to_owned()),
+            WorkspaceMove::live(old.join("nested"), to.join("nested")),
         ];
         reconnect_drafts(profile, &paths, &[(1, tab)], &[], false, |_| Ok(()))
     };

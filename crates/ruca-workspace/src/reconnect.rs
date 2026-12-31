@@ -2,11 +2,13 @@
 //! Observe a directory while it is still present. A name, remote URL, or
 //! copied checkout alone is never proof that a new path belongs to it.
 
+mod archives;
 mod links;
 use crate::lineage::Checkout;
 use crate::{
     Catalog, Project, ProjectKind, Store, canonical_path, folders, index, invalid, lineage::FileId,
 };
+use archives::{Live, Reservation, Worktrees};
 use cap_fs_ext::DirExt;
 use links::Links;
 use serde::{Deserialize, Serialize};
@@ -86,15 +88,27 @@ pub struct Reconnect {
     generation: Uuid,
     moved: Uuid,
     links: Links,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reserved: Vec<Reservation>,
 }
 
 /// One verified directory, in the canonical spelling used by chat history.
 pub struct WorkspaceMove {
     pub from: PathBuf,
     pub to: PathBuf,
+    reserved_parent: Option<FileId>,
 }
 
 impl WorkspaceMove {
+    /// A workspace with a live destination directory.
+    pub fn live(from: PathBuf, to: PathBuf) -> Self {
+        Self {
+            from,
+            to,
+            reserved_parent: None,
+        }
+    }
+
     pub fn old(&self) -> &Path {
         crate::simplified_path(&self.from)
     }
@@ -149,6 +163,16 @@ impl Store {
             return Err(changed());
         }
         for path in paths {
+            // The sidebar also lists absent, physically archived checkouts.
+            // A merely hidden checkout still has a Git directory to verify.
+            if let Some(record) = catalog
+                .checkout_archives
+                .get(&project.path)
+                .and_then(|entries| entries.get(path))
+                && record.archived()?
+            {
+                continue;
+            }
             let checkout = Checkout::read(&project.path, path)?;
             location.linked.insert(path.clone(), checkout);
         }
@@ -211,8 +235,9 @@ impl Store {
                 "Choose the original folder on this drive. A copy or a clone has a different identity.",
             ));
         }
+        let checkouts = Worktrees::read(self, &catalog, project, to)?;
         let links = if project.kind == ProjectKind::Git {
-            Links::review(&project.path, to, &location.linked)?
+            Links::review(&project.path, to, &checkouts.live)?
         } else {
             Links::default()
         };
@@ -222,6 +247,7 @@ impl Store {
             generation: location.generation,
             moved: Uuid::new_v4(),
             links,
+            reserved: checkouts.reserved,
         };
         plan.prepare(self, &mut catalog)?;
         Ok(plan)
@@ -242,6 +268,7 @@ impl Catalog {
         target: &Path,
         paths: &[WorkspaceMove],
         moved: Uuid,
+        checkouts: &Worktrees,
     ) -> io::Result<()> {
         let project = &self.projects[i];
         let from = &project.path;
@@ -259,6 +286,10 @@ impl Catalog {
         let location = settings.location.as_mut().ok_or_else(changed)?;
         location.recorded = paths[0].to.clone();
         location.generation = moved;
+        location.linked.clone_from(&checkouts.live);
+        if let Some(previous) = &checkouts.former_default {
+            settings.worktree_roots.insert(previous.clone());
+        }
         // An earlier grant is scoped to the original registration and path.
         settings.sharing_registration = None;
         let relocate_root = |path: &Path| {
@@ -297,6 +328,9 @@ impl Catalog {
                 if rows.remove(old) {
                     rows.insert(new.into());
                 }
+            }
+            if let Some(records) = self.checkout_archives.get_mut(from) {
+                rekey(records, old, new)?;
             }
             if let Some(records) = self.worktree_lineage.get_mut(from) {
                 records.move_checkout(old, new)?;
@@ -348,7 +382,16 @@ impl Reconnect {
         self.links.paths()
     }
 
-    fn prepare(&self, store: &Store, c: &mut Catalog) -> io::Result<Vec<WorkspaceMove>> {
+    /// Retained paths inside this project. These entries have no live Git
+    /// link and must not be offered as pointer repairs.
+    pub fn archived_moves(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        self.reserved
+            .iter()
+            .filter(|r| r.from != r.to)
+            .map(|r| (r.from.as_path(), r.to.as_path()))
+    }
+
+    fn prepare(&self, store: &Store, c: &mut Catalog) -> io::Result<(Vec<WorkspaceMove>, Live)> {
         let from = &self.project.path;
         let to = &self.destination;
         if from == to || to.to_str().is_none() || !to.is_absolute() || to != &canonical_path(to)? {
@@ -373,12 +416,16 @@ impl Reconnect {
                 "This is a different folder. Choose the original folder on the same drive, not a clone or a copy.",
             ));
         }
-        let mut paths = vec![WorkspaceMove {
-            from: location.recorded.clone(),
-            to: to.canonicalize()?,
-        }];
+        let checkouts = Worktrees::read(store, c, &self.project, to)?;
+        if checkouts.reserved != self.reserved {
+            return Err(changed());
+        }
+        let mut paths = vec![WorkspaceMove::live(
+            location.recorded.clone(),
+            to.canonicalize()?,
+        )];
         if self.project.kind == ProjectKind::Git {
-            self.links.validate(from, to, &location.linked)?;
+            self.links.validate(from, to, &checkouts.live)?;
             if crate::git::root(to)?.as_deref() != Some(to) {
                 return Err(changed());
             }
@@ -390,24 +437,25 @@ impl Reconnect {
                 let suffix = prior.strip_prefix(from).map_err(|_| changed())?;
                 if suffix.as_os_str().is_empty()
                     || to.join(suffix) != current
-                    || !location.linked.contains_key(prior)
+                    || !checkouts.live.contains_key(prior)
                     || canonical_path(current)? != current
                 {
                     return Err(changed());
                 }
-                paths.push(WorkspaceMove {
-                    from: location.recorded.join(suffix),
-                    to: current.canonicalize()?,
-                });
+                paths.push(WorkspaceMove::live(
+                    location.recorded.join(suffix),
+                    current.canonicalize()?,
+                ));
             }
+            checkouts.append_archives(&mut paths)?;
         } else {
             if !self.links.paths().is_empty() {
                 return Err(changed());
             }
             folders::relocation_directory(to)?;
         }
-        c.move_registration(index, to, &paths, self.moved)?;
-        Ok(paths)
+        c.move_registration(index, to, &paths, self.moved, &checkouts)?;
+        Ok((paths, checkouts.live))
     }
 
     /// True only for this exact move, including when the app stopped just
@@ -424,6 +472,7 @@ impl Reconnect {
     /// The original and replacement directories as the session database stores them.
     pub fn session_paths(&self, store: &Store) -> io::Result<Vec<WorkspaceMove>> {
         self.prepare(store, &mut store.catalog()?)
+            .map(|(paths, _)| paths)
     }
 
     /// Publish the new catalog only after local history has followed the
@@ -438,14 +487,7 @@ impl Reconnect {
             .change_catalog(|c| {
                 let from = &self.project.path;
                 let to = self.destination();
-                let known = c
-                    .repo_settings
-                    .get(from)
-                    .and_then(|s| s.location.as_ref())
-                    .ok_or_else(changed)?
-                    .linked
-                    .clone();
-                let paths = self.prepare(store, c)?;
+                let (paths, known) = self.prepare(store, c)?;
                 // Exclude concurrent Git writes in Ruca during the repair. No
                 // paths are taken from a request until all checkout IDs match.
                 let locks = if self.project.kind == ProjectKind::Git {
@@ -457,6 +499,7 @@ impl Reconnect {
                                 .into_iter()
                                 .flat_map(|(from, to)| [from, to]),
                         )
+                        .chain(self.archived_moves().flat_map(|(old, new)| [old, new]))
                         .collect::<std::collections::BTreeSet<_>>()
                         .into_iter()
                         .map(|path| {
@@ -472,6 +515,9 @@ impl Reconnect {
                     .and_then(|s| s.location.as_ref())
                     .ok_or_else(changed)?;
                 let verify = || {
+                    for pair in &paths {
+                        pair.check_destination()?;
+                    }
                     if !from
                         .symlink_metadata()
                         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -514,6 +560,9 @@ impl Reconnect {
                         }
                     }
                 }
+                // Git probes can take time. Check the reserved paths once more
+                // before publishing the new catalog.
+                verify()?;
                 // Keep the activity gates until the catalog swap is durable.
                 Ok((result, locks))
             })

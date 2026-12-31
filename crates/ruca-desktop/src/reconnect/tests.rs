@@ -385,6 +385,102 @@ fn the_project_and_its_nested_checkout_keep_distinct_chats_and_local_changes() -
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_physically_archived_nested_worktree_keeps_its_chat_and_draft_through_restore() -> io::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let root = canonical_path(dir.path())?;
+    let from = root.join("project");
+    let to = root.join("renamed project");
+    fs::create_dir(&from)?;
+    for args in [
+        ["init", "-q", "-b", "main"],
+        ["commit", "-qm", "base", "--allow-empty"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&from)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    let store = Store::new(root.join("state"));
+    let profile = store.profile_dir();
+    let project = store.add(&from)?;
+    let folder = Path::new(".ruca/worktrees");
+    store.set_worktree_folder(&from, Some(&from.join(folder)))?;
+    let checkout = store.create_worktree(&project, "topic", None)?;
+    let old = &checkout.path;
+    let new = to.join(folder).join("topic");
+    assert_eq!(old, &from.join(folder).join("topic"));
+    // The sidebar saw the live checkout before Git removed it.
+    store.remember_project_directory(&project, store.workspaces(&project, false)?.iter())?;
+    store.save_workspace_notes(&project, &checkout, "", "review later".into())?;
+    let chats = Sessions::at(profile)?.chats()?;
+    let id = chats.create(old, Provider::Codex)?;
+    let draft = move_fixture(profile, old, Some(id), None, Some("보관 전 초안")).unwrap();
+    assert_eq!(draft.2, b"attached");
+    store.archive_checkout(&project, old, checkout.head.as_deref().unwrap())?;
+    assert!(!old.try_exists()?);
+    fs::rename(&from, &to)?;
+
+    let request = Request::review(&store, &project, &to)?;
+    assert!(request.plan.linked().is_empty());
+    assert!(request.plan.connection_files().is_empty());
+    assert_eq!(request.chats.len(), 1);
+    assert_eq!(request.chats[0].id, id);
+    request.queue(profile)?;
+    assert_eq!(chats.info(id)?.cwd, *old);
+    assert!(
+        before_window(&store, true)?
+            .unwrap()
+            .starts_with("Reconnected ")
+    );
+    let project = store.get(&to)?;
+    assert!(!new.try_exists()?);
+    let status = store.checkout_archive_status(&project, &new)?;
+    assert_eq!(status["phase"], "archived");
+    assert_eq!(status["path"], serde_json::json!(new));
+    assert_eq!(store.workspaces(&project, true)?[0].path, new);
+    assert!(move_fixture(profile, old, Some(id), None, None).is_none());
+    let check_history = || -> io::Result<()> {
+        assert_eq!(chats.info(id)?.cwd, new);
+        assert_eq!(
+            move_fixture(profile, &new, Some(id), None, None).unwrap(),
+            draft
+        );
+        assert_eq!(
+            store.project_metadata(&project)?[&new].comment,
+            "review later"
+        );
+        Ok(())
+    };
+    check_history()?;
+    let restored = store.restore_checkout(&project, &new)?;
+    assert_eq!(restored.path, new);
+    assert_eq!(restored.head, checkout.head);
+    assert_eq!(restored.branch, checkout.branch);
+    assert!(new.join(".git").is_file());
+    assert!(store.workspaces(&project, true)?.is_empty());
+    check_history()
+}
+
 #[test]
 fn adding_a_known_folder_at_its_new_name_opens_review_instead_of_registering_it_twice()
 -> io::Result<()> {
