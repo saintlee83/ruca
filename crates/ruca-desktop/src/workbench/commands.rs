@@ -60,9 +60,11 @@ impl Desktop {
             Command::DeleteWorkspace => self.list_position().is_some(),
             Command::ToggleDotfiles => self.tree_shown(),
             Command::BotItemBack => self.bot_item_shown(),
-            Command::ReplaceInEditor | Command::ToggleWordWrap | Command::CopyContext => {
-                self.has_editor_target(command)
-            }
+            Command::ReplaceInEditor
+            | Command::ToggleWordWrap
+            | Command::CopyContext
+            | Command::GoToDefinition
+            | Command::SymbolBack => self.has_editor_target(command),
             Command::NewAgentTab(_) => self.workspace.is_some() && self.startable(command),
             _ => true,
         }
@@ -191,6 +193,8 @@ impl Desktop {
             | Command::BotItemBack
             | Command::ReplaceInEditor
             | Command::ToggleWordWrap
+            | Command::GoToDefinition
+            | Command::SymbolBack
             | Command::CopyContext => self.acts(command),
         }
     }
@@ -244,9 +248,11 @@ impl Desktop {
                     | Command::SwitchChat => !elsewhere,
                     Command::DeleteWorkspace => focused.is_none(),
                     Command::ToggleDotfiles => self.tree_has_keys(ctx),
-                    Command::ReplaceInEditor | Command::ToggleWordWrap | Command::CopyContext => {
-                        editor
-                    }
+                    Command::ReplaceInEditor
+                    | Command::ToggleWordWrap
+                    | Command::CopyContext
+                    | Command::GoToDefinition
+                    | Command::SymbolBack => editor,
                     _ => true,
                 };
                 !has_keyboard || !self.acts(*command)
@@ -272,7 +278,11 @@ impl Desktop {
             Command::ToggleChildren => return self.toggle_children(),
             Command::DeleteWorkspace => return self.delete_listed(ctx),
             Command::BotItemBack => return self.leave_bot_item(),
-            Command::ReplaceInEditor | Command::ToggleWordWrap | Command::CopyContext => {
+            Command::ReplaceInEditor
+            | Command::ToggleWordWrap
+            | Command::CopyContext
+            | Command::GoToDefinition
+            | Command::SymbolBack => {
                 return self.run_in_editor(ctx, command);
             }
             Command::ToggleDotfiles => {

@@ -9,7 +9,11 @@ mod markdown;
 pub(crate) mod spelling;
 pub(crate) use markdown::longest;
 
-use crate::terminal::image_paste;
+use crate::{
+    search::symbols,
+    shortcuts::{self, Command},
+    terminal::image_paste,
+};
 use eframe::egui::{
     self, Color32, Context, Event, Galley, Id, Key, LayerId, Modifiers, PointerButton, Popup,
     PopupKind, Pos2, Rect, RectAlign, Response, TextEdit, Ui,
@@ -26,6 +30,7 @@ enum Action {
     /// One of the guesses for the misspelled word.
     Suggest(usize),
     Learn,
+    Definition(symbols::Click),
     Open(Group),
     Mark(Mark),
     Cut,
@@ -43,6 +48,7 @@ struct Field {
     images: bool,
     markdown: bool,
     lines: bool,
+    definition: Option<symbols::Click>,
 }
 
 /// The text of a field as this pass drew it.
@@ -51,6 +57,7 @@ struct Drawn {
     id: Id,
     galley: Arc<Galley>,
     at: Pos2,
+    source: Option<u64>,
     markdown: bool,
     /// Copy and Cut take the whole line when nothing is selected, as their keys do there.
     lines: bool,
@@ -143,6 +150,8 @@ pub(crate) fn entries(ui: &mut Ui, field: &Response) {
         secret: false,
         images: false,
         markdown: is_markdown(ui.ctx(), field.id),
+        definition: Popup::position_of_id(ui.ctx(), Popup::default_response_id(field))
+            .and_then(|at| definition(ui.ctx(), field.id, Some(at))),
         lines: false,
     };
     let mut state = State::load(ui.ctx());
@@ -173,10 +182,19 @@ fn drawn_key() -> Id {
 /// Tells the menu the text of a field that draws more than its text, whether the field takes
 /// Markdown, and whether its keys copy whole lines.
 pub(crate) fn drawn(output: &TextEditOutput, markdown: bool, lines: bool) {
+    record(output, markdown, lines, None);
+}
+
+pub(crate) fn drawn_source(output: &TextEditOutput, stamp: u64) {
+    record(output, false, true, Some(stamp));
+}
+
+fn record(output: &TextEditOutput, markdown: bool, lines: bool, source: Option<u64>) {
     let field = Drawn {
         id: output.response.id,
         galley: output.galley.clone(),
         at: output.galley_pos,
+        source,
         markdown,
         lines,
     };
@@ -195,6 +213,23 @@ fn told(ctx: &Context, id: Id) -> Option<Drawn> {
     })
 }
 
+/// A selection opens the editor's own context menu. Both menus follow the
+/// name under the original pointer, even when more text is selected.
+fn definition(ctx: &Context, field: Id, at: Option<Pos2>) -> Option<symbols::Click> {
+    let shown = told(ctx, field)?;
+    let stamp = shown.source?;
+    let character = match at {
+        Some(pos) => symbols::character(&shown.galley, pos - shown.at)?,
+        None => selection(ctx, field)?.sorted_cursors()[0].index,
+    };
+    Some(symbols::Click {
+        field,
+        stamp,
+        character,
+        caret: at.is_none(),
+    })
+}
+
 fn is_markdown(ctx: &Context, id: Id) -> bool {
     told(ctx, id).is_some_and(|field| field.markdown)
 }
@@ -209,6 +244,7 @@ fn text(field: &Response) -> Option<Drawn> {
                 id: field.id,
                 galley: text.galley.clone(),
                 at: text.pos,
+                source: None,
                 markdown: false,
                 lines: false,
             })
@@ -260,6 +296,10 @@ impl Field {
             (Action::SelectAll, true, true),
         ];
         first
+            .chain(
+                self.definition
+                    .map(|click| (Action::Definition(click), true, true)),
+            )
             .chain(rest)
             .filter_map(|(action, offered, enabled)| offered.then_some((action, enabled)))
     }
@@ -285,7 +325,7 @@ impl Field {
         for (action, enabled) in self.actions(ui.ctx(), state) {
             let part = match action {
                 Action::Suggest(_) => 0,
-                Action::Learn => 1,
+                Action::Learn | Action::Definition(_) => 1,
                 Action::Open(_) | Action::Mark(_) => 2,
                 _ => 3,
             };
@@ -298,6 +338,7 @@ impl Field {
                     (guess.map_or("", String::as_str), None)
                 }
                 Action::Learn => ("Add to Dictionary", None),
+                Action::Definition(_) => (Command::GoToDefinition.title(), None),
                 Action::Open(group) => (group.label(), None),
                 Action::Mark(_) => continue,
                 Action::Cut => ("Cut", Some(Key::X)),
@@ -315,6 +356,9 @@ impl Field {
                 continue;
             }
             let mut row = egui::Button::new(label);
+            if let Action::Definition(_) = action {
+                row = row.shortcut_text(shortcuts::shared_keys(ui.ctx(), Command::GoToDefinition));
+            }
             if let Some(key) = key {
                 let chord = egui::KeyboardShortcut::new(Modifiers::COMMAND, key);
                 row = row.shortcut_text(ui.ctx().format_shortcut(&chord));
@@ -452,6 +496,7 @@ fn run(ctx: &Context, state: &mut State, id: Id, action: Action) {
             }
         }
         Action::Open(_) => {}
+        Action::Definition(click) => symbols::request(ctx, click),
         Action::Cut => ctx.input_mut(|i| i.events.push(Event::Cut)),
         Action::Copy => ctx.input_mut(|i| i.events.push(Event::Copy)),
         // As with the keys, text goes before an image.
@@ -776,6 +821,7 @@ fn open(ctx: &Context, state: &mut State, pressed: Option<Id>) {
         images: image_paste::takes_images(ctx, response.id),
         markdown: is_markdown(ctx, response.id),
         lines: told(ctx, response.id).is_some_and(|field| field.lines),
+        definition: definition(ctx, response.id, (!keyboard).then_some(at)),
     };
     let row = keyboard
         .then(|| field.actions(ctx, state).find(|(_, enabled)| *enabled))

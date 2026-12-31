@@ -217,6 +217,10 @@ pub enum Command {
     ToggleWordWrap,
     /// `editor.copyContext`: the selected code with its file and lines
     CopyContext,
+    /// Follow the name at the caret in a source file.
+    GoToDefinition,
+    /// Return to the last position before a definition or symbol jump.
+    SymbolBack,
     /// Monaco's `editor.action.gotoLine`, which Orca's editor has
     GoToLine,
     /// `terminal.search`
@@ -361,6 +365,8 @@ pub(crate) fn conditional() -> impl Iterator<Item = Command> {
         Command::ReplaceInEditor,
         Command::ToggleWordWrap,
         Command::CopyContext,
+        Command::GoToDefinition,
+        Command::SymbolBack,
     ]
     .into_iter()
     .chain(agents)
@@ -418,6 +424,8 @@ impl Command {
             | Self::GoToLine
             | Self::ReplaceInEditor
             | Self::ToggleWordWrap
+            | Self::GoToDefinition
+            | Self::SymbolBack
             | Self::CopyContext => "Editors",
             Self::ToggleDotfiles => "File Explorer",
             Self::BotItemBack => "Bots",
@@ -483,6 +491,8 @@ impl Command {
             Self::ToggleWordWrap => "Toggle word wrap",
             Self::CopyContext => "Copy context",
             Self::GoToLine => "Go to line/column",
+            Self::GoToDefinition => "Go to Definition",
+            Self::SymbolBack => "Go back to previous location",
             Self::Find => "Find in terminal, file, diff, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
@@ -817,6 +827,8 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
     }
     // Control on macOS, too. Last, so that it takes no keys the user gave another command.
     bindings.push((Command::GoToLine, Modifiers::CTRL, Key::G));
+    bindings.push((Command::GoToDefinition, Modifiers::NONE, Key::F12));
+    bindings.push((Command::SymbolBack, Modifiers::SHIFT, Key::F12));
     bindings
 }
 
@@ -1581,7 +1593,8 @@ mod tests {
     fn what_acts_on_a_pane_runs_with_a_terminal_first_but_clear_yields_to_it() {
         let modifiers = Modifiers::COMMAND | Modifiers::ALT;
         // One agent's stands for them all.
-        for command in conditional().take(18) {
+        let commands = conditional().take_while(|c| !matches!(c, Command::NewAgentTab(_)));
+        for command in commands.chain([Command::NewAgentTab("claude")]) {
             let chord = Chord::of(command, modifiers, Key::Y).unwrap();
             let tap = Chord::of_binding(Modifiers::SHIFT, None);
             let chords = Chords::from([(name(command), Bound::Many(vec![chord, tap]))]);

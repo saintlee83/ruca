@@ -1020,6 +1020,7 @@ struct Desktop {
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
+    symbol_history: Vec<terminal::Source>,
     search: search::Search,
     ports: ports::Ports,
     checks: checks_panel::Checks,
@@ -1448,6 +1449,7 @@ impl Desktop {
             agent_runs: Default::default(),
             find: None,
             quick_open: None,
+            symbol_history: vec![],
             search: search::Search::default(),
             ports: ports::Ports::default(),
             checks: checks_panel::Checks::default(),
@@ -1859,6 +1861,7 @@ impl Desktop {
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
+        self.symbol_history.clear();
         let answers = ruca_workspace::reach::answers(&path);
         self.explorer = match answers.and_then(|()| Explorer::open(&path)) {
             Ok(mut explorer) => {

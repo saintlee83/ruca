@@ -130,6 +130,8 @@ impl Desktop {
                     | Command::Find
                     | Command::ReplaceInEditor
                     | Command::CopyContext
+                    | Command::GoToDefinition
+                    | Command::SymbolBack
             )
         {
             return false;
