@@ -3466,6 +3466,9 @@ impl Desktop {
                 let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
+                    // egui computes the end eagerly, even when it already has
+                    // a cursor. Preserve its default for the very first focus.
+                    .cursor_at_end(caret.is_none())
                     .frame(false)
                     .margin(wrap.margin)
                     .desired_width(f32::INFINITY)
@@ -3628,7 +3631,12 @@ impl Desktop {
                             let lane =
                                 Rect::from_x_y_ranges(wrap.edge - 12.0..=wrap.edge, rect.y_range());
                             let rest = &text[start.byte..];
-                            if folding && folds.chevron(ui, line, rest, lane, over_gutter) {
+                            // The last line cannot start a block. In a file with a
+                            // single long line, searching for a newline scans it all.
+                            if folding
+                                && line < laid.end().line
+                                && folds.chevron(ui, line, rest, lane, over_gutter)
+                            {
                                 toggled = Some(line);
                             }
                         }
