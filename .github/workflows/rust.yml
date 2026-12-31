@@ -46,6 +46,9 @@ jobs:
       - name: Check formatting
         if: matrix.os == 'ubuntu-24.04'
         run: cargo fmt --all -- --check
+      - name: Test the offline package verifier
+        if: matrix.os == 'ubuntu-24.04'
+        run: python3 -B packaging/test-verify-release.py
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Tests look at what happens while no way to pull is set. Git for Windows sets one for everyone.
@@ -102,7 +105,7 @@ jobs:
       - name: Hash release files
         if: runner.os != 'Windows'
         run: ./packaging/checksums.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows'
         with:
           name: ruca-windows-desktop-binaries
@@ -114,7 +117,7 @@ jobs:
             target/release/ruca-session.exe
             target/release/ruca-update.exe
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os != 'Windows'
         with:
           name: ruca-${{ runner.os }}-${{ runner.arch }}
@@ -126,7 +129,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ruca-windows-desktop-binaries
           path: target/windows
@@ -135,7 +138,7 @@ jobs:
       - run: ./packaging/nsis.sh target/windows
       - run: python3 packaging/headless.py target/windows --target x86_64-pc-windows-msvc
       - run: ./packaging/checksums.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruca-Windows-X64
           path: target/dist/*
@@ -146,7 +149,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ruca-Windows-X64
       - name: Install, run and uninstall each package
