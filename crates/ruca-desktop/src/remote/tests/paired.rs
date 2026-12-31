@@ -1,0 +1,175 @@
+//! The same flow as in the two windows. Only the host is a separate
+//! process. Neither harness starts a native window or loads a website.
+use super::{Window, fill, press, remote_window};
+use crate::{
+    egui,
+    single_instance::{Claim, claim},
+};
+use egui_kittest::{Harness, kittest::Queryable};
+use std::{
+    io,
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const WAIT: Duration = Duration::from_secs(60);
+
+struct Host(Child);
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn host(folder: &Path, profile: &Path, workspace: &Path, link: &Path) -> io::Result<Host> {
+    // Run the host from this build only. A missing binary is a test
+    // failure, even if an installation is available on the system.
+    let exe = std::env::current_exe()?;
+    let binary = exe
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("ruca-host");
+    assert!(binary.symlink_metadata()?.is_file());
+    assert!(profile.starts_with(folder) && workspace.starts_with(folder));
+    let mut server = Host(
+        Command::new(binary)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_clear()
+            .current_dir(folder)
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", folder)
+            .env("RUCA_HOME", profile)
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["--listen", "127.0.0.1:0", "--identity-file"])
+            .arg(folder.join("host.db"))
+            .arg("--pairing-file")
+            .arg(link)
+            .arg("--allow-browser-review")
+            .arg(workspace)
+            .spawn()?,
+    );
+    let deadline = Instant::now() + WAIT;
+    while !link.is_file() {
+        assert!(
+            Instant::now() < deadline && server.0.try_wait()?.is_none(),
+            "local host did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(server)
+}
+
+fn click<T>(h: &mut Harness<'_, T>, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.run_steps(3);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+}
+
+fn until<T>(
+    client: &mut Window,
+    owner: &mut Harness<'_, T>,
+    step: &str,
+    done: impl Fn(&Window, &Harness<'_, T>) -> bool,
+) {
+    let deadline = Instant::now() + WAIT;
+    while !done(client, owner) {
+        assert!(Instant::now() < deadline, "timed out waiting for {step}");
+        std::thread::sleep(Duration::from_millis(10));
+        owner.run_steps(1);
+        client.run_steps(1);
+    }
+}
+
+#[test]
+#[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
+fn browser_decisions_between_windows() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().canonicalize()?;
+    let mut owner = crate::tests::window(&folder)?;
+    let store = owner.state().store.clone();
+    let profile = store.profile_dir();
+    let Claim::Owner(mut instance) = claim(profile, None, WAIT, false)? else {
+        panic!("the isolated profile must be free")
+    };
+    instance.listen(&owner.ctx);
+    owner.state_mut().instance = Some(*instance);
+    let path = owner.state().workspace.clone().unwrap();
+    let tabs = owner.state().benches[&path].list.len();
+    let link = folder.join("access.link");
+    let _server = host(&folder, profile, &path, &link)?;
+
+    let mut client = remote_window();
+    client.state_mut().destination(link, None);
+    client.run_steps(5);
+    press(&mut client, "Status");
+    until(&mut client, &mut owner, "status", |client, _| {
+        client.state().pending.is_none()
+    });
+    client.run_steps(4);
+    client.get_by_label("Runtime status");
+
+    let review = "Review a browser request";
+    let url = "https://example.invalid/demo";
+    for choice in ["Decline", "Stop waiting", "Open blank tab"] {
+        press(&mut client, "Request tab…");
+        fill(&mut client, "Workspace on the host", path.to_str().unwrap());
+        let approve = choice == "Open blank tab";
+        if approve {
+            press(&mut client, "Request a blank tab");
+        } else {
+            fill(&mut client, "HTTPS address", url);
+        }
+        press(&mut client, "Review request");
+        assert!(client.state().pending.is_none());
+        click(&mut client, "Send request");
+        until(&mut client, &mut owner, "local review", |client, owner| {
+            if let Some(Err(reason)) = client.state().reply.as_ref() {
+                panic!("could not submit the request: {reason}");
+            }
+            client
+                .query_by_label("Waiting for local approval on the host…")
+                .is_some()
+                && owner.query_by_label(review).is_some()
+        });
+        owner.run_steps(4);
+        assert_eq!(owner.state().benches[&path].list.len(), tabs);
+        if !approve {
+            owner.get_by_label(url);
+        }
+        if choice == "Stop waiting" {
+            press(&mut client, choice);
+        } else {
+            click(&mut owner, choice);
+        }
+        until(&mut client, &mut owner, choice, |client, owner| {
+            client.state().pending.is_none() && owner.query_by_label(review).is_none()
+        });
+        client.run_steps(4);
+        client.get_by_label_contains(match choice {
+            "Decline" => "The host declined the request.",
+            "Stop waiting" => "Stopped waiting.",
+            _ => "The host opened a tab.",
+        });
+        assert_eq!(
+            owner.state().benches[&path].list.len(),
+            tabs + usize::from(approve)
+        );
+    }
+    Ok(())
+}

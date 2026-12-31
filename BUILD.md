@@ -63,6 +63,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
+On Linux, you can also test browser requests between two test windows and a matching host on the loopback interface. This check needs the host binary from the same build. It uses a temporary profile and checks refusal, cancellation and approval of a blank tab without loading any website.
+
+```sh
+cargo build --locked --workspace --bin ruca-host
+cargo test --locked --workspace --bin ruca-desktop -- --ignored --exact remote::tests::paired::browser_decisions_between_windows
+```
+
 Use the commands below to build and verify without the app. The `backend-release` alias selects 16 of the 19 workspace crates and builds 10 headless executables. Install Git and the OpenSSL CLI to run the integration tests that use temporary repositories and local TLS. Some of them look at what happens while no way to pull is set, so they fail if your own Git configuration sets `pull.rebase` or `pull.ff`. Git for Windows sets the first.
 
 ```sh

@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod paired;
+
 use super::*;
 use egui_kittest::kittest::Queryable;
 
@@ -175,8 +178,122 @@ fn a_changed_ssh_route_and_a_small_window_do_not_reuse_an_old_form() {
     }
     press(&mut h, "Bot memory…");
     h.get_by_label("Bot ID");
+    press(&mut h, "Connection…");
     fill(&mut h, "SSH host (optional)", "2");
     assert!(h.query_by_label("Bot ID").is_none());
     assert!(h.state().selected.is_none());
     assert_eq!(h.state().host_key.as_deref(), Some("demo-key"));
+}
+
+#[test]
+fn the_result_stays_visible_after_the_runtime_window_shrinks() {
+    let mut h = remote_window();
+    select_link(&mut h);
+    let accounts = summary::Accounts::decode(&serde_json::json!({
+        "ok":true, "result":{"accounts":[{"provider":"codex","name":"Design","slots":[]}]}
+    }))
+    .unwrap();
+    let (tx, receiver) = oneshot::channel();
+    h.state_mut().pending = Some(Pending {
+        receiver,
+        submitted: None,
+    });
+    assert!(
+        tx.send(Ok(("not-for-display".into(), Display::Accounts(accounts))))
+            .is_ok()
+    );
+    h.run_steps(5);
+    for size in [egui::vec2(380., 310.), egui::vec2(820., 690.)] {
+        h.set_size(size);
+        h.run_steps(6);
+        assert!(h.query_by_label("SSH host (optional)").is_none());
+        assert!(painted(&h, "Design"));
+        for label in ["Connection…", "Shared accounts", "Design"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(h.ctx.screen_rect().contains_rect(rect), "{label} {rect:?}");
+        }
+    }
+    h.set_size(egui::vec2(380., 310.));
+    h.run_steps(6);
+    press(&mut h, "All views");
+    h.get_by_label("Request tab…");
+    assert!(h.query_by_label("Design").is_none());
+}
+
+fn painted(h: &Window, label: &str) -> bool {
+    h.output().shapes.iter().any(|shape| {
+        let egui::Shape::Text(text) = &shape.shape else {
+            return false;
+        };
+        text.galley.text() == label
+            && shape
+                .clip_rect
+                .intersect(h.ctx.screen_rect())
+                .contains_rect(text.visual_bounding_rect())
+    })
+}
+
+#[test]
+fn viewing_a_saved_connection_keeps_the_form_until_the_route_changes() {
+    let mut h = remote_window();
+    h.set_size(egui::vec2(380., 240.));
+    let file = PathBuf::from("private-fixture");
+    h.state_mut().environments.push((
+        "Workshop".into(),
+        ruca_workspace::Environment {
+            pairing_file: file.clone(),
+            host_key: "fixture-key".into(),
+            ssh: None,
+        },
+    ));
+    h.state_mut()
+        .destination(file, Some(("Workshop".into(), "fixture-key".into(), None)));
+    h.state_mut().choose(Form::Bot("test-entry".into()));
+    h.run_steps(6);
+    press(&mut h, "Connection…");
+    assert!(h.query_by_label("Bot ID").is_none());
+    press(&mut h, "Hide connection");
+    assert!(matches!(&h.state().form,Form::Bot(id) if id=="test-entry"));
+    press(&mut h, "Connection…");
+    fill(&mut h, "SSH host (optional)", "dev-host");
+    h.run_steps(26);
+    assert!(matches!(h.state().form, Form::None));
+    assert_eq!(h.state().ssh, "dev-host");
+    assert!(painted(&h, "dev-host"));
+    assert_eq!(h.state().host_key.as_deref(), Some("fixture-key"));
+}
+
+#[test]
+fn a_compact_result_can_return_to_its_inputs_and_stop_a_pending_tab() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let mut h = remote_window();
+    select_link(&mut h);
+    let bot = Uuid::new_v4().to_string();
+    h.state_mut().choose(Form::Bot(bot.clone()));
+    h.state_mut().reply = Some(Err("No permission"));
+    h.set_size(egui::vec2(380., 310.));
+    h.run_steps(6);
+    assert!(painted(&h, "No permission"));
+    press(&mut h, "Edit details");
+    assert!(matches!(&h.state().form,Form::Bot(id) if *id==bot));
+    assert!(h.state().reply.is_none());
+    press(&mut h, "All views");
+    let (tx, receiver) = oneshot::channel();
+    h.state_mut().pending = Some(Pending {
+        receiver,
+        submitted: Some(Arc::new(AtomicBool::new(true))),
+    });
+    for size in [egui::vec2(780., 650.), egui::vec2(380., 310.)] {
+        h.set_size(size);
+        h.run_steps(6);
+        assert!(painted(&h, "Stop waiting"));
+    }
+    press(&mut h, "Stop waiting");
+    assert!(
+        tx.send(Ok(("retired".into(), Display::Decision("Old tab opened"))))
+            .is_err()
+    );
+    h.run_steps(4);
+    assert!(h.query_by_label("Old tab opened").is_none());
+    assert_eq!(h.state().host_key.as_deref(), Some("not-for-display"));
 }

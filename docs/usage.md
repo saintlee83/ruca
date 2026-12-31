@@ -1418,7 +1418,7 @@ In the sidebar open **Add project → Remote runtime…**. Choose a saved enviro
 - **Plugin panel…** takes the plugin and panel IDs supplied by the host owner. Choose **Read panel** to preview the approved text, lists and progress indicators. This does not install a plugin or run its code on the client.
 - **Request tab…** sends a proposal to the owner of a workspace on the host. Enter its full path from **Worktrees**, then enter an HTTPS address or choose a blank tab. Use **Review request** to check the destination and address. Click **Send request** to ask the owner. The owner must approve the request in the host window. **Stop waiting** ends the request and cannot undo a tab that already opened.
 
-These are snapshots. Repeat a read to refresh it. **Clear** removes the displayed form and results. Changing destinations clears pending requests. The [host guide](../crates/ruca-host/README.md) explains which permissions to grant for each operation.
+These are snapshots. Repeat a read to refresh it. **Clear** removes the displayed form and results. A small window shows one view at a time. Use **All views** to return to the list or **Edit details** to adjust a lookup. Open **Connection…** to see the saved environment or change the route. Changing the destination clears the form and results. Cancel a pending request before connecting elsewhere. The [host guide](../crates/ruca-host/README.md) explains which permissions to grant for each operation.
 
 ### Mobile and web clients
 

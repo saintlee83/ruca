@@ -25,6 +25,8 @@ pub struct Remote {
     form: Form,
     fields: Uuid,
     route_field: Uuid,
+    editing_connection: bool,
+    return_to_top: bool,
 }
 
 impl Remote {
@@ -36,6 +38,8 @@ impl Remote {
 
     fn choose(&mut self, form: Form) {
         self.form = form;
+        self.return_to_top = true;
+        self.editing_connection = false;
         // A different host or action must not inherit text, focus or undo history.
         self.fields = Uuid::new_v4();
         self.pending = None;
@@ -105,6 +109,7 @@ impl Remote {
             Err(oneshot::error::TryRecvError::Closed) => Err("The request stopped unexpectedly."),
             Err(oneshot::error::TryRecvError::Empty) => return,
         };
+        self.return_to_top = true;
         self.reply = Some(value);
         self.pending = None;
     }
@@ -115,11 +120,12 @@ impl Remote {
         }
         self.poll();
         let mut open = true;
-        let room = (ctx.screen_rect().size() - egui::vec2(32., 56.)).max(egui::vec2(240., 130.));
+        // The toolkit sizes the contents separately from the title and window frame.
+        let room = (ctx.screen_rect().size() - egui::vec2(54., 108.)).max(egui::vec2(210., 88.));
         egui::Window::new("Remote runtime")
             .open(&mut open)
-            .default_size(egui::vec2(580., 410.).min(room))
-            .min_width(240.)
+            .default_size(egui::vec2(580., 470.).min(room))
+            .min_size(egui::vec2(210., 88.))
             .max_size(room)
             .vscroll(true)
             .show(ctx, |ui| self.body(ui));
@@ -156,13 +162,15 @@ impl Remote {
             self.destination(path, None);
         }
         let label = ui.label("SSH host (optional)");
-        if ui
+        let route = ui
             .add(egui::TextEdit::singleline(&mut self.ssh).id_salt(self.route_field))
-            .labelled_by(label.id)
-            .changed()
-        {
+            .labelled_by(label.id);
+        if route.changed() {
             // Retain the pinned key. Changing a route is not permission to switch hosts.
             self.choose(Form::None);
+            self.editing_connection = true;
+            self.return_to_top = false;
+            route.scroll_to_me(None);
             self.selected = None;
         }
     }
@@ -185,16 +193,7 @@ impl Remote {
         Some(format!("{name} · {route} · {short}"))
     }
 
-    fn body(&mut self, ui: &mut egui::Ui) {
-        self.source(ui);
-        if !self.has_destination() {
-            return;
-        }
-        let busy = self.pending.is_some();
-        let host = self.host_label();
-        if let Some(reference) = &host {
-            ui.weak(reference);
-        }
+    fn actions(&mut self, ui: &mut egui::Ui, busy: bool) {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (query, label) in [
@@ -237,7 +236,63 @@ impl Remote {
                 ui.weak("Read Status before entering a bot ID, plugin panel or address.");
             }
         });
-        if !matches!(self.form, Form::None) {
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.return_to_top) {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
+        let busy = self.pending.is_some();
+        let short = ui.available_width() < 480. || ui.clip_rect().height() < 380.;
+        let detail = short && (busy || self.reply.is_some() || !matches!(self.form, Form::None));
+        let has_form = !matches!(self.form, Form::None);
+        if self.host_key.is_some() || detail {
+            ui.horizontal_wrapped(|ui| {
+                if detail && !busy && !self.editing_connection && ui.button("All views").clicked() {
+                    self.choose(Form::None);
+                }
+                if self.host_key.is_some() && !busy {
+                    let label = if self.editing_connection {
+                        "Hide connection"
+                    } else {
+                        "Connection…"
+                    };
+                    if ui.button(label).clicked() {
+                        // Opening connection settings alone keeps the draft. An
+                        // actual link, environment or route change retires it.
+                        self.editing_connection = !self.editing_connection;
+                        self.return_to_top = true;
+                    }
+                }
+                if detail
+                    && has_form
+                    && !self.editing_connection
+                    && self.reply.is_some()
+                    && ui.button("Edit details").clicked()
+                {
+                    self.reply = None;
+                    self.return_to_top = true;
+                }
+                if !short && let Some(reference) = self.host_label() {
+                    ui.weak(reference);
+                }
+            });
+            if short && let Some(reference) = self.host_label() {
+                ui.add(egui::Label::new(RichText::new(reference).weak()).wrap());
+            }
+        }
+        if !busy && ((self.host_key.is_none() && !detail) || self.editing_connection) {
+            self.source(ui);
+            if self.editing_connection && self.host_key.is_some() {
+                return;
+            }
+        }
+        if self.has_destination() && !detail {
+            self.actions(ui, busy);
+        }
+        let show_result = detail && (busy || self.reply.is_some());
+        if !matches!(self.form, Form::None) && !show_result {
+            let host = self.host_label();
             ui.separator();
             let change = ui
                 .push_id(self.fields, |ui| self.form.show(ui, busy, host.as_deref()))
