@@ -13,6 +13,9 @@ pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
 pub const APPROVALS: &str = "ruca.agentChat.approvals.v1";
 pub const QUESTIONS: &str = "ruca.agentChat.questions.v1";
+pub const CURRENT_REQUESTS: &str = "ruca.agentChat.currentRequests.v1";
+pub const OPERATIONS: &str = "ruca.agentChat.operations.v1";
+pub const EXCERPT: &str = "ruca.agentChat.continuationContext.v1";
 pub const FIND: &str = "ruca.agentChat.find.v1";
 pub const FIND_VARIANTS: &str = "agent-session.find-search-variants.v1";
 
@@ -36,6 +39,28 @@ impl std::str::FromStr for BatchItem {
             return Err(invalid);
         }
         Ok(Self { id, revision })
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextCursor {
+    pub epoch: String,
+    pub sequence: u64,
+}
+
+impl std::str::FromStr for ContextCursor {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let error = "Use EPOCH:SEQUENCE from the conversation commands";
+        let (epoch, sequence) = value.split_once(':').ok_or(error)?;
+        if epoch.is_empty() || epoch.len() > 128 || epoch.chars().any(char::is_control) {
+            return Err(error);
+        }
+        Ok(Self {
+            epoch: epoch.to_owned(),
+            sequence: sequence.parse().map_err(|_| error)?,
+        })
     }
 }
 
@@ -112,6 +137,12 @@ fn page() -> u16 {
 }
 
 crate::rpc_commands::rpc_commands! {
+    /// Read live questions or approvals for an individually authorized chat.
+    CurrentRequests => "agentSession.currentRequests" {
+        /// Use a previous marker to detect replaced or expired offers.
+        #[arg(long)] #[serde(skip_serializing_if="Option::is_none")] version:Option<Uuid>,
+        #[arg(long,requires="version")] #[serde(skip_serializing_if="Option::is_none")] cursor:Option<u32>,
+    }
     /// List pending single-choice Claude questions on an opted-in turn.
     Questions => "ruca.agentSession.questions" {}
     /// Choose one displayed answer. Retry with the same UUID if confirmation is missing.
@@ -134,6 +165,11 @@ crate::rpc_commands::rpc_commands! {
     }
     /// Inspect context boundaries and any approved context command.
     Commands => "agentSession.commands" {}
+    /// Read a bounded text excerpt of settled messages since the last clear.
+    ContinuationContext => "agentSession.continuationContext" {
+        #[arg(long)] workspace_id:String,
+        #[arg(long="cursor",value_name="EPOCH:SEQUENCE")] expected_cursor:ContextCursor,
+    }
     /// Apply the owner's exact context reset. The local journal is retained.
     ClearContext => "agentSession.conversationCommand" {
         #[arg(skip=String::from("clear"))] command:String,
@@ -156,6 +192,18 @@ crate::rpc_commands::rpc_commands! {
     History => "agentSession.history" {
         #[arg(long)] before:Option<u64>,
         #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Check the original request UUID after losing a send, enqueue or send-all reply.
+    SendRecorded => "agentSession.sendRecorded" {
+        #[arg(long="request-id")] client_message_id:Uuid,
+    }
+    /// Locate the first matching turn before the oldest turn on screen.
+    EarlierOperations => "agentSession.earlierOperations" {
+        /// Repeat for up to 128 request or queue item UUIDs.
+        #[arg(long="operation",required=true)] operation_ids:Vec<Uuid>,
+        #[arg(long="before")] before_sequence:u64,
+        /// Require the same epoch as the continuation cursor from commands.
+        #[arg(long)] #[serde(skip_serializing_if="Option::is_none")] epoch:Option<String>,
     }
     /// Find text in settled native messages since the last context clear.
     Find => "agentSession.find" {
@@ -300,6 +348,77 @@ mod tests {
     struct Cli {
         #[command(flatten)]
         chat: Request,
+    }
+
+    #[test]
+    fn paired_chat_review_commands_keep_the_selected_scope_and_cursor() {
+        let chat = Uuid::new_v4().to_string();
+        let request = Uuid::new_v4().to_string();
+        let item = Uuid::new_v4().to_string();
+        for (args, method, extra) in [
+            (
+                vec!["send-recorded", "--request-id", &request],
+                "agentSession.sendRecorded",
+                json!({"clientMessageId":request}),
+            ),
+            (
+                vec![
+                    "earlier-operations",
+                    "--operation",
+                    &request,
+                    "--operation",
+                    &item,
+                    "--before",
+                    "28",
+                ],
+                "agentSession.earlierOperations",
+                json!({"operationIds":[request,item],"beforeSequence":28}),
+            ),
+            (
+                vec!["current-requests"],
+                "agentSession.currentRequests",
+                json!({}),
+            ),
+            (
+                vec!["current-requests", "--version", &request, "--cursor", "12"],
+                "agentSession.currentRequests",
+                json!({"version":request,"cursor":12}),
+            ),
+            (
+                vec![
+                    "continuation-context",
+                    "--workspace-id",
+                    "worktree-shared",
+                    "--cursor",
+                    "5bb661:48",
+                ],
+                "agentSession.continuationContext",
+                json!({"workspaceId":"worktree-shared","expectedCursor":{"epoch":"5bb661","sequence":48}}),
+            ),
+        ] {
+            let command = Cli::try_parse_from(["chat", chat.as_str()].into_iter().chain(args))
+                .unwrap()
+                .chat;
+            let mut params = extra;
+            params["sessionId"] = json!(chat);
+            assert_eq!(command.into_rpc(), (method, Some(params)));
+        }
+        assert!(Cli::try_parse_from(["chat", &chat, "current-requests", "--cursor", "1"]).is_err());
+        assert!(
+            Cli::try_parse_from(["chat", &chat, "earlier-operations", "--before", "1"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "chat",
+                &chat,
+                "continuation-context",
+                "--workspace-id",
+                "foo",
+                "--cursor",
+                "other"
+            ])
+            .is_err()
+        );
     }
 
     #[test]

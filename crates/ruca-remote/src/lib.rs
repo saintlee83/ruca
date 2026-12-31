@@ -3971,6 +3971,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "This host has not enabled file copies for a controlled chat",
             )),
             RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::ContinuationContext { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::EXCERPT,
+                    "Host does not share conversation excerpts",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::CurrentRequests { .. }) =>
+            {
+                Some((
+                    agent_chat::CURRENT_REQUESTS,
+                    "Host has not shared interactive requests",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::SendRecorded { .. }
+                        | agent_chat::Command::EarlierOperations { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::OPERATIONS,
+                    "Host has not shared native chat message receipts",
+                ))
+            }
+            RuntimeRequest::Chat(request)
                 if matches!(request.command, agent_chat::Command::Find { .. }) =>
             {
                 Some((
@@ -4186,6 +4217,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 Some((
                     bots::START_SESSION,
                     "Host did not enable blank bot sessions",
+                ))
+            }
+            RuntimeRequest::Bot(action) if matches!(**action, bots::Command::OpenChat { .. }) => {
+                Some((
+                    bots::OPEN_CHAT,
+                    "Host does not share existing bot chats by ID",
+                ))
+            }
+            RuntimeRequest::Bot(action) if matches!(**action, bots::Command::TidyUp { .. }) => {
+                Some((
+                    bots::TIDY_UP,
+                    "Host does not share bot memory tidy-up status",
                 ))
             }
             RuntimeRequest::BotAdmin(_) => Some((

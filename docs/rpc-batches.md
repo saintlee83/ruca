@@ -1,6 +1,6 @@
 # RPC progress by implementation batch
 
-The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **681 (50.0%)** and has **682** without a matching route.
+The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **689 (50.6%)** and has **674** without a matching route.
 
 Each upstream method belongs to one batch. An existing route can still have a smaller scope, a different request shape or additional operator approval requirements. See the [implementation plan](backend-plan.md) for tested outcomes.
 
@@ -10,10 +10,10 @@ Change compares the same upstream catalog at the start of this work (Ruca `e9815
 
 | Scope | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- |
-| Headless | 601 | 931 | 330 | 64.6% | +76 |
-| Shared | 80 | 414 | 334 | 19.3% | +9 |
+| Headless | 604 | 931 | 327 | 64.9% | +79 |
+| Shared | 85 | 414 | 329 | 20.5% | +14 |
 | App | 0 | 18 | 18 | 0.0% | +0 |
-| **Total** | 681 | 1363 | 682 | 50.0% | +85 |
+| **Total** | 689 | 1363 | 674 | 50.6% | +93 |
 
 The headless scope covers tasks usable without a GUI. Shared methods coordinate client displays, devices or session state. App methods manage windows and UI actions. Names retained from the earlier catalog keep their [workflow scope](remaining-features.md). The generator assigns a planning scope to each new name and checks for omissions or duplicates. New names still need a separate workflow review.
 
@@ -23,33 +23,33 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Runs, workers and schedules | 65 | 73 | 8 | 89.0% | +27 |
 | 2 | Terminals and worktrees | 53 | 84 | 31 | 63.1% | +5 |
-| 3 | Native agents and conversation tools | 67 | 102 | 35 | 65.7% | +8 |
+| 3 | Native agents and conversation tools | 71 | 102 | 31 | 69.6% | +12 |
 | 4 | Git, projects and files | 151 | 175 | 24 | 86.3% | +23 |
-| 5 | Bot conversations, activity and the sidebar | 71 | 213 | 142 | 33.3% | +11 |
+| 5 | Bot conversations, activity and the sidebar | 73 | 213 | 140 | 34.3% | +13 |
 | 6 | Hosting services and connectors | 174 | 220 | 46 | 79.1% | +2 |
 | 7 | Host management, pairing and updates | 47 | 82 | 35 | 57.3% | +6 |
-| 8 | Accounts, skills, plugins and MCP | 36 | 134 | 98 | 26.9% | +3 |
+| 8 | Accounts, skills, plugins and MCP | 38 | 134 | 96 | 28.4% | +5 |
 | 9 | Mobile clients and sharing | 12 | 37 | 25 | 32.4% | +0 |
 | 10 | Desktop windows, layout and settings | 5 | 55 | 50 | 9.1% | +0 |
 | 11 | Browser integration | 0 | 141 | 141 | 0.0% | +0 |
 | 12 | Computer, emulator and speech | 0 | 47 | 47 | 0.0% | +0 |
-|  | **Total** | 681 | 1363 | 682 | 50.0% | +85 |
+|  | **Total** | 689 | 1363 | 674 | 50.6% | +93 |
 
 ## Comparison with the earlier reference
 
-Orca added 209 names and removed 5. Ruca routes 48 of the additions and retains 4 routes removed from Orca. Both rows below use the same current Rust sources.
+Orca added 209 names and removed 5. Ruca routes 50 of the additions and retains 4 routes removed from Orca. Both rows below use the same current Rust sources.
 
 | Catalog | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| `d0c61eb25f5b` | 681 | 1363 | 682 | 50.0% |
-| `5340578cddee` | 637 | 1159 | 522 | 55.0% |
+| `d0c61eb25f5b` | 689 | 1363 | 674 | 50.6% |
+| `5340578cddee` | 643 | 1159 | 516 | 55.5% |
 
 The [workflow audit](remaining-features.md) classifies the earlier catalog `5340578cddee`. The following scope counts use that catalog.
 
 | Earlier scope | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| Headless | 562 | 783 | 221 | 71.8% |
-| Shared | 75 | 367 | 292 | 20.4% |
+| Headless | 565 | 783 | 218 | 72.2% |
+| Shared | 78 | 367 | 289 | 21.3% |
 | App | 0 | 9 | 9 | 0.0% |
 
 ## Outstanding methods
@@ -69,7 +69,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 ### 3. Native agents and conversation tools
 
 - **agentHooks** (3) — `getClaudeSideloadPolicy`, `prepareCodexForWslPane`, `status`
-- **agentSession** (32) — `accountUsage`, `acknowledgeAttention`, `agents`, `approveAutoReviewDenial`, `backgroundCommand`, `cancelUsageLimitContinue`, `continuationContext`, `currentRequests`, `delete`, `earlierOperations`, `handoffStatus`, `liveTextShown`, `mcp`, `mcpAppCallTool`, `mcpAppDocument`, `mcpAppReadResource`, `mcpAppSetModelContext`, `readVisual`, `readVisualImage`, `restartLaunchSettled`, `resumeUsageLimitContinue`, `reveal`, `rewind`, `rewindCheckpoint`, `sendRecorded`, `setTargetSelection`, `signInEnv`, `skipAsyncQuestions`, `sleepWorkspace`, `subscribeAvailability`, `subscribeTurnCompletions`, `toolCaller`
+- **agentSession** (28) — `accountUsage`, `acknowledgeAttention`, `agents`, `approveAutoReviewDenial`, `backgroundCommand`, `cancelUsageLimitContinue`, `delete`, `handoffStatus`, `liveTextShown`, `mcp`, `mcpAppCallTool`, `mcpAppDocument`, `mcpAppReadResource`, `mcpAppSetModelContext`, `readVisual`, `readVisualImage`, `restartLaunchSettled`, `resumeUsageLimitContinue`, `reveal`, `rewind`, `rewindCheckpoint`, `setTargetSelection`, `signInEnv`, `skipAsyncQuestions`, `sleepWorkspace`, `subscribeAvailability`, `subscribeTurnCompletions`, `toolCaller`
 
 ### 4. Git, projects and files
 
@@ -82,7 +82,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 
 ### 5. Bot conversations, activity and the sidebar
 
-- **bots** (128) — `access.decide`, `access.list`, `access.redeem`, `asks`, `avatar.slackIcon.upload`, `avatar.slackIcon.wanted`, `chat.reset`, `chats.adoptContinuedHome`, `chats.open`, `composio.add`, `composio.cancelConnect`, `composio.checkLimit`, `composio.connect`, `composio.declineKey`, `composio.disconnect`, `composio.events`, `composio.eventsByHand`, `composio.eventsStatus`, `composio.key`, `composio.remove`, `composio.removeKey`, `composio.setKey`, `composio.setUpEvents`, `composio.setup`, `composio.startSetup`, `connect.cancel`, `connect.redeem`, `connect.start`, `connect.wait`, `connector.offer`, `connectors`, `createOffer`, `discord.disconnect`, `discord.guilds`, `discord.install`, `discord.join`, `discord.people`, `discord.setDefaultBot`, `discord.state`, `discord.unlink`, `github.setDefaultBot`, `github.state`, `github.unlink`, `github.users`, `googleSetup.answer`, `googleSetup.importHostKey`, `googleSetup.read`, `googleSetup.start`, `googleSetup.write`, `imessage.setup`, `import.done`, `import.plan`, `import.sources`, `items.reassign`, `kickoff.retry`, `lark.cancelQr`, `lark.checkApproval`, `lark.completePairing`, `lark.connectManual`, `lark.disconnect`, `lark.exportDiagnostics`, `lark.people`, `lark.pollQr`, `lark.startQr`, `lark.state`, `linear.members`, `linear.setDefaultBot`, `linear.state`, `linear.unlink`, `links.list`, `links.unlink`, `lookAround.set`, `offer.abandon`, `offer.answer`, `offer.create`, `offer.lookup`, `offer.reservation`, `offer.reserve`, `offer.settle`, `share.prepare`, `share.publish`, `share.review`, `share.status`, `share.stop`, `share.view`, `skillProjects.scan`, `slack.adoptApp`, `slack.forgetGrant`, `slack.handOff`, `slack.members`, `slack.remove`, `slack.saveGrant`, `slack.setPostAs`, `slack.setUpApp`, `slack.setUpAppForAccount`, `slack.state`, `suggest`, `takeOver`, `teamShares.add`, `teamShares.remove`, `teamShares.resend`, `telegram.cancelPairing`, `telegram.checkPrivacy`, `telegram.claimState`, `telegram.clearWebhookAndConnect`, `telegram.connectToken`, `telegram.disconnect`, `telegram.exportDiagnostics`, `telegram.people`, `telegram.pollPairing`, `telegram.retry`, `telegram.startPairing`, `telegram.state`, `templates.suggest`, `tidyUp.get`, `tidyUp.now`, `tidyUp.undo`, `tools.cancelProblems`, `tools.connect`, `tools.finishSignIn`, `tools.problems`, `tools.setHostMcpServers`, `tools.signIn.cancel`, `tools.signIn.finish`, `tools.signIn.start`, `tools.signIn.wait`, `tools.signInStatus`, `work.forget`
+- **bots** (126) — `access.decide`, `access.list`, `access.redeem`, `asks`, `avatar.slackIcon.upload`, `avatar.slackIcon.wanted`, `chat.reset`, `chats.adoptContinuedHome`, `composio.add`, `composio.cancelConnect`, `composio.checkLimit`, `composio.connect`, `composio.declineKey`, `composio.disconnect`, `composio.events`, `composio.eventsByHand`, `composio.eventsStatus`, `composio.key`, `composio.remove`, `composio.removeKey`, `composio.setKey`, `composio.setUpEvents`, `composio.setup`, `composio.startSetup`, `connect.cancel`, `connect.redeem`, `connect.start`, `connect.wait`, `connector.offer`, `connectors`, `createOffer`, `discord.disconnect`, `discord.guilds`, `discord.install`, `discord.join`, `discord.people`, `discord.setDefaultBot`, `discord.state`, `discord.unlink`, `github.setDefaultBot`, `github.state`, `github.unlink`, `github.users`, `googleSetup.answer`, `googleSetup.importHostKey`, `googleSetup.read`, `googleSetup.start`, `googleSetup.write`, `imessage.setup`, `import.done`, `import.plan`, `import.sources`, `items.reassign`, `kickoff.retry`, `lark.cancelQr`, `lark.checkApproval`, `lark.completePairing`, `lark.connectManual`, `lark.disconnect`, `lark.exportDiagnostics`, `lark.people`, `lark.pollQr`, `lark.startQr`, `lark.state`, `linear.members`, `linear.setDefaultBot`, `linear.state`, `linear.unlink`, `links.list`, `links.unlink`, `lookAround.set`, `offer.abandon`, `offer.answer`, `offer.create`, `offer.lookup`, `offer.reservation`, `offer.reserve`, `offer.settle`, `share.prepare`, `share.publish`, `share.review`, `share.status`, `share.stop`, `share.view`, `skillProjects.scan`, `slack.adoptApp`, `slack.forgetGrant`, `slack.handOff`, `slack.members`, `slack.remove`, `slack.saveGrant`, `slack.setPostAs`, `slack.setUpApp`, `slack.setUpAppForAccount`, `slack.state`, `suggest`, `takeOver`, `teamShares.add`, `teamShares.remove`, `teamShares.resend`, `telegram.cancelPairing`, `telegram.checkPrivacy`, `telegram.claimState`, `telegram.clearWebhookAndConnect`, `telegram.connectToken`, `telegram.disconnect`, `telegram.exportDiagnostics`, `telegram.people`, `telegram.pollPairing`, `telegram.retry`, `telegram.startPairing`, `telegram.state`, `templates.suggest`, `tidyUp.now`, `tidyUp.undo`, `tools.cancelProblems`, `tools.connect`, `tools.finishSignIn`, `tools.problems`, `tools.setHostMcpServers`, `tools.signIn.cancel`, `tools.signIn.finish`, `tools.signIn.start`, `tools.signIn.wait`, `tools.signInStatus`, `work.forget`
 - **nativeChat** (3) — `readSession`, `subscribe`, `unsubscribe`
 - **sidebarInputs** (10) — `activityFacts`, `desktopFacts`, `pairedServerRows`, `read`, `repoIcons`, `reportView`, `reviewFacts`, `temporal`, `workspaceCreations`, `workspaceRows`
 - **sidebarSession** (1) — `begin`
@@ -110,7 +110,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 
 ### 8. Accounts, skills, plugins and MCP
 
-- **accounts** (50) — `addClaudeFromConfigDir`, `addCodexFromHome`, `addDataFromHome`, `antigravityAddCurrent`, `antigravityChatApiKeyClear`, `antigravityChatApiKeySave`, `antigravityChatApiKeyStatus`, `antigravityChatAuthApply`, `antigravityChatAuthDetect`, `antigravityChatAuthGet`, `antigravityChatSignInCancel`, `antigravityChatSignInComplete`, `antigravityChatSignInStart`, `antigravityChatSignInSubscribe`, `antigravityList`, `antigravityLoginSubscribe`, `antigravityLoginUnsubscribe`, `antigravityMoveUnheldTerminals`, `antigravityReadCurrent`, `antigravityRemove`, `antigravityRename`, `antigravityReorder`, `antigravitySelect`, `beginClaudeSignIn`, `cancelClaudeSignIn`, `consumeCodexResetCredit`, `deepseekClearApiKey`, `deepseekCredentialsStatus`, `deepseekSaveApiKey`, `finishClaudeSignIn`, `hostSignInCancel`, `hostSignInStart`, `hostSignInSubmitCode`, `hostSignInWait`, `listData`, `minimaxClearApiKey`, `minimaxClearSessionCookie`, `minimaxCredentialsStatus`, `minimaxSaveApiKey`, `minimaxSaveSessionCookie`, `removeData`, `selectCodexForTarget`, `selectData`, `setHostLaunchEnv`, `subscribe`, `unsubscribe`, `useClaudeResetGrant`, `zcodePlanClearApiKey`, `zcodePlanCredentialsStatus`, `zcodePlanSaveApiKey`
+- **accounts** (48) — `addClaudeFromConfigDir`, `addCodexFromHome`, `addDataFromHome`, `antigravityAddCurrent`, `antigravityChatApiKeyClear`, `antigravityChatApiKeySave`, `antigravityChatApiKeyStatus`, `antigravityChatAuthApply`, `antigravityChatAuthDetect`, `antigravityChatAuthGet`, `antigravityChatSignInCancel`, `antigravityChatSignInComplete`, `antigravityChatSignInStart`, `antigravityChatSignInSubscribe`, `antigravityList`, `antigravityLoginSubscribe`, `antigravityLoginUnsubscribe`, `antigravityMoveUnheldTerminals`, `antigravityReadCurrent`, `antigravityRemove`, `antigravityRename`, `antigravityReorder`, `antigravitySelect`, `beginClaudeSignIn`, `cancelClaudeSignIn`, `consumeCodexResetCredit`, `deepseekClearApiKey`, `deepseekCredentialsStatus`, `deepseekSaveApiKey`, `finishClaudeSignIn`, `hostSignInCancel`, `hostSignInStart`, `hostSignInSubmitCode`, `hostSignInWait`, `listData`, `minimaxClearApiKey`, `minimaxClearSessionCookie`, `minimaxCredentialsStatus`, `minimaxSaveApiKey`, `minimaxSaveSessionCookie`, `removeData`, `selectCodexForTarget`, `selectData`, `setHostLaunchEnv`, `useClaudeResetGrant`, `zcodePlanClearApiKey`, `zcodePlanCredentialsStatus`, `zcodePlanSaveApiKey`
 - **mcpServers** (20) — `add`, `agentFiles.allow`, `cancelProblems`, `connect`, `copy`, `discover`, `move`, `problems`, `remove`, `sessions.restart`, `sessions.stale`, `setAgentEnabled`, `setSharedProcess`, `setWorkspaces`, `signIn.cancel`, `signIn.finish`, `signIn.start`, `signIn.wait`, `signOut`, `update`
 - **orcaAccount** (9) — `selectOrg`, `signIn.cancel`, `signIn.complete`, `signIn.start`, `signIn.wait`, `signOut`, `status`, `subscribe`, `unsubscribe`
 - **plugins** (12) — `devHook`, `devLoad`, `devRequest`, `devUnload`, `open`, `panelAction`, `readPanelEntry`, `restart`, `shot`, `shotChrome`, `shotEditor`, `shotReplay`

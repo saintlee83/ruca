@@ -50,6 +50,45 @@ fn reserve(chats: &Chats, chat: Uuid, request: Uuid) -> io::Result<(Uuid, BatchR
 }
 
 #[test]
+fn chat_receipts_find_a_settled_batch_by_request_or_original_card() -> io::Result<()> {
+    let (root, chats, chat) = fixture()?;
+    let other = chats.create(root.path(), Provider::Claude)?;
+    let request = Uuid::new_v4();
+    let single = Uuid::new_v4();
+    let item = chats.queue_once(chat, single, "one more".into(), &[])?;
+    let target = crate::chat::find::Target::capture(&chats, chat)?;
+    let private = crate::chat::find::Target::capture(&chats, other)?;
+    assert!(!target.send_recorded(&chats, request)?);
+    let (_, batch) = reserve(&chats, chat, request)?;
+    assert!(target.send_recorded(&chats, request)?);
+    assert!(target.send_recorded(&chats, single)?);
+    assert!(!private.send_recorded(&chats, request)?);
+    let before = batch.turn + 1;
+    assert_eq!(
+        target.earlier_operations(&chats, &[item], before, None)?,
+        None
+    );
+    chats
+        .db
+        .execute(
+            "UPDATE turns SET state='completed' WHERE number=?",
+            [batch.turn],
+        )
+        .map_err(db_err)?;
+    for id in [request, single, item, batch.message_ids[0]] {
+        assert_eq!(
+            target.earlier_operations(&chats, &[id], before, None)?,
+            Some(batch.turn)
+        );
+        assert_eq!(
+            private.earlier_operations(&chats, &[id], before, None)?,
+            None
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_messages_of_a_batch_come_back_as_they_were_written() -> io::Result<()> {
     let (_root, chats, chat) = fixture()?;
     let cards = chats.queue_list(chat)?;

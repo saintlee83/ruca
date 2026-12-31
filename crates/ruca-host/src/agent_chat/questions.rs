@@ -51,6 +51,15 @@ impl Grants {
         let command: Command =
             serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
         match command {
+            CurrentRequests { version, cursor } => self.with_question(store, id, |chats| {
+                requests::view(
+                    id,
+                    "question",
+                    chats.pending_questions(id)?,
+                    version,
+                    cursor,
+                )
+            }),
             Questions {} => {
                 let offers = self.with_question(store, id, |chats| chats.pending_questions(id))?;
                 Ok(json!({"sessionId":id, "questions":offers}))

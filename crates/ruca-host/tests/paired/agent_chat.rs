@@ -6,6 +6,8 @@ mod batch;
 mod files;
 #[path = "agent_chat/find.rs"]
 mod find;
+#[path = "agent_chat/operations.rs"]
+mod operations;
 #[path = "agent_chat/questions.rs"]
 mod questions;
 use super::{bots::result, peer::Peer, *};

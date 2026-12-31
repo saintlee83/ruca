@@ -1,6 +1,9 @@
 //! Find over a single native transcript. Only settled prompt and answer
 //! columns enter the scanner. No attachment, approval, step or queued draft is
-//! read, and the result contains positions and counts, never message bodies.
+//! read. Find returns positions and counts. Separate reads on the same
+//! target locate queued operations and prepare a visible-text excerpt.
+mod excerpt;
+mod operations;
 #[cfg(test)]
 mod tests;
 mod text;

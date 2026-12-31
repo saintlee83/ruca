@@ -279,6 +279,23 @@ async fn chat_find_rechecks_account_and_chat_identity_and_fails_closed_on_read_e
         result(&mut peer, FIND, params(named)).await?["totalMatches"],
         1
     );
+    let mut continuation = result(
+        &mut peer,
+        "agentSession.commands",
+        json!({"sessionId":named}),
+    )
+    .await?["continuation"]
+        .clone();
+    continuation["sessionId"] = json!(named);
+    assert_eq!(
+        result(
+            &mut peer,
+            "agentSession.continuationContext",
+            continuation.clone()
+        )
+        .await?["status"],
+        "current"
+    );
     chats.remove_account(Provider::Codex, "approved")?;
     chats.add_account(Provider::Codex, "approved", None)?;
     db.execute("UPDATE chat_provider_accounts SET account=(SELECT max(id) FROM provider_accounts) WHERE chat=?",[named.to_string()])?;
@@ -286,6 +303,23 @@ async fn chat_find_rechecks_account_and_chat_identity_and_fails_closed_on_read_e
         peer.call(FIND, params(named)).await?["error"]["code"],
         "permission_denied"
     );
+    for (method, body) in [
+        ("agentSession.continuationContext", continuation),
+        (
+            "agentSession.earlierOperations",
+            json!({"sessionId":named,"operationIds":[Uuid::new_v4()],"beforeSequence":100}),
+        ),
+        (
+            "agentSession.sendRecorded",
+            json!({"sessionId":named,"clientMessageId":Uuid::new_v4()}),
+        ),
+    ] {
+        assert_eq!(
+            peer.call(method, body).await?["error"]["code"],
+            "permission_denied",
+            "{method}"
+        );
+    }
     db.execute(
         "UPDATE turns SET prompt=CAST(X'ff' AS TEXT) WHERE number=?",
         [n],

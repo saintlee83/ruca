@@ -7,6 +7,9 @@ use ruca_sessions::chat::Provider;
 use serde_json::json;
 use uuid::Uuid;
 
+#[path = "observations/accounts.rs"]
+mod accounts;
+
 #[tokio::test]
 async fn status_and_chat_subscriptions_are_scoped_coalesced_and_end_after_revocation() -> Result<()>
 {

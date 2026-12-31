@@ -5,6 +5,7 @@ mod delivery;
 mod find;
 mod questions;
 mod recovery;
+mod requests;
 use crate::{
     chat_store::Pinned,
     executable::Executable,
@@ -131,6 +132,10 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.restartContinue"
             | "ruca.agentSession.setEffort"
             | "agentSession.history"
+            | "agentSession.continuationContext"
+            | "agentSession.sendRecorded"
+            | "agentSession.earlierOperations"
+            | "agentSession.currentRequests"
             | "agentSession.find"
             | "ruca.agentSession.approvals"
             | "agentSession.respondToApproval"
@@ -313,6 +318,9 @@ impl Grants {
     pub(super) fn has_chats(&self) -> bool {
         !self.slots.is_empty() || !self.ids.is_empty()
     }
+    pub(super) fn has_accounts(&self) -> bool {
+        self.accounts.enabled()
+    }
     pub(super) fn can_create(&self) -> bool {
         !self.slots.is_empty()
     }
@@ -417,14 +425,20 @@ impl Grants {
             caps.push(json!(ruca_remote::agent_chat::CONTEXT));
         }
         if !self.searches.is_empty() || !self.slots.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::EXCERPT));
+            caps.push(json!(ruca_remote::agent_chat::OPERATIONS));
             caps.push(json!(ruca_remote::agent_chat::FIND));
             caps.push(json!(ruca_remote::agent_chat::FIND_VARIANTS));
         }
-        if self.accounts.enabled() {
+        if self.has_accounts() {
             caps.push(json!(ruca_remote::agent_accounts::CAPABILITY));
+            caps.push(json!(ruca_remote::agent_accounts::WATCH));
         }
         if !self.approvals.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::APPROVALS));
+        }
+        if !self.questions.is_empty() || !self.approvals.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::CURRENT_REQUESTS));
         }
         if !self.questions.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::QUESTIONS));
@@ -693,15 +707,27 @@ impl Grants {
         .map_err(|_| INVALID)?;
         if matches!(
             method,
+            "agentSession.currentRequests" | "agentSession.earlierOperations" | "agentSession.find"
+        ) && params
+            .as_object()
+            .is_some_and(|fields| fields.values().any(Value::is_null))
+        {
+            return Err(INVALID);
+        }
+        if matches!(
+            method,
             "ruca.agentSession.questions" | "agentSession.respondToQuestion"
-        ) {
+        ) || (method == "agentSession.currentRequests" && self.questions.contains_key(&id))
+        {
             return self.question_request(store, id, method, params);
         }
         // Control of the prompt and queue grants no right to answer an
         // approval. The approval grant alone cannot inspect history either.
         let approval = matches!(
             method,
-            "ruca.agentSession.approvals" | "agentSession.respondToApproval"
+            "ruca.agentSession.approvals"
+                | "agentSession.respondToApproval"
+                | "agentSession.currentRequests"
         );
         if approval {
             if !self.approvals.contains_key(&id) {
@@ -711,13 +737,6 @@ impl Grants {
             return Err(DENIED);
         }
         let surface = matches!(method, "agentSession.hold" | "agentSession.release");
-        if method == "agentSession.find"
-            && params
-                .as_object()
-                .is_some_and(|fields| fields.values().any(Value::is_null))
-        {
-            return Err(INVALID);
-        }
         let cmd: Command = if surface {
             let holder = params["holderId"].as_str().ok_or(INVALID)?;
             if params.as_object().is_none_or(|p| p.len() != 1)
@@ -739,6 +758,9 @@ impl Grants {
             cmd,
             Info {}
                 | History { .. }
+                | ContinuationContext { .. }
+                | SendRecorded { .. }
+                | EarlierOperations { .. }
                 | Find { .. }
                 | Outline { .. }
                 | Item { .. }
@@ -773,6 +795,11 @@ impl Grants {
             .ok_or(DENIED)?;
         let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
         grant.active(store)?;
+        if let ContinuationContext { workspace_id, .. } = &cmd
+            && *workspace_id != crate::agents::workspace_id(&grant.share)
+        {
+            return Err(DENIED);
+        }
         if surface {
             // Match the upstream compatibility handshake. These messages
             // confer no worker lifetime, edit hold or dispatch permission.
@@ -801,7 +828,18 @@ impl Grants {
                         "chat_edit_held",
                         "Wait for this edit hold to end before retrying",
                     ),
-                    io::ErrorKind::InvalidInput if method == "agentSession.find" => INVALID,
+                    io::ErrorKind::InvalidInput
+                        if matches!(
+                            method,
+                            "agentSession.find"
+                                | "agentSession.currentRequests"
+                                | "agentSession.earlierOperations"
+                                | "agentSession.sendRecorded"
+                                | "agentSession.continuationContext"
+                        ) =>
+                    {
+                        INVALID
+                    }
                     io::ErrorKind::InvalidInput => (
                         "chat_changed",
                         "Check the chat, queue revision, request UUID and turn state",
@@ -814,7 +852,10 @@ impl Grants {
                     _ => UNAVAILABLE,
                 }
             })?;
-        if method == "agentSession.find" {
+        if matches!(
+            method,
+            "agentSession.find" | "agentSession.continuationContext"
+        ) {
             // A long scan can overlap replacement of the profile path.
             // Reacquire in the usual database -> registration order.
             drop(_guard);
@@ -823,8 +864,16 @@ impl Grants {
             self.require_account(&chats, id)?;
             let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
             grant.active(store)?;
-        }
-        if method == "agentSession.commands" {
+        } else if method == "agentSession.commands" {
+            if let Ok(cursor) = self
+                .native_target(id)
+                .and_then(|target| target.continuation_cursor(&chats))
+            {
+                response["continuation"] = json!({
+                    "workspaceId":crate::agents::workspace_id(&grant.share),
+                    "expectedCursor":cursor
+                });
+            }
             let enabled = self
                 .clears
                 .get(&id)
@@ -877,6 +926,36 @@ fn execute(
     Ok(match cmd {
         Questions {} | RespondToQuestion { .. } => return Err(invalid()),
         Find { .. } => grants.find(chats, id, cmd)?,
+        ContinuationContext {
+            expected_cursor, ..
+        } => grants.native_target(id)?.continuation_context(
+            chats,
+            &expected_cursor.epoch,
+            expected_cursor.sequence,
+        )?,
+        SendRecorded { client_message_id } => {
+            json!({"recorded":grants.native_target(id)?.send_recorded(chats, client_message_id)?})
+        }
+        EarlierOperations {
+            operation_ids,
+            before_sequence,
+            epoch,
+        } => {
+            let earliest = grants.native_target(id)?.earlier_operations(
+                chats,
+                &operation_ids,
+                before_sequence,
+                epoch.as_deref(),
+            )?;
+            json!({"earliestSequence":earliest,"historyBefore":earliest.map(|turn|turn + 1)})
+        }
+        CurrentRequests { version, cursor } => requests::view(
+            id,
+            "approval",
+            chats.pending_approvals(id)?,
+            version,
+            cursor,
+        )?,
         Approvals {} => json!({"sessionId":id, "approvals":chats.pending_approvals(id)?}),
         RespondToApproval {
             turn_id,

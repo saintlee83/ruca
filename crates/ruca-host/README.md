@@ -2196,8 +2196,18 @@ unacknowledged activity with `bot unseen`. These commands accept `--bot ID`,
 Message text is excluded. Board editors acknowledge the displayed version.
 If the turn finishes first, its result stays unread.
 
+To open an existing Activity link on the client, use `open-chat` with its
+`sessionId`. The reply includes the current title, state, unread flag and
+version. This leaves the host window and read marks alone. Reading the
+messages still requires a separate conversation grant. With memory read
+access, `tidy-up` reports the nightly setting, current status and retained
+change counts from the last run that changed memory. Diagnostics stay on
+the host. This command cannot schedule, start or undo a run.
+
 ```sh
 ruca-remote --pairing-file "$LINK" bot search --bot "$BOT" release
+ruca-remote --pairing-file "$LINK" bot open-chat --bot "$BOT" --chat-id "$SESSION"
+ruca-remote --pairing-file "$LINK" bot tidy-up --bot "$BOT"
 ruca-remote --pairing-file "$LINK" bot seen --bot "$BOT" "$SESSION" --version "$VERSION"
 ruca-remote --pairing-file "$LINK" bot look-now --bot "$BOT"
 ruca-remote --pairing-file "$LINK" bot up-next --bot "$BOT"
@@ -2427,6 +2437,35 @@ queue and history before resubmitting. Moving prompts invalidates the
 revisions of all displaced rows. Use `cancel TURN` with the observed turn
 number so a late cancellation cannot interrupt the following message.
 
+### Recover a lost send reply and review the current conversation
+
+On an individually shared or controlled native chat, `send-recorded` checks
+the request UUID used with `send`, `enqueue` or `send-all`. A receipt
+confirms admission even after a queue edit, removal or context reset.
+Delivery may still be pending. Use `earlier-operations` with up to 128
+request or queue item IDs to locate the earliest settled turn before the
+oldest turn on screen. This includes messages sent together as a batch.
+Only turns after the latest context reset are eligible. If `earliestSequence`
+is a number, pass the accompanying `historyBefore` to `history`.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" send-recorded --request-id "$REQUEST"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" earlier-operations --operation "$REQUEST" --operation "$ITEM" --before "$OLDEST"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" history --before "$HISTORY_BEFORE" --limit 1
+ruca-remote --pairing-file "$LINK" chat "$CHAT" commands
+ruca-remote --pairing-file "$LINK" chat "$CHAT" continuation-context --workspace-id "$WORKSPACE" --cursor "$EPOCH:$SEQUENCE"
+```
+
+Use the `continuation.workspaceId` and `continuation.expectedCursor` values
+from `commands`. A changed cursor returns `superseded`. Review `commands`
+again before requesting a new excerpt. The excerpt contains the first
+request and recent settled messages in this context, up to 64 KiB of text.
+Check `truncated` for omissions. No file is written and no attachment bytes,
+tool logs or pending drafts are included. These reads exclude imported
+archives, bot threads, bot tasks, group chats and worker conversations.
+
+### Review and pause queued messages
+
 The queue page includes `delivery.paused`, `delivery.pending` and
 `delivery.version`. A controlled chat on a host advertising
 `ruca.agentChat.queueDelivery.v1` supports a persistent pause. Use the version
@@ -2464,6 +2503,17 @@ the message with the same edit UUID releases it atomically. Use `release` in
 place of `renew` to abandon the edit. Other clients cannot send, remove,
 change or reorder the held message. An older desktop may ask for a manual
 retry after a blocked send. Review the queue again after expiry or a lost reply.
+
+### Check current requests
+
+With an individual `--answer-agent-question` or `--answer-agent-approval`
+grant, run `ruca-remote --pairing-file "$LINK" chat "$CHAT" current-requests`
+to read the live cards and their `marker.version`. The card kind identifies
+the existing question or approval response command. For a versioned read,
+pass `--version UUID` and concatenate each `json` piece using `--cursor`
+with its `nextCursor` until that field is null. On `restart`, discard older
+pieces and read the new version from the beginning. General chat access
+alone cannot read these cards.
 
 ### Answer one displayed Claude question
 
@@ -2828,10 +2878,11 @@ Passive size updates must match that owner. Detaching the current owner
 requests restoration of the original size. Inputs and viewport ownership do
 not transfer to another socket. Mobile invites do not grant terminal access.
 
-### Watch shared chats, workers and approvals
+### Watch shared accounts, chats, workers and approvals
 
 ```sh
 ruca-remote --pairing-file "$LINK" watch status
+ruca-remote --pairing-file "$LINK" watch accounts
 ruca-remote --pairing-file "$LINK" watch chat "$CHAT"
 ruca-remote --pairing-file "$LINK" watch workers --worktree "$WORKTREE" "$RUN"
 ruca-remote --pairing-file "$LINK" watch --count 2 approvals --worktree "$WORKTREE" "$BOT"
@@ -2842,6 +2893,12 @@ changes. Use Ctrl+C or `--count` to end it. The count includes the initial
 snapshot. Each socket holds one watch. The host samples every 750 ms and
 rechecks the original grants. Intermediate states may be coalesced. This
 is a view of current state, not a durable event journal.
+
+`accounts` shows the same approved Codex and Claude rows as `account list`.
+When a slot becomes unavailable or an account is renamed or revoked, the
+next snapshot omits the retired slot or account. Reusing the name does
+not share a replacement registration. The watch never contacts a provider
+or reads sign-in data. A chat grant alone cannot watch accounts.
 
 `status` lists shared native chat states without text. A single chat watch
 includes the latest turn preview, model settings and queued item IDs and

@@ -212,6 +212,19 @@ impl Chats {
         })
     }
 
+    /// Resolve one Activity link without scanning pages or marking it seen.
+    /// The same bot and visibility predicates apply as in the list.
+    pub fn bot_activity_entry(&self, bot: Uuid, chat: Uuid) -> io::Result<Entry> {
+        self.bot(bot)?;
+        self.reconcile_bot_activity(bot, Some(chat))?;
+        let sql = format!("{} WHERE a.chat=?2", self.activity_query()?);
+        self.db
+            .query_row(&sql, params![bot.to_string(), chat.to_string()], entry)
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
     /// Mark only the selected revision. A delayed acknowledgement cannot
     /// clear a newer completion or a different bot's badge.
     pub fn mark_bot_chat_seen(&self, bot: Uuid, chat: Uuid, version: &str) -> io::Result<()> {

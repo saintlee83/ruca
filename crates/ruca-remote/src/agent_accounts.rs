@@ -2,6 +2,7 @@
 //! provider directory names are accepted from the runtime client.
 use uuid::Uuid;
 pub const CAPABILITY: &str = "ruca.accounts.approved.v1";
+pub const WATCH: &str = "ruca.watch.accounts.v1";
 crate::rpc_commands::rpc_commands! {
     /// List approved display names, current handles and eligible chat slots.
     List=>"accounts.list"{}

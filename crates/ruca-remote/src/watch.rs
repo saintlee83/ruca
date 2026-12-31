@@ -19,6 +19,8 @@ pub struct Options {
 }
 #[derive(clap::Subcommand)]
 pub enum Topic {
+    /// Watch the approved account list and its eligible chat slots.
+    Accounts,
     /// Watch the latest turn, queue revisions and options in one chat.
     Chat { session: Uuid },
     /// Watch state changes across shared native chats, without message content.
@@ -78,6 +80,12 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     mut output: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
     let (method, stop, params, cap) = match options.topic {
+        Topic::Accounts => (
+            "accounts.subscribe",
+            "accounts.unsubscribe",
+            json!({}),
+            super::agent_accounts::WATCH,
+        ),
         Topic::Chat { session } => (
             "agentSession.subscribe",
             "agentSession.unsubscribe",

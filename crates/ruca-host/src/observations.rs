@@ -18,6 +18,8 @@ pub(super) fn handles(method: &str) -> bool {
         "agentSession.subscribe"
             | "agentSession.subscribeStatus"
             | "agentSession.unsubscribe"
+            | "accounts.subscribe"
+            | "accounts.unsubscribe"
             | "orchestration.workerDockSubscribe"
             | "ruca.orchestration.workerDockUnsubscribe"
             | "orchestration.workerApprovalsSubscribe"
@@ -56,6 +58,7 @@ impl Connection {
         if matches!(
             method,
             "agentSession.unsubscribe"
+                | "accounts.unsubscribe"
                 | "ruca.orchestration.workerDockUnsubscribe"
                 | "orchestration.workerApprovalsUnsubscribe"
         ) {
@@ -92,6 +95,16 @@ impl Connection {
                 "agentSession.unsubscribe"
             }
             "agentSession.subscribeStatus" if fields.is_empty() => "agentSession.unsubscribe",
+            "accounts.subscribe" if fields.is_empty() => {
+                if !host
+                    .agent_chats
+                    .as_ref()
+                    .is_some_and(|grants| grants.has_accounts())
+                {
+                    return Err(DENIED);
+                }
+                "accounts.unsubscribe"
+            }
             "orchestration.workerDockSubscribe" => "ruca.orchestration.workerDockUnsubscribe",
             "orchestration.workerApprovalsSubscribe" => "orchestration.workerApprovalsUnsubscribe",
             _ => return Err(INVALID),
@@ -156,6 +169,14 @@ impl Connection {
 
 fn sample(host: &Host, method: &str, params: Value, chat: Option<Uuid>) -> Reply {
     match method {
+        // Reuse the exact list projection. A sample rechecks the account's
+        // original registration and directory and each eligible chat slot.
+        "accounts.subscribe" => {
+            host.agent_chats
+                .as_ref()
+                .ok_or(DENIED)?
+                .query(&host.store, "accounts.list", params)
+        }
         "agentSession.subscribe" | "agentSession.subscribeStatus" => host
             .agent_chats
             .as_ref()
@@ -172,5 +193,37 @@ fn sample(host: &Host, method: &str, params: Value, chat: Option<Uuid>) -> Reply
             params,
         ),
         _ => Err(INVALID),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dropping_a_socket_aborts_its_observation_even_with_no_more_changes() {
+        // A quiet account list could otherwise keep the sampling loop alive
+        // indefinitely without another send to notice a closed receiver.
+        let (held, released) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        let (_, receiver) = mpsc::channel(1);
+        let connection = Connection(Some(Stream {
+            request: "watch".into(),
+            subscription: Uuid::new_v4(),
+            stop: "accounts.unsubscribe",
+            chat: None,
+            receiver,
+            task,
+        }));
+        drop(connection);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), released)
+                .await
+                .expect("subscription task survived its connection")
+                .is_err()
+        );
     }
 }

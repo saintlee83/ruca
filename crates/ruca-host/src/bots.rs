@@ -93,6 +93,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.avatar.upload"
             | "ruca.bots.avatar.clear"
             | "bots.chats"
+            | "bots.chats.open"
             | "bots.chatTree"
             | "bots.session.start"
             | "bots.activity"
@@ -127,6 +128,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.items.owner.snooze"
             | "ruca.bots.memory.list"
             | "bots.memory.history"
+            | "bots.tidyUp.get"
             | "bots.memory.edit"
             | "bots.memory.forget"
             | "bots.memory.undo"
@@ -285,6 +287,12 @@ impl Grants {
             caps.push(json!(ruca_remote::bots::RENAME_THREAD));
         }
         let o = &self.options;
+        if !o.share_bot_board.is_empty() || !o.edit_bot_board.is_empty() {
+            caps.push(json!(ruca_remote::bots::OPEN_CHAT));
+        }
+        if !o.share_bot_memory.is_empty() || !o.edit_bot_memory.is_empty() {
+            caps.push(json!(ruca_remote::bots::TIDY_UP));
+        }
         if !o.edit_bot_board.is_empty() {
             caps.push(json!(ruca_remote::bots::START_SESSION));
         }
@@ -353,6 +361,7 @@ impl Grants {
             | UpNext { bot_id }
             | NewSuggestions { bot_id }
             | Chats { bot_id, .. }
+            | OpenChat { bot_id, .. }
             | Work { bot_id, .. }
             | Board { bot_id, .. }
             | Recent { bot_id, .. }
@@ -377,7 +386,7 @@ impl Grants {
             | Comment { bot_id, .. }
             | Link { bot_id, .. }
             | Snooze { bot_id, .. } => o.edit_bot_board.contains(bot_id),
-            Memory { bot_id, .. } | History { bot_id, .. } => {
+            Memory { bot_id, .. } | History { bot_id, .. } | TidyUp { bot_id } => {
                 o.share_bot_memory.contains(bot_id) || o.edit_bot_memory.contains(bot_id)
             }
             Remember { bot_id, .. } | Forget { bot_id, .. } | Undo { bot_id, .. } => {
@@ -453,6 +462,14 @@ impl Grants {
                 after,
                 limit,
             } => json!({"chats":chats.bot_threads(bot_id,after.as_deref(),limit)?}),
+            OpenChat { bot_id, chat_id } => {
+                let mut row = json!(chats.bot_activity_entry(bot_id, chat_id)?);
+                row["bot"] = json!(chats.bot(bot_id)?.role.name);
+                row["botId"] = json!(bot_id);
+                row["chatId"] = json!(chat_id);
+                row["focused"] = false.into();
+                row
+            }
             ChatTree {
                 bot_id,
                 chat_id,
@@ -810,6 +827,30 @@ impl Grants {
                 before,
                 limit,
             } => json!({"history":chats.memory_history(bot_id,before,limit)?}),
+            TidyUp { bot_id } => {
+                let status = chats.tidy_up(bot_id)?;
+                // Diagnostics may contain local paths or provider output. Keep
+                // the summary separate from the paged, retained fact history.
+                let last = status.last.map(|run| {
+                    let mut added = 0;
+                    let mut revised = 0;
+                    let mut removed = 0;
+                    for entry in run.changes {
+                        match (entry.old.is_some(), entry.new.is_some()) {
+                            (false, true) => added += 1,
+                            (true, true) => revised += 1,
+                            (true, false) => removed += 1,
+                            (false, false) => (),
+                        }
+                    }
+                    json!({"at":run.at_ms,"rowId":run.first.to_string(),"undone":run.undone,
+                        "retainedChanges":{"added":added,"revised":revised,"removed":removed}})
+                });
+                json!({"tidyUp":{"setting":{"on":status.on,"every":"night","at":"03:00"},
+                    "running":status.running,"last":last,
+                    "turnedOff":status.gave_up.then_some("Paused after repeated failures"),
+                    "error":status.error.map(|_|"Review the last tidy-up on the host")}})
+            }
             Remember {
                 bot_id,
                 fact,
