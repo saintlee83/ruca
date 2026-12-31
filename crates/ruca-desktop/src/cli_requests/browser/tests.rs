@@ -81,6 +81,72 @@ fn a_review_shows_the_exact_destination_and_requires_a_fresh_local_click() -> io
 }
 
 #[test]
+fn a_short_window_keeps_decline_visible_until_the_end_of_the_address_is_reached() -> io::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = owned(temp.path())?;
+    let before = front(&h, &path);
+    let (permit, command) = propose(&h, &path, Some(URL))?;
+    request(&mut h, command).unwrap();
+    h.run_steps(6);
+    h.get_by_label("Open in new tab");
+
+    h.set_size(egui::vec2(380., 240.));
+    h.run_steps(6);
+    let screen = h.ctx.screen_rect();
+    assert!(screen.contains_rect(h.get_by_label("Decline").rect()));
+    assert!(screen.contains_rect(h.get_by_label("Scroll down to review").rect()));
+    assert!(h.query_by_label("Open in new tab").is_none());
+    assert_eq!(front(&h, &path), before);
+    for _ in 0..12 {
+        if h.query_by_label("Open in new tab").is_some() {
+            break;
+        }
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(18);
+    }
+    assert!(screen.contains_rect(h.get_by_label("Open in new tab").rect()));
+    h.key_press(egui::Key::PageUp);
+    h.run_steps(18);
+    assert!(h.query_by_label("Open in new tab").is_none());
+    click(&mut h, "Decline");
+    assert_eq!(front(&h, &path), before);
+    assert_eq!(permit.receiver().wait()?, Decision::Declined);
+    Ok(())
+}
+
+#[test]
+fn a_long_browser_address_needs_a_fresh_click_after_scrolling() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = owned(temp.path())?;
+    let before = front(&h, &path);
+    let url = format!("https://example.invalid{}/last", "/section".repeat(360));
+    let (permit, command) = propose(&h, &path, Some(&url))?;
+    h.set_size(egui::vec2(640., 400.));
+    request(&mut h, command).unwrap();
+    h.run_steps(6);
+    h.get_by_label("Scroll down to review");
+    assert!(h.query_by_label("Open in new tab").is_none());
+    let pos = h.ctx.screen_rect().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0., -5000.),
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(30);
+    assert_eq!(front(&h, &path), before);
+    click(&mut h, "Open in new tab");
+    assert_eq!(permit.receiver().wait()?, Decision::Opened);
+    let Some(Tab::BrowserPage(id)) = h.state().front_tab() else {
+        panic!("no browser tab after local confirmation")
+    };
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.browser_pages.saved_address(*id), Some(url.as_str()));
+    Ok(())
+}
+
+#[test]
 fn an_empty_tab_cannot_inherit_a_home_page_and_escape_opens_nothing() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut h, path) = owned(temp.path())?;

@@ -162,9 +162,15 @@ impl Desktop {
             let modal = egui::Modal::new(id).frame(controls::dialog_frame(ctx)).show(ctx, |ui| {
                 controls::dialog_width(ui, 520.);
                 ui.heading("Review a browser request");
-                ui.label("A paired desktop is asking to open a new Ruca browser tab. It cannot read the page.");
-                ui.separator();
-                controls::dialog_body(ui, 210., |ui| {
+                let at_end = controls::dialog_body(ui, 148., |ui| {
+                    ui.label("A paired desktop is asking to open a new Ruca browser tab. It cannot read the page.");
+                    ui.separator();
+                    let page = (ui.clip_rect().height() - 24.).max(24.);
+                    for (key, delta) in [(egui::Key::PageDown, -page), (egui::Key::PageUp, page)] {
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                            ui.scroll_with_delta(egui::vec2(0., delta));
+                        }
+                    }
                     if let Some(url) = &review.target {
                         let origin = egui::RichText::new(url.origin().ascii_serialization()).strong().monospace();
                         ui.add(egui::Label::new(origin).wrap());
@@ -187,7 +193,10 @@ impl Desktop {
                             ui.add(egui::Label::new(egui::RichText::new(raw.escape_debug().to_string()).monospace()).wrap());
                         }
                     }
-                    ui.weak(format!("Request {}", review.proposal.request_id));
+                    // On a short screen, the decision row can be visible while the
+                    // address is still below the fold. Recheck on every resize.
+                    let end = ui.weak(format!("Request {}", review.proposal.request_id));
+                    ui.clip_rect().y_range().contains(end.rect.bottom())
                 });
                 if review.check.is_some() {
                     ui.weak("Checking that the workspace is still approved…");
@@ -198,10 +207,14 @@ impl Desktop {
                     let no = controls::ghost_button(ui, true, "Decline");
                     if !review.shown { no.request_focus(); }
                     decline = no.clicked() || review.check.is_some() && no.is_pointer_button_down_on();
-                    // Never accept an Enter intended for the previous surface.
-                    let label = if review.target.is_some() { "Open in new tab" } else { "Open blank tab" };
-                    open = controls::primary_button(ui, review.shown && review.check.is_none(), label)
-                        .clicked_by(egui::PointerButton::Primary);
+                    if at_end {
+                        // Never accept an Enter intended for the previous surface.
+                        let label = if review.target.is_some() { "Open in new tab" } else { "Open blank tab" };
+                        open = controls::primary_button(ui, review.shown && review.check.is_none(), label)
+                            .clicked_by(egui::PointerButton::Primary);
+                    } else if review.check.is_none() {
+                        ui.weak("Scroll down to review");
+                    }
                 });
             });
             // A decline on the frame that finishes the check still wins.

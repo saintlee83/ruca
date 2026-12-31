@@ -2896,9 +2896,11 @@ ruca-remote --pairing-file "$LINK" browser --worktree "$WORKTREE" tab-create
 
 The owner sees the workspace path, web origin, exact address and request ID.
 On Windows the existing Ruca window can leave its minimized state without
-taking focus so it can display the review. If an address changes during normalization, the review also shows what the
-peer supplied. Only a local click on **Open in new tab** or **Open blank tab**
-creates a tab. **Decline** and Escape leave the tabs alone. A blank tab
+taking focus so it can display the review. If an address changes during
+normalization, the review also shows what the peer supplied. In a small
+window or with a long address, scroll to the end of the request or use
+Page Down to reveal the open button. Only a local click on **Open in new
+tab** or **Open blank tab** creates a tab. **Decline** and Escape leave the tabs alone. A blank tab
 ignores the configured home page. On macOS the page loads inside Ruca.
 On Linux and Windows the new tab uses Ruca’s private browser window.
 After approval, the usual local browsing history and tab restore settings apply.
