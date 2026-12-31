@@ -1,5 +1,6 @@
 //! What the `ruca` command line asks of this window: tabs to open and panes to act on.
 
+mod browser;
 pub(crate) mod contact;
 mod create;
 
@@ -34,6 +35,7 @@ pub(crate) struct Requests {
     /// The folder may hold commands nobody looked at yet.
     pub waiting: bool,
     contacts: contact::Inbox,
+    browser: browser::Inbox,
     /// The one command whose file or workspace is being looked up. The rest wait in the folder, where
     /// their senders can still withdraw them.
     checking: Option<(Uuid, Job<Found>)>,
@@ -41,6 +43,7 @@ pub(crate) struct Requests {
 
 enum Found {
     Opening(Opening),
+    Browser(Box<desktop::browser::Proposal>),
     Unopened(Command, Unopened),
     Created(Box<create::Created>),
 }
@@ -235,6 +238,7 @@ impl Desktop {
                         })
                     }
                     Ok(Found::Created(created)) => self.show_created(*created),
+                    Ok(Found::Browser(proposal)) => self.request_browser(ctx, proposal),
                 };
                 (id, result)
             } else {
@@ -285,6 +289,20 @@ impl Desktop {
                                 },
                             )
                             .map(Found::Opening)
+                        });
+                        instance.commands.checking = Some((id, job));
+                        continue;
+                    }
+                    Ok(Command::ReviewBrowser(proposal))
+                        if self.workspace.as_ref() != Some(&proposal.worktree) =>
+                    {
+                        (id, Err("Open the approved workspace first.".into()))
+                    }
+                    Ok(Command::ReviewBrowser(proposal)) => {
+                        let workspace = proposal.worktree.clone();
+                        let job = Job::on(ctx, &workspace, move || {
+                            drop(proposal.verify(&store)?);
+                            Ok(Found::Browser(proposal))
                         });
                         instance.commands.checking = Some((id, job));
                         continue;
@@ -373,6 +391,7 @@ impl Desktop {
     /// Whether a dialog waits for an answer that a jump elsewhere would lose or change.
     pub(crate) fn asking(&self) -> bool {
         self.contact_pending()
+            || self.reviewing_browser()
             || self.bot_request.is_some()
             || self.agent_list.removal.is_some()
             || self.floating.needs_answer()
@@ -585,6 +604,7 @@ impl Desktop {
             | Command::SetPaneTitle { pane, .. } => pane.clone(),
             Command::CloseAll { worktree } => Pane::ActiveIn(worktree.clone()),
             Command::Show
+            | Command::ReviewBrowser(_)
             | Command::ProposeDraft { .. }
             | Command::Switch { .. }
             | Command::Split { .. }
@@ -666,6 +686,7 @@ impl Desktop {
         let (message, terminal) = match command {
             // Answered separately by the caller.
             Command::ProposeDraft { .. }
+            | Command::ReviewBrowser(_)
             | Command::OpenFile { .. }
             | Command::OpenDiff { .. }
             | Command::Create { .. }

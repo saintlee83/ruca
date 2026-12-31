@@ -30,6 +30,8 @@ pub mod auto_name;
 pub mod bot_admin;
 pub mod bot_tools;
 pub mod bots;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod browser;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod clipboard;

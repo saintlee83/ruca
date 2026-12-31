@@ -2878,6 +2878,57 @@ Passive size updates must match that owner. Detaching the current owner
 requests restoration of the original size. Inputs and viewport ownership do
 not transfer to another socket. Mobile invites do not grant terminal access.
 
+### Ask the desktop owner to open a browser tab
+
+Browser requests are off by default. Open the registered workspace in the
+Ruca desktop window, then run the host with the same profile. Keep the
+pairing file outside the workspace. On the paired desktop use the absolute
+workspace path on the host.
+
+```sh
+# On the host
+ruca-host --pairing-file "$LINK" --allow-browser-review "$WORKTREE"
+
+# On the paired desktop, one request at a time
+ruca-remote --pairing-file "$LINK" browser --worktree "$WORKTREE" open-url https://example.org/docs
+ruca-remote --pairing-file "$LINK" browser --worktree "$WORKTREE" tab-create
+```
+
+The owner sees the workspace path, web origin, exact address and request ID.
+On Windows the existing Ruca window can leave its minimized state without
+taking focus so it can display the review. If an address changes during normalization, the review also shows what the
+peer supplied. Only a local click on **Open in new tab** or **Open blank tab**
+creates a tab. **Decline** and Escape leave the tabs alone. A blank tab
+ignores the configured home page. On macOS the page loads inside Ruca.
+On Linux and Windows the new tab uses Ruca’s private browser window.
+After approval, the usual local browsing history and tab restore settings apply.
+
+Keep the command connected. The first JSON line reports `submitted` with
+`opened: false`. A second reports `opened`, `declined`, `invalidated`,
+`expired` or `failed` with the same `requestId`. Only `opened` means Ruca
+created the tab. It says nothing about whether the page loaded. Ctrl+C
+disconnects the request. An unanswered request expires after 60 seconds.
+If the connection fails after a click, check the host window before trying
+again. Closing the connection does not undo a completed action.
+
+The runtime capability is `ruca.browser.review.v1`. The paired methods
+`browser.openUrl` and `browser.tabCreate` take `worktree`, a new version 4
+UUID in `requestId` and an HTTPS `url`. Only `browser.tabCreate` can omit
+`url` for a blank tab. The CLI generates a UUID unless you specify
+`--request-id` before the subcommand. Reuse is rejected. The host accepts
+up to 32 workspace grants and one outstanding request at a time. The host
+and window each remember up to 4,096 request IDs for their lifetimes.
+
+The host refuses mobile credentials and unapproved paths. The desktop
+checks the current workspace, checkout identity, project registration and
+live connection again on approval. Switching away, replacing the directory
+or registering the project again invalidates the pending request.
+Addresses are limited to 4,096 bytes. Files, scripts, embedded credentials,
+recognized secret values and the private workspace origin are refused.
+Never include secrets in a URL. A shell can retain command arguments.
+The peer receives no URL, tab ID, page data, browsing history or network
+events. This permission grants no control over existing tabs or other apps.
+
 ### Watch shared accounts, chats, workers and approvals
 
 ```sh

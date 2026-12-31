@@ -4057,6 +4057,7 @@ impl Desktop {
         self.poll_transcript_chat(ctx);
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
+        self.review_browser(ctx);
         self.review_contact(ctx);
         self.poll_chat_activity(ctx);
         self.poll_unopened(ctx);
