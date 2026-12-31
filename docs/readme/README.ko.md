@@ -171,13 +171,17 @@ cargo app
 2. 별도 워크트리에서 작업하려면 **New workspace**를 선택하세요. 기준 브랜치를 정하고 필요한 경우 에이전트도 고르세요.
 3. 비어 있는 새 워크스페이스는 셸 하나로 시작합니다. <kbd>+</kbd>를 누르면 해당 탭 그룹에 터미널이나 채팅이 열립니다. 변경 내용은 **Changes**에서 검토하세요.
 
+같은 드라이브에서 프로젝트 폴더를 옮겼다면 프로젝트 메뉴의 [Locate moved project…](../usage.md#reconnect-a-moved-project)로 채팅과 초안을 다시 연결하세요. 편집기에서 <kbd>F12</kbd>를 눌러 [정의 위치로 이동](../usage.md#navigation)하고 <kbd>Shift</kbd> + <kbd>F12</kbd>로 돌아올 수 있습니다. Ruca에서 만든 새 브랜치는 [첫 푸시 안내](../usage.md#first-push-from-a-new-workspace)를 참고하세요.
+
+[Add project → Remote runtime…](../usage.md#check-a-paired-host-from-the-desktop)에서 공유 계정과 봇의 메모리 정리 상태, 플러그인 패널을 확인하거나 호스트 소유자에게 브라우저 탭을 열어 달라고 요청할 수 있습니다.
+
 [Tasks](../usage.md#tasks-and-automations)에서 여러 프로젝트의 GitHub 이슈와 PR을 선택하세요. 기존 워크스페이스를 열거나, 새 워크스페이스의 시작 브랜치와 요청을 검토할 수 있습니다. 여러 저장소에서 함께 작업하려면 [폴더 워크스페이스에 각 저장소의 체크아웃을 연결](../usage.md#folder-workspaces)하세요.
 
 Settings에서 **Back to app**을 누르면 보던 화면과 입력하던 위치로 돌아갑니다. 구분선을 끌어 두 탭 그룹이나 터미널 창의 크기를 조절하세요. 워크스페이스를 다시 열면 그 비율이 복원됩니다. [설정과 탭 단축키](../orca-ui-plan.md#settings-and-tab-workflows)
 
 macOS에서는 **Settings → Terminal**에서 [터미널 앱](../usage.md#terminal-application-on-macos)을 선택하세요. 새 셸을 iTerm2, Ghostty, WezTerm에서 열 수 있습니다. 분할 창과 Ruca가 관리하는 에이전트는 Ruca 안에 그대로 있습니다. 업데이트한 뒤에는 터미널을 새로 열어야 [글꼴과 색상 설정](../usage.md#terminal-fonts-and-colors)이 적용됩니다.
 
-설정과 탭을 이 컴퓨터에 백업하려면 **Settings → General**에서 [Desktop recovery](../usage.md#desktop-recovery)를 여세요. [보내지 않은 채팅 내용](../usage.md#agent-chat)은 별도 설정을 켜야 저장됩니다.
+설정과 탭을 이 컴퓨터에 백업하려면 **Settings → General**에서 [Desktop recovery](../usage.md#desktop-recovery)를 여세요. [보내지 않은 채팅 초안](../usage.md#unsent-messages)과 [저장하지 않은 파일의 편집 내용](../usage.md#unsaved-text)은 기본적으로 이 기기에 보관합니다. **Settings → Chat**에서 각각 끌 수 있습니다.
 
 ### CLI 사용해 보기
 
@@ -195,7 +199,7 @@ cargo run --locked -- worktree list --json
 
 Ruca는 자체 Cargo 워크스페이스에서 빌드됩니다. 소스와 프로토콜의 기준 버전은 [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015)입니다.
 
-2026년 12월 24일 기준으로 [데스크톱 UI 구현 계획](../orca-ui-plan.md)의 **465개 항목 중 420개(90.3%)를 완료**했습니다. 40개는 일부 구현했고 5개는 아직 시작하지 않았습니다. 작업 규모와 관계없이 항목별로 집계한 수치입니다.
+2026년 12월 30일에 [데스크톱 UI 계획](../orca-ui-plan.md)의 37단계를 모두 구현했습니다(**562/562**). 이 수치는 계획에 명시된 환경에서 구현한 화면과 동작을 집계한 것입니다. 원격 기능과 서비스별 지원 범위는 [기능 점검표](../remaining-features.md)와 [RPC 목록](../rpc-batches.md)에서 별도로 확인할 수 있습니다.
 
 - [Ruca를 빌드하고 테스트](../../BUILD.md#verification)하거나 [오프라인 가이드를 빌드](../../BUILD.md#build-targets)하세요.
 - [터미널 탭과 분할 창](../usage.md#panes-and-tabs), [에이전트 기록과 인계](../usage.md#agent-history-and-handoff) 사용법을 알아보세요.

@@ -171,13 +171,17 @@ cargo app
 2. Choose **New workspace** for a separate Git worktree. Pick a base branch and an optional agent.
 3. A new, empty workspace starts with one shell. Use <kbd>+</kbd> to open a terminal or chat in that tab group. Open **Changes** to review the diff.
 
+After moving a project on the same drive, use [Locate moved project…](docs/usage.md#reconnect-a-moved-project) in its menu to reconnect chats and drafts. In the editor, press <kbd>F12</kbd> to [follow a definition](docs/usage.md#navigation) and <kbd>Shift</kbd> + <kbd>F12</kbd> to return. See [first push](docs/usage.md#first-push-from-a-new-workspace) for new branches created by Ruca.
+
+Choose [Add project → Remote runtime…](docs/usage.md#check-a-paired-host-from-the-desktop) to inspect shared accounts, bot memory status or a plugin panel, or to ask the host owner to open a browser tab.
+
 In [Tasks](docs/usage.md#tasks-and-automations), select GitHub issues or PRs from several projects. Open an existing workspace or review the starting branch and prompt for a new one. To work across repositories, [attach their checkouts to a folder workspace](docs/usage.md#folder-workspaces).
 
 Choose **Back to app** in Settings to resume the page and input you left. Drag a divider to resize two tab groups or terminal panes. Ruca restores their proportions when you reopen the workspace. [Settings and tab shortcuts](docs/orca-ui-plan.md#settings-and-tab-workflows)
 
 On macOS, choose a [terminal application](docs/usage.md#terminal-application-on-macos) in **Settings → Terminal**. You can open new shells in iTerm2, Ghostty or WezTerm. Split panes and managed agents stay in Ruca. Open a fresh terminal after an update to pick up the [font and color settings](docs/usage.md#terminal-fonts-and-colors).
 
-For a local backup of settings and tabs, open [Desktop recovery](docs/usage.md#desktop-recovery) in **Settings → General**. Ruca also keeps [messages you did not send](docs/usage.md#unsent-messages) on this device for up to 30 days, and [the unsaved text of files](docs/usage.md#unsaved-text) until you save it. Two settings turn these off.
+For a local backup of settings and tabs, open [Desktop recovery](docs/usage.md#desktop-recovery) in **Settings → General**. By default, Ruca also keeps [unsent messages](docs/usage.md#unsent-messages) and [unsaved edits](docs/usage.md#unsaved-text) on this device. You can turn either option off in **Settings → Chat**.
 
 ### Try the CLI
 
@@ -195,7 +199,7 @@ cargo run --locked -- worktree list --json
 
 Ruca builds from its own Cargo workspace. Its source and protocol baseline is [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015).
 
-As of December 25, 2026, **421 of 465 [desktop UI tasks](docs/orca-ui-plan.md) were complete (90.5%)**. Another 39 were partially implemented and 5 had yet to start. Each task counts once, regardless of size.
+The 37 phases of the [desktop UI plan](docs/orca-ui-plan.md) were complete on December 30, 2026 (**562/562** tasks). The count covers the supported configurations described in that plan. The [workflow audit](docs/remaining-features.md) and [RPC inventory](docs/rpc-batches.md) track remote and provider support separately.
 
 - [Build and test Ruca](BUILD.md#verification) or [build the offline guide](BUILD.md#build-targets).
 - Learn about [terminal tabs and panes](docs/usage.md#panes-and-tabs) and [agent history and handoff](docs/usage.md#agent-history-and-handoff).
