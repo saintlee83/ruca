@@ -11,6 +11,8 @@ mod resend;
 mod discussion;
 #[path = "bots/marks.rs"]
 mod marks;
+#[path = "bots/reads.rs"]
+mod reads;
 #[path = "bots/reassign.rs"]
 mod reassign;
 

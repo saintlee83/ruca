@@ -8,6 +8,8 @@ pub const SEND_RUN_AGAIN: &str = "ruca.bots.sendRunAgain.v1";
 pub const RENAME_THREAD: &str = "ruca.bots.groups.renameThread.v1";
 pub const TURN_ROWS: &str = "ruca.bots.groups.turnRows.v1";
 pub const CHAT_TREE: &str = "ruca.bots.chatTree.v1";
+pub const OPEN_CHAT: &str = "ruca.bots.chats.open.v1";
+pub const TIDY_UP: &str = "ruca.bots.tidyUp.read.v1";
 pub const OWNER_MARK: &str = "ruca.bots.items.ownerMark.v1";
 pub const OWNER_REASSIGN: &str = "ruca.bots.items.ownerReassign.v1";
 pub const CAPABILITY: &str = "ruca.bots.v1";
@@ -117,6 +119,11 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] after: Option<String>,
         #[arg(long, default_value_t=page())] #[serde(default="page")] limit: u16,
     }
+    /// Resolve an existing thread or task by ID without creating one or marking it seen.
+    OpenChat => "bots.chats.open" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] chat_id:Uuid,
+    }
     /// Read chat metadata and scoped handoff workers, without message text.
     ChatTree => "bots.chatTree" {
         #[arg(long="bot")] bot_id:Uuid,
@@ -166,6 +173,8 @@ crate::rpc_commands::rpc_commands! {
     Draft => "bots.suggestions.start" { #[arg(long="bot")] bot_id:Uuid, suggestion_id:u64 }
     /// Dismiss a suggestion at its current board item revision.
     Dismiss => "bots.suggestions.dismiss" { #[arg(long="bot")] bot_id:Uuid, suggestion_id:u64 }
+    /// Review the bot's nightly memory tidy-up status and last change counts.
+    TidyUp => "bots.tidyUp.get" { #[arg(long="bot")] bot_id:Uuid }
     /// Open or find a named conversation without starting an agent.
     Open => "bots.chat.open" {
         #[arg(long="bot")] bot_id: Uuid,
@@ -467,6 +476,24 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn bot_read_commands_require_only_the_selected_ids() {
+        let bot = Uuid::new_v4().to_string();
+        let chat = Uuid::new_v4().to_string();
+        let args = ["bot", "open-chat", "--bot", &bot, "--chat-id", &chat];
+        assert_eq!(
+            Cli::try_parse_from(args).unwrap().command.rpc(),
+            ("bots.chats.open", Some(json!({"botId":bot,"chatId":chat})))
+        );
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--focus"])).is_err());
+        let args = ["bot", "tidy-up", "--bot", &bot];
+        assert_eq!(
+            Cli::try_parse_from(args).unwrap().command.rpc(),
+            ("bots.tidyUp.get", Some(json!({"botId":bot})))
+        );
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--now"])).is_err());
     }
 
     #[test]
