@@ -379,6 +379,7 @@ fn what_became_of_the_folder_is_found_by_a_look_and_not_by_each_frame() -> io::R
 fn a_disk_that_does_not_answer_holds_up_no_artifact() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut h, store, row) = fixture(temp.path())?;
+    let notes = store.lookup("notes")?;
     let folder = h.state().workspace.clone().unwrap();
     std::fs::create_dir(folder.join(".git"))?;
     std::fs::write(folder.join(".git/HEAD"), "")?;
@@ -402,6 +403,7 @@ fn a_disk_that_does_not_answer_holds_up_no_artifact() -> io::Result<()> {
     let page = &h.state().artifacts;
     assert!(page.unlisted.is_none());
     assert_eq!(page.listed.len(), 1);
-    assert_eq!(page.listed[0].slug, "notes");
+    assert_eq!(page.listed[0].slug, notes.slug);
+    assert_eq!(page.listed[0].revision, notes.revision);
     Ok(())
 }
