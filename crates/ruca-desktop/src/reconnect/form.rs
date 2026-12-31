@@ -111,22 +111,21 @@ impl Form {
                     }
                 }
             }
-            let mut archived = request.plan.archived_moves().peekable();
-            if archived.peek().is_some() {
-                ui.strong("Archived workspaces");
-                ui.weak(
-                    "These stay archived. Their history and restore locations follow the project.",
-                );
-                for (from, to) in archived {
-                    ui.add(
-                        egui::Label::new(format!(
-                            "{} → {}",
-                            from.to_string_lossy().escape_debug(),
-                            to.to_string_lossy().escape_debug()
-                        ))
-                        .wrap(),
+            for (i, (from, to)) in request.plan.archived_moves().enumerate() {
+                if i == 0 {
+                    ui.strong("Archived workspaces");
+                    ui.weak(
+                        "These stay archived. Their history and restore locations follow the project.",
                     );
                 }
+                ui.add(
+                    egui::Label::new(format!(
+                        "{} → {}",
+                        from.to_string_lossy().escape_debug(),
+                        to.to_string_lossy().escape_debug()
+                    ))
+                    .wrap(),
+                );
             }
             let files = request.plan.connection_files();
             if !files.is_empty() {
