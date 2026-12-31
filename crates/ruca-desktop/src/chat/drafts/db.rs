@@ -164,6 +164,152 @@ pub(super) struct Saved {
     pub left_out: bool,
 }
 
+/// The file is still on disk. Rebase relative to the verified root and
+/// ask how to send it again, without carrying a previous permission.
+fn move_references(
+    tx: &rusqlite::Transaction<'_>,
+    key: &[u8],
+    from: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
+    use std::io::Error;
+    let rows = tx
+        .prepare("SELECT id, about FROM attached WHERE scope=? AND bytes IS NULL")
+        .map_err(Error::other)?
+        .query_map([key], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(Error::other)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Error::other)?;
+    for (id, json) in rows {
+        let Ok(super::About::File { path, .. }) = serde_json::from_str(&json) else {
+            continue;
+        };
+        let Ok(relative) = ruca_workspace::simplified_path(Path::new(&path)).strip_prefix(from)
+        else {
+            continue;
+        };
+        if relative.as_os_str().is_empty()
+            || !relative
+                .components()
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
+        {
+            return Err(Error::other(
+                "Review the file paths attached to the draft before reconnecting.",
+            ));
+        }
+        let new_path = to.join(relative);
+        let about = super::About::File {
+            path: new_path.display().to_string(),
+            way: None,
+        };
+        if crate::unsaved_files::secret(&new_path) || about.piece(Uuid::nil(), None).tells() {
+            return Err(Error::other(
+                "A saved attachment would move into a private location. Review the draft first.",
+            ));
+        }
+        tx.execute(
+            "UPDATE attached SET about=?1 WHERE scope=?2 AND id=?3",
+            params![serde_json::to_string(&about)?, key, id],
+        )
+        .map_err(Error::other)?;
+    }
+    Ok(())
+}
+
+/// Move draft slots and attachments in one transaction, never copying bodies
+/// into a request or silently merging them with other writing at the new path.
+pub(crate) fn reconnect_drafts<T>(
+    profile: &Path,
+    paths: &[ruca_workspace::reconnect::WorkspaceMove],
+    tabs: &[(usize, Uuid)],
+    chats: &[ruca_sessions::chat::reconnect::Chat],
+    recovering: bool,
+    transfer: impl FnOnce(&[(Vec<u8>, String)]) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    use std::io::Error;
+    let busy = || Error::other("Close other windows using saved drafts and try again.");
+    let file = profile.join(DIRECTORY).join(FILE);
+    if !file.try_exists()? {
+        return transfer(&[]);
+    }
+    let mut db = open(profile).map_err(|_| busy())?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| busy())?;
+    match Database::epoch(&tx) {
+        Err(self::Error::Disabled) => return transfer(&[]),
+        Err(_) => return Err(busy()),
+        Ok(_) => (),
+    }
+    // The desktop normally uses the catalog spelling, even when a tab
+    // was originally opened from Agents with a Windows verbatim prefix.
+    let mut pairs = std::collections::BTreeMap::new();
+    let mut record = |index: usize, id, tab, account: Option<&str>| {
+        let pair = &paths[index];
+        let scope = |dir: &Path| Key::new(dir, id, tab, account).0;
+        pairs.insert(
+            scope(pair.new_path()),
+            (scope(&pair.to), scope(pair.old()), scope(&pair.from)),
+        );
+    };
+    for i in 0..paths.len() {
+        record(i, None, None, None);
+    }
+    for &(i, tab) in tabs {
+        record(i, None, Some(tab), None);
+    }
+    for chat in chats {
+        for account in [None, chat.account.as_deref()] {
+            record(chat.workspace, Some(chat.id), None, account);
+            record(chat.workspace, None, Some(chat.id), account);
+        }
+    }
+    let mut versions = Vec::new();
+    let conflict = || Error::other("The destination already has saved chat text.");
+    for (new, (other_new, old, other_old)) in pairs {
+        let version = |key: &[u8]| {
+            tx.query_row("SELECT version FROM drafts WHERE scope=?", [key], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(|_| busy())
+        };
+        if new != other_new && version(&other_new)?.is_some() {
+            return Err(conflict());
+        }
+        let mut source = version(&old)?.map(|v| (old, v));
+        if old != other_old
+            && let Some(v) = version(&other_old)?
+        {
+            if source.is_some() {
+                return Err(conflict());
+            }
+            source = Some((other_old, v));
+        }
+        if let Some(v) = version(&new)? {
+            if source.is_some() || !recovering {
+                return Err(conflict());
+            }
+            versions.push((new.to_vec(), v));
+        } else if let Some((old, v)) = source {
+            for sql in [
+                "UPDATE drafts SET scope=?2 WHERE scope=?1",
+                "UPDATE attached SET scope=?2 WHERE scope=?1",
+            ] {
+                tx.execute(sql, params![old.as_slice(), new.as_slice()])
+                    .map_err(|_| busy())?;
+            }
+            move_references(&tx, &new, paths[0].old(), paths[0].new_path())?;
+            versions.push((new.to_vec(), v));
+        }
+    }
+    let result = transfer(&versions)?;
+    tx.commit().map_err(|_| busy())?;
+    Ok(result)
+}
+
 impl Database {
     pub fn start(profile: &Path, explicit: bool) -> Result<Self> {
         let mut db = open(profile)?;

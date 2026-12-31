@@ -305,3 +305,53 @@ fn a_clock_that_was_set_back_makes_no_draft_old() {
         .unwrap();
     assert!(modified <= now());
 }
+
+#[test]
+fn reconnect_rebases_nested_file_picks_and_requires_fresh_consent() -> std::io::Result<()> {
+    use crate::chat::drafts::{About, Way};
+    use ruca_workspace::reconnect::WorkspaceMove;
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path();
+    let old = profile.join("old");
+    let new = profile.join("new");
+    let tab = Uuid::new_v4();
+    let mut db = Database::start(profile, false).unwrap();
+    let key = |path: &Path| Key::new(&path.join("nested"), None, Some(tab), None);
+    let file = |path: PathBuf| {
+        About::File {
+            path: path.display().to_string(),
+            way: Some((Way::Contents, "approval".into())),
+        }
+        .piece(Uuid::new_v4(), None)
+    };
+    let outside = file(profile.join("external.txt"));
+    let saved = draft("write", &[file(old.join("README.md")), outside.clone()]);
+    db.change(key(&old), None, saved.as_ref()).unwrap();
+    let relocate = |to: &Path| {
+        let paths = [
+            WorkspaceMove {
+                from: old.clone(),
+                to: to.to_owned(),
+            },
+            WorkspaceMove {
+                from: old.join("nested"),
+                to: to.join("nested"),
+            },
+        ];
+        reconnect_drafts(profile, &paths, &[(1, tab)], &[], false, |_| Ok(()))
+    };
+    assert!(relocate(&profile.join(".ssh/project")).is_err());
+    assert_eq!(db.read(key(&old)).unwrap().draft, saved);
+    relocate(&new)?;
+    let restored = db.read(key(&new)).unwrap().draft.unwrap();
+    match restored.pieces[0].read().unwrap() {
+        About::File { path, way } => {
+            assert_eq!(Path::new(&path), new.join("README.md"));
+            assert!(way.is_none());
+        }
+        _ => panic!("missing file"),
+    }
+    assert_eq!(restored.pieces[1], outside);
+    assert!(db.read(key(&old)).unwrap().draft.is_none());
+    Ok(())
+}

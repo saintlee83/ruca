@@ -119,6 +119,59 @@ fn parse(name: &str, bytes: &[u8]) -> Option<Kept> {
     })
 }
 
+/// Only change the owner in the header. Preserve the baseline, recovery
+/// identifiers, content digest and all bytes of the actual unsaved text.
+pub(crate) fn reconnect_files(
+    profile: &Path,
+    paths: &[ruca_workspace::reconnect::WorkspaceMove],
+    recovering: bool,
+) -> io::Result<Vec<crate::reconnect::Edit>> {
+    let folder = profile.join(super::FOLDER);
+    let mut changes = vec![];
+    if !folder.try_exists()? {
+        return Ok(changes);
+    }
+    let folder = ruca_sessions::owner_directory(&folder)?;
+    if folder.join(OFF).try_exists()? {
+        return Ok(changes);
+    }
+    for name in names(&folder)? {
+        if !name.ends_with(ENDING) {
+            continue;
+        }
+        let file = folder.join(&name);
+        let before = crate::reconnect::regular(&file)?;
+        let Some(kept) = parse(&name, &before) else {
+            continue;
+        };
+        let path = ruca_workspace::simplified_path(Path::new(&kept.workspace));
+        if !recovering && paths.iter().any(|pair| pair.new_path() == path) {
+            return Err(io::Error::other(
+                "The destination already has unsaved files.",
+            ));
+        }
+        let Some(pair) = paths
+            .iter()
+            .find(|pair| path == pair.old() || path == pair.new_path())
+        else {
+            continue;
+        };
+        let to = pair.new_path();
+        if super::secret(&to.join(&kept.path)) {
+            return Err(io::Error::other(
+                "Unsaved text cannot move into a private folder.",
+            ));
+        }
+        let line = before.iter().position(|b| *b == b'\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_slice(&before[..line])?;
+        header["workspace"] = serde_json::to_value(to)?;
+        let mut after = serde_json::to_vec(&header)?;
+        after.extend_from_slice(&before[line..]);
+        changes.push(crate::reconnect::Edit::new(file, before, after));
+    }
+    Ok(changes)
+}
+
 fn write(folder: &Path, kept: &Kept) -> io::Result<()> {
     let folder = ruca_sessions::owner_directory(folder)?;
     if folder.join(OFF).try_exists()? {

@@ -24,6 +24,8 @@ type Folders = Vec<(PathBuf, io::Result<Added>)>;
 
 pub(crate) struct Added {
     project: Project,
+    /// A known directory with a new path must first be reviewed.
+    moved: Option<PathBuf>,
     /// Whether it was not in the list before.
     new: bool,
     rows: sidebar::Rows,
@@ -62,6 +64,21 @@ fn add(store: &Store, folder: &Path, several: bool) -> io::Result<Added> {
             },
         ));
     }
+    if let Some(project) = store.previous_location(folder)? {
+        if several {
+            return Err(io::Error::other(format!(
+                "Already registered as {}. Choose Locate moved project… in its menu.",
+                project.name
+            )));
+        }
+        return Ok(Added {
+            project,
+            moved: Some(ruca_workspace::canonical_path(folder)?),
+            new: false,
+            rows: Default::default(),
+            inside: None,
+        });
+    }
     let (project, new) = store.add_new(folder)?;
     // Its row in the sidebar says it when they cannot be read.
     let rows = store.partition_workspaces(&project).unwrap_or_default();
@@ -78,6 +95,7 @@ fn add(store: &Store, folder: &Path, several: bool) -> io::Result<Added> {
         });
     Ok(Added {
         project,
+        moved: None,
         new,
         rows,
         inside,
@@ -170,6 +188,23 @@ impl Desktop {
                     return;
                 }
             };
+            if let Some(to) = added.moved {
+                if self.workspace == open && self.adding.jobs.is_empty() && !self.asking() {
+                    let form = crate::reconnect::Form::locate(ctx, &self.store, added.project, &to);
+                    self.error = None;
+                    self.prompt = Some(sidebar::Prompt::Reconnect(Box::new(form)));
+                    ctx.request_repaint();
+                } else {
+                    toast::info(
+                        ctx,
+                        format!(
+                            "Choose Locate moved project… in the menu of {}.",
+                            added.project.name
+                        ),
+                    );
+                }
+                return;
+            }
             let listing = self.listings.entry(added.project.path.clone());
             let listing = listing.or_default();
             (listing.workspaces, listing.archived) = std::mem::take(&mut added.rows);

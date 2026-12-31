@@ -243,6 +243,18 @@ A project can be on a network share that is gone or on a disk that sleeps. Ruca 
 - If a disk answers slowly, the form for a new workspace offers the setup script that Ruca last read from the project. What the form shows is what runs.
 - A project that Ruca cannot read for another reason keeps the workspaces that were last read in its list, with a mark whose card names the reason.
 
+#### Reconnect a moved project
+
+If you move or rename a project folder on the same drive, keep its entry in the sidebar. In the project's menu choose **Locate moved project…**. The worktree scan warning also offers this action. Selecting the moved folder through **Add project** opens the same review when Ruca recognizes it. Choose **Browse…** or enter the full new path and choose **Check folder**. This connects a folder you already moved. It does not move the project on disk.
+
+1. Check both paths and the number of personal chats. Stop running terminals and agents in that project first. Resolve pending questions and queued messages.
+2. Review any linked worktrees. On macOS and Linux, a second checkbox lists the Git connection files that need repair. Only approve it if every path belongs to this move. Files in the working tree and staged changes are left alone. On Windows, complete any necessary Git worktree repairs before reconnecting.
+3. Select **Use this folder for the project** and choose **Reconnect and restart**. The ordinary checks for unsaved edits still apply. On restart Ruca checks the folders and chat identities again before updating the project list.
+
+Personal chats, saved drafts, unsaved editor text, tabs, notes and project preferences follow the folder. Paths in a saved attachment that moved with its workspace require a new choice of how to send the file. Quick commands and project variable names follow the project. Review script permissions again at the new path. Existing terminal processes, bots and automations retain their original locations.
+
+Ruca records the directory identity when you register a local folder or a main Git checkout with its own `.git` directory. Older registrations need one successful scan in their original location first. A copy, another clone, an unrecognized linked checkout, or a destination with conflicting history cannot take over the original records. If the transfer is interrupted, restore access to the same folders and reopen Ruca. A transfer already in progress must finish before a new window can save over those records.
+
 #### Linking issues and pull requests
 
 Right-click a card of the open project and choose **Edit Details…**. Beside the name, status and notes, **Linked work** lists the reviews and issues of the workspace, including those added by the command line.

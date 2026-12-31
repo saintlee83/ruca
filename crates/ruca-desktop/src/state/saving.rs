@@ -144,6 +144,199 @@ fn still(saved: &Saved, now: &Saved) -> bool {
     still == *saved
 }
 
+/// Hold the existing layout lock until all local history has followed. Keep
+/// unknown settings byte-for-value and touch only exact project keys.
+pub(crate) fn reconnect_layout<T>(
+    profile: &Path,
+    plan: &ruca_workspace::reconnect::Reconnect,
+    roots: &[ruca_workspace::reconnect::WorkspaceMove],
+    chats: &[ruca_sessions::chat::reconnect::Chat],
+    recovering: bool,
+    transfer: impl FnOnce(
+        Vec<(usize, ruca_sessions::Uuid)>,
+        Option<crate::reconnect::Edit>,
+    ) -> io::Result<T>,
+) -> io::Result<T> {
+    use serde_json::Value;
+
+    fn conflict() -> io::Error {
+        io::Error::other("The destination already has a saved layout or project settings.")
+    }
+    fn same(key: &str, path: &str) -> bool {
+        ruca_workspace::simplified_path(Path::new(key)) == Path::new(path)
+    }
+    fn rekey(map: &mut Value, from: &str, to: &str, retry: bool) -> io::Result<()> {
+        if let Some(map) = map.as_object_mut() {
+            let mut originals = map.keys().filter(|key| same(key, from));
+            let source = originals.next().cloned();
+            if originals.next().is_some()
+                || (map.keys().any(|key| same(key, to)) && (!retry || source.is_some()))
+            {
+                return Err(conflict());
+            }
+            if let Some(source) = source
+                && let Some(v) = map.remove(&source)
+            {
+                map.insert(to.to_owned(), v);
+            }
+        }
+        Ok(())
+    }
+    fn at(value: &Value, path: &str) -> bool {
+        value.as_str().is_some_and(|v| same(v, path))
+    }
+    fn paths(list: &mut Value, from: &str, to: &str, retry: bool) -> io::Result<()> {
+        if let Some(list) = list.as_array_mut() {
+            if list.iter().any(|v| at(v, to)) && (!retry || list.iter().any(|v| at(v, from))) {
+                return Err(conflict());
+            }
+            for value in list.iter_mut().filter(|v| at(v, from)) {
+                *value = Value::String(to.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    let _guard = lock(profile)?;
+    let path = profile.join(FILE);
+    if !path.try_exists()? {
+        return transfer(Vec::new(), None);
+    }
+    let bytes = crate::reconnect::regular(&path)?;
+    let saved: Saved = serde_json::from_slice(&bytes)?;
+    let old = plan.project();
+    let new = plan.destination();
+    let (from, to) = (old.path.to_string_lossy(), new.to_string_lossy());
+    let (from, to) = (from.as_ref(), to.as_ref());
+    let mut drafts = Vec::new();
+    let mut layout: Value = serde_json::from_slice(&bytes)?;
+    for (i, root) in roots.iter().enumerate() {
+        let (source, target) = (
+            root.old().to_string_lossy(),
+            root.new_path().to_string_lossy(),
+        );
+        let (source, target) = (source.as_ref(), target.as_ref());
+        let tabs = saved
+            .workspaces
+            .iter()
+            .find_map(|(name, tabs)| (same(name, source) || same(name, target)).then_some(tabs));
+        for tab in tabs.into_iter().flat_map(|s| &s.tabs) {
+            if let SavedTab::Draft(id) = tab {
+                drafts.push((i, *id));
+            }
+        }
+        for field in ["workspaces", "review_notes", "review_comparisons"] {
+            if let Some(map) = layout.get_mut(field) {
+                rekey(map, source, target, recovering)?;
+            }
+        }
+        if let Some(muted) = layout
+            .get_mut("settings")
+            .and_then(|v| v.get_mut("muted_workspaces"))
+        {
+            paths(muted, source, target, recovering)?;
+        }
+        if let Some(links) = layout
+            .get_mut("notification_links")
+            .and_then(Value::as_array_mut)
+        {
+            let ids: std::collections::BTreeSet<_> = chats
+                .iter()
+                .filter(|c| c.workspace == i)
+                .map(|chat| chat.id.to_string())
+                .collect();
+            for link in links {
+                if link["chat"] == true
+                    && at(&link["workspace"], source)
+                    && link["thread"].as_str().is_some_and(|id| ids.contains(id))
+                {
+                    link["workspace"] = Value::String(target.to_owned());
+                }
+            }
+        }
+    }
+    for field in ["collapsed", "task_projects"] {
+        if let Some(v) = layout.get_mut(field) {
+            paths(v, from, to, recovering)?;
+        }
+    }
+    if let Some(settings) = layout.get_mut("settings") {
+        if let Some(commands) = settings
+            .get_mut("quick_commands")
+            .and_then(Value::as_array_mut)
+        {
+            for command in commands {
+                if at(&command["project"], to) && !recovering {
+                    return Err(conflict());
+                }
+                if at(&command["project"], from) {
+                    command["project"] = Value::String(to.to_owned());
+                }
+            }
+        }
+        for field in [
+            "project_marks",
+            "project_rules",
+            "external_worktrees",
+            "local_setup",
+            "local_archive",
+        ] {
+            if let Some(map) = settings.get_mut(field) {
+                rekey(map, from, to, recovering)?;
+            }
+        }
+        for field in [
+            "hidden_projects",
+            "project_filter",
+            "skip_setup",
+            "parallel_setup",
+        ] {
+            if let Some(v) = settings.get_mut(field) {
+                paths(v, from, to, recovering)?;
+            }
+        }
+        if let Some(list) = settings
+            .get_mut("external_worktrees")
+            .and_then(|v| v.get_mut(to))
+        {
+            for pair in &roots[1..] {
+                paths(
+                    list,
+                    &pair.old().to_string_lossy(),
+                    &pair.new_path().to_string_lossy(),
+                    recovering,
+                )?;
+            }
+        }
+        if let Some(bindings) = settings.get_mut("project_variables") {
+            let mut moved = old.clone();
+            moved.path = new.to_owned();
+            rekey(
+                bindings,
+                &format!("project:{}", old.runtime_id()),
+                &format!("project:{}", moved.runtime_id()),
+                recovering,
+            )?;
+        }
+        // Saved command approvals are tied to a path. A fresh confirmation
+        // is required at the new location even when the script is unchanged.
+        for field in ["setup_scripts", "archive_scripts", "issue_commands"] {
+            if let Some(trusted) = settings.get_mut(field).and_then(Value::as_object_mut) {
+                if trusted.keys().any(|key| same(key, to)) {
+                    return Err(conflict());
+                }
+                trusted.retain(|key, _| !same(key, from));
+            }
+        }
+    }
+    let after = serde_json::to_vec_pretty(&layout)?;
+    let _: Saved = serde_json::from_slice(&after)?;
+    transfer(
+        drafts,
+        Some(crate::reconnect::Edit::new(path, bytes, after)),
+    )
+}
+
 impl WindowWrites {
     pub(crate) fn load(profile: &Path) -> (Saved, bool, Self) {
         let mut writes = Self::default();

@@ -69,6 +69,7 @@ pub enum Navigation {
     /// Only after the user reviewed the verified release.
     InstallUpdate,
     Restart,
+    Reconnect(Box<crate::reconnect::Request>),
     Recover(crate::state::Repair),
 }
 
@@ -331,6 +332,7 @@ impl Desktop {
                             | Navigation::QuitAll(_)
                             | Navigation::InstallUpdate
                             | Navigation::Restart
+                            | Navigation::Reconnect(_)
                             | Navigation::Recover(_)
                     )
                 ) {
@@ -345,6 +347,7 @@ impl Desktop {
                         | Navigation::QuitAll(_)
                         | Navigation::InstallUpdate
                         | Navigation::Restart
+                        | Navigation::Reconnect(_)
                         | Navigation::Recover(_)
                 )
             ) {
@@ -662,6 +665,11 @@ impl Desktop {
                     self.restore_notice = true;
                 }
             }
+            Navigation::Reconnect(request) => {
+                if let Err(error) = self.restart_for_move(ctx, &request) {
+                    self.error = Some(error.to_string());
+                }
+            }
             Navigation::Restart => {
                 if let Err(err) = self.restart(ctx) {
                     self.error = Some(err.to_string());
@@ -678,6 +686,7 @@ impl Desktop {
             | Navigation::QuitAll(_)
             | Navigation::InstallUpdate
             | Navigation::Restart
+            | Navigation::Reconnect(_)
             | Navigation::Recover(_) => true,
             Navigation::Close => self.closing_quits(),
             _ => false,
@@ -692,6 +701,25 @@ impl Desktop {
         return !self.closes_to_tray();
         #[cfg(not(any(target_os = "macos", windows)))]
         true
+    }
+
+    fn restart_for_move(
+        &mut self,
+        ctx: &egui::Context,
+        request: &crate::reconnect::Request,
+    ) -> io::Result<()> {
+        if self.instance.is_none() {
+            return Err(io::Error::other(
+                "Reconnect from the window that owns this profile.",
+            ));
+        }
+        self.save_now(ctx).map_err(io::Error::other)?;
+        request.queue(self.store.profile_dir())?;
+        if let Err(error) = self.restart(ctx) {
+            request.cancel(self.store.profile_dir());
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Resolve unsaved documents before launching a replacement. Leave this

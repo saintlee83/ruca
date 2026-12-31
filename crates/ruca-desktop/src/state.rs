@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 
 mod saving;
+pub(crate) use saving::reconnect_layout;
 pub(crate) mod workspaces;
 pub(crate) use saving::{Repair, WindowWrites};
 

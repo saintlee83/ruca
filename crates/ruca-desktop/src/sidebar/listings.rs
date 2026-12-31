@@ -178,6 +178,8 @@ fn read(store: &ruca_workspace::Store, project: &Project) -> io::Result<Listing>
         ProjectKind::Folder => None,
     };
     let (workspaces, archived, left_out) = store.checkouts(project)?;
+    // Upgrade an older registration only while it can still be identified.
+    let _ = store.remember_project_directory(project, workspaces.iter().chain(&archived));
     let details = store.workspace_details(project, &workspaces);
     Ok(Listing {
         bare: project.is_bare(),

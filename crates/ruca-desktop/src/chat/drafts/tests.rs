@@ -48,6 +48,30 @@ pub(in crate::chat) fn flushed(window: &super::Window) {
     assert!(window.host(None).unwrap().client.flush(LONG));
 }
 
+pub(crate) fn move_fixture(
+    profile: &Path,
+    path: &Path,
+    chat: Option<Uuid>,
+    tab: Option<Uuid>,
+    seed: Option<&str>,
+) -> Option<(Uuid, String, Vec<u8>)> {
+    let key = Key::new(path, chat, tab, None);
+    let mut db = Database::start(profile, false).unwrap();
+    if let Some(text) = seed {
+        let mut data = draft(text).unwrap();
+        data.pieces.push(Piece {
+            id: Uuid::new_v4(),
+            about: "\"file\"".into(),
+            bytes: Some(Arc::from(b"attached".as_slice())),
+        });
+        db.change(key, None, Some(&data)).unwrap();
+    }
+    db.read(key)
+        .unwrap()
+        .draft
+        .map(|d| (d.id, d.text, d.pieces[0].bytes.as_deref().unwrap().to_vec()))
+}
+
 fn draft(text: &str) -> Option<Draft> {
     Some(Draft {
         id: Uuid::new_v4(),
