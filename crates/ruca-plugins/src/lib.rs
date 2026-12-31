@@ -12,6 +12,7 @@ pub use logs::owner_logs;
 pub use overview::{Overview, Problem, Review, overview};
 mod package;
 pub mod paired;
+pub mod panels;
 mod settings;
 pub use settings::{Setting, SettingKind};
 
@@ -37,6 +38,15 @@ pub enum Action {
         path: PathBuf,
     },
     List,
+    /// List static panel previews and the installed approval fingerprint.
+    Panels {
+        plugin: String,
+    },
+    /// Preview one static panel from the installed copy without running code.
+    Panel {
+        plugin: String,
+        panel_id: String,
+    },
     /// Show a worker's declared commands, events and capabilities.
     Show {
         plugin: String,
@@ -93,6 +103,10 @@ struct Capability {
 }
 #[derive(Default, Deserialize)]
 struct Contributions {
+    // Incompatible or interactive panels must not prevent the worker
+    // itself from loading. The preview validates individual declarations.
+    #[serde(default)]
+    panels: Value,
     #[serde(default)]
     commands: Vec<Command>,
     #[serde(default)]
@@ -617,6 +631,8 @@ pub fn run(store: &Store, action: Action) -> io::Result<Value> {
     let result = match action {
         Action::Install { path } => install(&mut db, &path, None, false, None)?,
         Action::List => json!(installed(store)?),
+        Action::Panels { plugin } => panels::owner(&db, &plugin, None)?,
+        Action::Panel { plugin, panel_id } => panels::owner(&db, &plugin, Some(&panel_id))?,
         Action::Show {
             plugin,
             snapshot: true,

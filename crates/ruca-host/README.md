@@ -3365,6 +3365,7 @@ worker does not transfer its old grants.
 | Host option | Scope |
 | --- | --- |
 | `--share-plugin ID` | Name, version, fingerprint, enabled state and declared actions |
+| `--share-plugin-panel ID SHA PANEL` | Only the reviewed static panel of this enabled worker |
 | `--share-plugin-logs ID` | Also list redacted invocation outcomes |
 | `--manage-plugin ID SHA` | Enable or disable that installed snapshot |
 | `--allow-plugin-command ID SHA COMMAND` | Invoke the exact declared command, including any data it returns |
@@ -3399,6 +3400,32 @@ A paired client can list the offered snapshots, recheck one using
 or `plugin update ID --fingerprint NEW_SHA`. Only the owner chooses a
 directory. These approvals are single-use. A changed source fails before
 publication. The new worker is saved disabled, with no automatic activation.
+
+### Share one static plugin panel
+
+On the host, [preview the installed panel](../ruca-cli/README.md#static-plugin-panels)
+and review its exact text. Use the full `approvalFingerprint` from the list
+as `SHA`. Both the plugin system and the selected worker must already be on.
+Each flag grants one panel to runtime clients. Mobile invites have no access.
+
+```sh
+ruca plugin worker panels sample.tools
+ruca plugin worker panel sample.tools review
+ruca-host --pairing-file "$LINK" --share-plugin-panel sample.tools "$SHA" review
+```
+
+On the paired client, run `ruca-remote --pairing-file "$LINK" plugin panel sample.tools review`.
+The `plugins.readPanelEntry` request accepts only `pluginKey` and `panelId`.
+The Ruca response is the same fixed display tree as the local preview.
+There is no guest frame, executable entry, session token or action channel.
+The host reads no files from the original plugin folder and returns no
+module source, settings, logs or worker storage. Panel access grants no
+plugin listing or command access, and `--share-plugin` alone grants no panels.
+
+Disabling the worker or plugin system blocks reads. Changing the package
+or removing and reinstalling it invalidates the grant, even if the old
+contents return. Review the new installation before restarting the host
+with a fresh grant.
 
 ### Start a blank bot chat
 

@@ -46,6 +46,8 @@ pub struct Overview {
     /// The commands it adds, as their IDs and titles, and the events it runs on.
     pub commands: Vec<(String, String)>,
     pub events: Vec<String>,
+    /// Validated static previews from the same package as the fingerprint.
+    pub panels: Vec<super::panels::Panel>,
     /// What else it contributes, which Ruca has no use for: names by kind.
     pub unsupported: BTreeMap<String, Vec<String>>,
 }
@@ -77,7 +79,7 @@ pub fn overview(store: &Store) -> io::Result<Vec<Overview>> {
 }
 
 fn read(db: &Connection, id: String, manifest: &str, source: String) -> io::Result<Overview> {
-    let raw: Value = serde_json::from_str(manifest).unwrap_or_default();
+    let mut raw: Value = serde_json::from_str(manifest).unwrap_or_default();
     let text = |key: &str| raw[key].as_str().unwrap_or_default().to_owned();
     let mut shown = Overview {
         name: Some(text("name"))
@@ -105,16 +107,24 @@ fn read(db: &Connection, id: String, manifest: &str, source: String) -> io::Resu
     let commands = adds.commands.iter();
     shown.commands = commands.map(|c| (c.id.clone(), c.title.clone())).collect();
     shown.events = adds.events.iter().map(|e| e.on.clone()).collect();
-    shown.unsupported = contributed(&raw, &["commands", "events", "settings"]);
     match bundle(db, &shown.key, manifest, &parsed, source) {
-        Ok((_, _, fingerprint)) => {
+        Ok((_, sources, fingerprint)) => {
             shown.review = review(db, &shown, &fingerprint)?;
             shown.fingerprint = Some(fingerprint);
+            if super::plugin_key(&raw).is_ok_and(|key| key == shown.key) {
+                shown.panels = super::panels::available(&parsed, &sources);
+                if !shown.panels.is_empty()
+                    && let Some(entries) = raw["contributes"]["panels"].as_array_mut()
+                {
+                    entries.retain(|entry| !shown.panels.iter().any(|p| entry["id"] == p.panel_id));
+                }
+            }
         }
         // The database's own errors say nothing about the plugin.
         Err(e) if e.kind() == io::ErrorKind::Other => return Err(e),
         Err(_) => shown.problem = Some(Problem::Files),
     }
+    shown.unsupported = contributed(&raw, &["commands", "events", "settings"]);
     shown.settings = settings::shown(db, &shown.key, parsed.contributes.settings)?;
     Ok(shown)
 }

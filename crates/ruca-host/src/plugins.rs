@@ -1,6 +1,7 @@
 //! Runtime worker grants are additive per installed plugin. Execution,
 //! lifecycle changes, removal, logs and catalog exposure are independent.
 mod catalogs;
+mod panels;
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use ruca_plugins::paired::{Call, Candidate, Worker};
@@ -29,6 +30,9 @@ pub(super) struct Options {
     /// Show only the selected worker's public declarations and approval fingerprint.
     #[arg(long, value_name = "PLUGIN")]
     share_plugin: Vec<String>,
+    /// Share only this installed static panel. Repeat for each approved panel.
+    #[arg(long,num_args=3,value_names=["PLUGIN","FINGERPRINT","PANEL"],action=clap::ArgAction::Append)]
+    share_plugin_panel: Vec<String>,
     /// Also show this worker's redacted invocation log.
     #[arg(long, value_name = "PLUGIN")]
     share_plugin_logs: Vec<String>,
@@ -63,6 +67,7 @@ struct Rights {
 }
 pub(super) struct Grants {
     catalogs: catalogs::Catalogs,
+    panels: panels::Panels,
     sources: BTreeMap<String, Candidate>,
     workers: BTreeMap<String, (Worker, Rights)>,
     system: bool,
@@ -93,6 +98,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "plugins.install"
             | "plugins.update"
             | "plugins.devInspect"
+            | "plugins.readPanelEntry"
             | "plugins.getLogs"
             | "plugins.invokeCommand"
             | "plugins.devEmit"
@@ -200,6 +206,7 @@ impl Grants {
         }
         Ok(Self {
             catalogs,
+            panels: panels::Panels::open(store, &o.share_plugin_panel)?,
             sources,
             workers,
             system: o.control_plugin_system,
@@ -208,6 +215,9 @@ impl Grants {
     }
     pub fn catalogs_enabled(&self) -> bool {
         self.catalogs.enabled()
+    }
+    pub fn panels_enabled(&self) -> bool {
+        self.panels.enabled()
     }
     pub fn enabled(&self) -> bool {
         self.system || !self.workers.is_empty() || !self.sources.is_empty()
@@ -223,13 +233,18 @@ impl Grants {
             method,
             "plugins.catalogList" | "plugins.catalogAdd" | "plugins.catalogRemove"
         );
-        let permitted = if catalog {
+        let permitted = if method == "plugins.readPanelEntry" {
+            self.panels_enabled()
+        } else if catalog {
             self.catalogs.enabled()
         } else {
             self.enabled()
         };
         if !permitted {
             return Err(DENIED);
+        }
+        if method == "plugins.readPanelEntry" && !params.is_object() {
+            return Err(INVALID);
         }
         let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
         let _slot = self
@@ -273,6 +288,10 @@ impl Grants {
                 .apply(store, method == "plugins.update", &approval_fingerprint)
                 .map_err(fault)?,
             Inspect { plugin_key } => lookup(&plugin_key)?.0.inspect(store).map_err(fault)?,
+            Panel {
+                plugin_key,
+                panel_id,
+            } => self.panels.read(store, &plugin_key, &panel_id)?,
             Logs { plugin_key, after } => {
                 let (pin, r) = lookup(&plugin_key)?;
                 if !r.logs {

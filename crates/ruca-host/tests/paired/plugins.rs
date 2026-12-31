@@ -3,6 +3,9 @@ use ruca_remote::{RuntimeRequest, plugins::Command as Plugin};
 use serde_json::json;
 use uuid::Uuid;
 
+#[path = "plugins/panels.rs"]
+mod panels;
+
 fn fixture(dir: &Path, catalog: bool) -> Result<()> {
     fs::create_dir_all(dir)?;
     let mut capabilities = vec![json!({"kind":"storage:own"})];

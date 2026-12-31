@@ -408,7 +408,59 @@ The installation status is queried as \`ruca plugin status <key>\`. \`ruca plugi
 
 `ruca plugin logs <worker-key>\` returns the most recent 200 records in chronological order, including declared command/event names, execution timestamps, and success/failure/inactive results. Passing `--after <cursor>\` in a subsequent query retrieves records after the current ones, and `--clear\` clears all records for the worker. Arguments, return values, error messages, SDK log messages, repository data, and configuration values are not included in these records.
 
-Events declared in the manifest can be delivered via `ruca plugin worker emit <plugin> <event> --payload '<JSON>'`. After a worktree is created, permissions are granted to subscribers who receive `workspace.created` via `ruca worktree create`. Execution time is 2 seconds per call, QuickJS heap is 48 MiB, and each plugin consumes 5 MiB of storage. Methods provided by the headless SDK can be verified via `sdk.host.has`. Plugins requiring Node.js modules, network access, filesystem access, or UI panels require additional portability efforts.
+Events declared in the manifest can be delivered via `ruca plugin worker emit <plugin> <event> --payload '<JSON>'`. After a worktree is created, permissions are granted to subscribers who receive `workspace.created` via `ruca worktree create`. Execution time is 2 seconds per call, QuickJS heap is 48 MiB, and each plugin consumes 5 MiB of storage. Methods provided by the headless SDK can be verified via `sdk.host.has`. Plugins requiring Node.js modules, network access, filesystem access, or interactive UI panels require additional portability efforts.
+
+### Static plugin panels
+
+Open an installed worker in **Settings → Plugins → Panel previews** or use
+the CLI to list its supported panels and preview one. Local previews work
+while the worker is off. The list also reports the installed
+`approvalFingerprint` and the number of unsupported entries.
+
+```sh
+ruca plugin worker panels sample.tools
+ruca plugin worker panel sample.tools review
+```
+
+In an existing v2 trusted-worker manifest, add this object to
+`contributes.panels`. Use a unique lowercase panel ID with digits and
+single dashes between words.
+
+```json
+{"id":"review","title":"Build status","ui":"components","entry":"review.mjs"}
+```
+
+The entry must be a separate `.js` or `.mjs` module in the installed
+snapshot. This example uses Orca's component factory with fixed values.
+
+```js
+import { h, Stack, Heading, Text, Badge, List, ListItem, Progress } from "orca"
+export default function Panel() {
+  return h(Stack, null,
+    h(Heading, null, "Release checklist"),
+    h(Text, null, "Check the build before publishing."),
+    h(Badge, {tone: "warning"}, "Review needed"),
+    h(List, {label: "Steps"},
+      h(ListItem, {title: "Run tests", description: "Include the desktop suite"}),
+      h(ListItem, {title: "Read release notes"})),
+    h(Progress, {label: "Checklist", value: 50})
+  )
+}
+```
+
+Ruca parses a single import from `orca` and one default, zero-argument
+function returning a literal `h(...)` tree. A direct arrow expression also
+works. A `Card` accepts a title, optional description and child components.
+Badge tones are `neutral`, `accent`, `success`, `warning` and `danger`.
+Progress values are integers from 0 to 100. Text and headings each take
+one plain string. No code runs to calculate or refresh these values.
+
+Keep each module and its display data within 32 KiB, with at most 128
+components and eight levels. Use up to 64 panel declarations per worker,
+256 UTF-8 bytes per label and 2,048 per text block. Unsupported components,
+callbacks, other imports, HTML, links, expressions, unsafe text or extra
+statements make that panel unavailable. Review the display text before
+[sharing one panel with a paired client](../ruca-host/README.md#share-one-static-plugin-panel).
 
 Remote file and terminal use the host's shared options, while chat, reservation, and event triggers use session CLI. [Remote host](../ruca-host/README.md) · [Session and bot](../ruca-sessions/README.md)
 

@@ -3900,6 +3900,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.plugins.catalogs_enabled() {
                             caps.push(json!(ruca_remote::plugins::CATALOG));
                         }
+                        if worker.plugins.panels_enabled() {
+                            caps.push(json!(ruca_remote::plugins::PANELS));
+                        }
                         if worker.plugins.enabled() {
                             caps.push(json!(ruca_remote::plugins::CAPABILITY));
                         }

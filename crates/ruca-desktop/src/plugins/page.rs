@@ -109,6 +109,7 @@ impl Shown<'_> {
             Status::On | Status::Failed
         );
         adds::show(ui, self.listed, live, &self.now, &mut chosen);
+        panels::show(ui, plugin);
         section(ui, "Can access", None, |ui| {
             let mut row = |icon: Icon, text: &str| {
                 ui.horizontal(|ui| {

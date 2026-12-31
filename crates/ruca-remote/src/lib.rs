@@ -4199,6 +4199,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             {
                 Some((plugins::CATALOG, "The host does not share plugin catalogs"))
             }
+            RuntimeRequest::Plugin(cmd)
+                if matches!(cmd.as_ref(), plugins::Command::Panel { .. }) =>
+            {
+                Some((
+                    plugins::PANELS,
+                    "The host does not share static plugin panels",
+                ))
+            }
             RuntimeRequest::Plugin(_) => Some((
                 plugins::CAPABILITY,
                 "The runtime has not shared plugin access",
