@@ -3,7 +3,7 @@
 
 mod adds;
 mod page;
-mod panels;
+pub(crate) mod panels;
 mod settings;
 #[cfg(test)]
 mod tests;

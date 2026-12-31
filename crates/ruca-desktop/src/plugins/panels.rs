@@ -1,7 +1,7 @@
 //! Display-only previews from the verified installed package. No guest
 //! web view, action handler or plugin worker is involved.
 use super::*;
-use ruca_plugins::panels::{Block, Tone};
+use ruca_plugins::panels::{Block, Panel, Tone};
 
 pub(super) fn show(ui: &mut Ui, plugin: &Overview) {
     if plugin.panels.is_empty() {
@@ -24,16 +24,27 @@ pub(super) fn show(ui: &mut Ui, plugin: &Overview) {
                         &plugin.fingerprint,
                         &panel.panel_id,
                     ))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.add_space(3.0);
-                        quiet(ui, &format!("Panel ID · {}", panel.panel_id));
-                        block(ui, &panel.content);
-                    });
+                    .show(ui, |ui| contents(ui, panel));
             }
         },
     );
+}
+
+/// A single verified remote panel, always expanded. No installation,
+/// settings, links or worker actions are available from this view.
+pub(crate) fn shared(ui: &mut Ui, panel: &Panel) {
+    ui.vertical(|ui| {
+        ui.add(egui::Label::new(RichText::new(&panel.title).strong().size(15.0)).wrap());
+        contents(ui, panel);
+    });
+}
+
+fn contents(ui: &mut Ui, panel: &Panel) {
+    ui.set_width(ui.available_width());
+    ui.spacing_mut().item_spacing.y = 6.0;
+    ui.add_space(3.0);
+    quiet(ui, &format!("Panel ID · {}", panel.panel_id));
+    block(ui, &panel.content);
 }
 
 fn block(ui: &mut Ui, content: &Block) {
@@ -106,5 +117,49 @@ fn block(ui: &mut Ui, content: &Block) {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{egui::accesskit::Role, shared};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+
+    #[test]
+    fn shared_panel_is_open_without_local_controls_or_links() -> std::io::Result<()> {
+        let reply = json!({
+            "id":"request-1", "ok":true, "_meta":{"runtimeId":"host"},
+            "result":{"panelId":"report", "title":"Build report",
+                "content":{"type":"Card", "title":"Checks", "description":"Remote results",
+                    "children":[
+                        {"type":"Heading","text":"Summary"},
+                        {"type":"Text","text":"Build finished"},
+                        {"type":"Badge","text":"Passed","tone":"success"},
+                        {"type":"List","label":null,"items":[{"title":"Tests","description":"Complete"}]},
+                        {"type":"Progress","label":"Reviewed","value":75}
+                    ]}}
+        });
+        let panel = ruca_plugins::panels::decode_shared(&reply, "sample.tools", "report")?;
+        let mut h = Harness::new_ui(move |ui| shared(ui, &panel));
+        h.run_steps(3);
+        for text in [
+            "Build report",
+            "Panel ID · report",
+            "Checks",
+            "Remote results",
+            "Summary",
+            "Build finished",
+            "Passed",
+            "Tests",
+            "Complete",
+            "Reviewed · 75%",
+        ] {
+            h.get_by_label(text);
+        }
+        for role in [Role::Link, Role::Button] {
+            assert!(h.query_all_by_role(role).next().is_none());
+        }
+        Ok(())
     }
 }

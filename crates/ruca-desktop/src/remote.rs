@@ -1,13 +1,16 @@
-use eframe::egui::{self, RichText};
-use ruca_remote::{Offer, Query, Report, display_reply, inspect};
-use std::path::{Path, PathBuf};
-use tokio::sync::oneshot;
+//! Read-only inspections and locally confirmed browser proposals to a paired host.
+//! No connection or reply is retained after the window closes.
+mod form;
+mod inspect;
+mod summary;
 
-type Reply = Result<Report, &'static str>;
-fn read_link(path: &Path) -> Result<Offer, &'static str> {
-    Offer::read_file(path)
-        .map_err(|_| "Select a regular file containing a valid direct runtime link.")
-}
+use eframe::egui::{self, RichText};
+use form::{Edit, Form};
+use inspect::{Action, Display, Pending, Reply};
+use ruca_remote::{Query, Report};
+use ruca_sessions::Uuid;
+use std::{path::PathBuf, sync::atomic::Ordering};
+use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub struct Remote {
@@ -15,9 +18,13 @@ pub struct Remote {
     file: Option<PathBuf>,
     ssh: String,
     host_key: Option<String>,
+    selected: Option<String>,
     environments: Vec<(String, ruca_workspace::Environment)>,
-    pending: Option<oneshot::Receiver<Reply>>,
+    pending: Option<Pending>,
     reply: Option<Reply>,
+    form: Form,
+    fields: Uuid,
+    route_field: Uuid,
 }
 
 impl Remote {
@@ -27,49 +34,51 @@ impl Remote {
         self.file.is_some()
     }
 
-    fn request(&mut self, query: Query, ctx: &egui::Context) {
-        let Some(path) = self.file.clone() else {
-            return;
-        };
-        let ssh = self.ssh.trim().to_owned();
-        let pinned = self.host_key.clone();
-        let (mut tx, receiver) = oneshot::channel();
-        self.pending = Some(receiver);
+    fn choose(&mut self, form: Form) {
+        self.form = form;
+        // A different host or action must not inherit text, focus or undo history.
+        self.fields = Uuid::new_v4();
+        self.pending = None;
         self.reply = None;
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let mut run = || -> Reply {
-                let offer = read_link(&path)?;
-                if pinned
-                    .as_ref()
-                    .is_some_and(|k| k != &offer.pinned_host_key())
-                {
-                    return Err("The access link no longer matches the saved host key.");
-                }
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| "Could not initialize the connection.")?;
-                runtime.block_on(async {
-                    tokio::select! {
-                        biased;
-                        _ = tx.closed() => Err("Request cancelled."),
-                        response = async {
-                            if ssh.is_empty() {inspect(offer,query).await}
-                            else {ruca_remote::ssh::inspect_via_ssh(&ssh,offer,query).await}
-                        } => {
-                            let response = response.map_err(|_| "The authenticated request failed. Check host availability and the access link.")?;
-                            display_reply(query, &response)
-                        }
-                    }
-                })
-            };
-            // Only display fields leave the worker. The access link and raw response stay local to the request.
-            let reply = run();
-            if tx.send(reply).is_ok() {
-                ctx.request_repaint();
+    }
+
+    fn destination(&mut self, file: PathBuf, env: Option<(String, String, Option<String>)>) {
+        self.choose(Form::None);
+        let changing = self.file.replace(file).is_some();
+        self.route_field = Uuid::new_v4();
+        if let Some((name, key, ssh)) = env {
+            self.selected = Some(name);
+            self.host_key = Some(key);
+            self.ssh = ssh.unwrap_or_default();
+        } else {
+            if changing {
+                self.ssh.clear();
             }
-        });
+            self.selected = None;
+            self.host_key = None;
+        }
+    }
+
+    fn request(&mut self, action: Action, ctx: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        if matches!(
+            action,
+            Action::Catalog(_) | Action::Accounts | Action::Propose { .. }
+        ) {
+            self.choose(Form::None);
+        }
+        if let Some(path) = self.file.as_deref() {
+            self.reply = None;
+            self.pending = Some(inspect::start(
+                ctx,
+                path,
+                &self.ssh,
+                self.host_key.clone(),
+                action,
+            ));
+        }
     }
 
     pub fn open(&mut self, store: &ruca_workspace::Store) {
@@ -77,170 +86,265 @@ impl Remote {
             Ok(envs) => self.environments = envs.into_iter().collect(),
             Err(_) => self.reply = Some(Err("Could not read saved environments.")),
         }
+        if self.route_field.is_nil() {
+            self.route_field = Uuid::new_v4();
+        }
         self.open = true;
     }
+
+    fn poll(&mut self) {
+        let Some(pending) = &mut self.pending else {
+            return;
+        };
+        let value = match pending.receiver.try_recv() {
+            Ok(Ok((key, display))) => {
+                self.host_key = Some(key);
+                Ok(display)
+            }
+            Ok(Err(error)) => Err(error),
+            Err(oneshot::error::TryRecvError::Closed) => Err("The request stopped unexpectedly."),
+            Err(oneshot::error::TryRecvError::Empty) => return,
+        };
+        self.reply = Some(value);
+        self.pending = None;
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
         }
-        if let Some(pending) = &mut self.pending {
-            match pending.try_recv() {
-                Ok(reply) => {
-                    self.reply = Some(reply);
-                    self.pending = None;
-                }
-                Err(oneshot::error::TryRecvError::Closed) => {
-                    self.reply = Some(Err("The request stopped unexpectedly."));
-                    self.pending = None;
-                }
-                Err(oneshot::error::TryRecvError::Empty) => (),
-            }
-        }
+        self.poll();
         let mut open = true;
+        let room = (ctx.screen_rect().size() - egui::vec2(32., 56.)).max(egui::vec2(240., 130.));
         egui::Window::new("Remote runtime")
             .open(&mut open)
-            .default_size([580.0, 380.0])
-            .show(ctx, |ui| {
-                if !self.environments.is_empty() {
-                    ui.menu_button("Saved environments", |ui| {
-                        for (name, env) in &self.environments {
-                            if ui.button(name).clicked() {
-                                self.file = Some(env.pairing_file.clone());
-                                self.ssh = env.ssh.clone().unwrap_or_default();
-                                self.host_key = Some(env.host_key.clone());
-                                self.pending = None;
-                                self.reply = None;
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                let label = if self.file.is_some() {
-                    "Change access-link file…"
-                } else {
-                    "Choose access-link file…"
-                };
-                let choose = ui.button(label).clicked();
-                if let Some(path) = crate::picker::file(ctx, "remote-runtime-link", choose, None) {
-                    self.file = Some(path);
-                    self.host_key = None;
-                    self.pending = None;
-                    self.reply = None;
-                }
-                let label = ui.label("SSH host (optional)");
-                if ui
-                    .text_edit_singleline(&mut self.ssh)
-                    .labelled_by(label.id)
-                    .changed()
-                {
-                    self.pending = None;
-                    self.reply = None;
-                }
-                if self.file.is_none() {
-                    return;
-                }
-                ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                    ui.horizontal(|ui| {
-                        for (query, label) in [
-                            (Query::Status, "Status"),
-                            (Query::Repositories, "Projects"),
-                            (Query::Worktrees, "Worktrees"),
-                            (Query::Activity, "Activity"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                self.request(query, ctx);
-                            }
-                        }
-                    });
-                });
-                if self.pending.is_some() {
-                    ui.horizontal(|ui| {
-                        crate::motion::spinner(ui);
-                        ui.label("Reading from host…");
-                    });
-                }
-                match &self.reply {
-                    Some(Err(error)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, *error);
-                    }
-                    Some(Ok(Report::Status(fields))) => {
-                        ui.separator();
-                        ui.heading("Runtime status");
-                        egui::Grid::new("remote-status").show(ui, |ui| {
-                            for (name, value) in fields {
-                                ui.label(*name);
-                                ui.label(value);
-                                ui.end_row();
-                            }
-                        });
-                    }
-                    Some(Ok(Report::Rows {
-                        title,
-                        rows,
-                        total,
-                        partial,
-                    })) => {
-                        ui.separator();
-                        ui.heading(*title);
-                        if *total > rows.len() {
-                            ui.weak(format!(
-                                "Showing {} of {total} reported entries.",
-                                rows.len()
-                            ));
-                        } else if *partial {
-                            ui.weak("The host returned a partial list.");
-                        }
-                        if rows.is_empty() {
-                            ui.weak("No entries returned by this host.");
-                        }
-                        egui::ScrollArea::vertical().id_salt(title).show(ui, |ui| {
-                            for (name, detail, path) in rows {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.strong(name);
-                                    if !detail.is_empty() {
-                                        ui.weak(detail);
-                                    }
-                                });
-                                ui.label(RichText::new(path).monospace());
-                                ui.separator();
-                            }
-                        });
-                    }
-                    None => (),
-                }
-            });
+            .default_size(egui::vec2(580., 410.).min(room))
+            .min_width(240.)
+            .max_size(room)
+            .vscroll(true)
+            .show(ctx, |ui| self.body(ui));
         if !open {
             *self = Self::default();
+        }
+    }
+
+    fn source(&mut self, ui: &mut egui::Ui) {
+        if !self.environments.is_empty() {
+            let mut selection = None;
+            ui.menu_button("Saved environments", |ui| {
+                for (name, env) in &self.environments {
+                    if ui.button(name).clicked() {
+                        selection = Some((
+                            env.pairing_file.clone(),
+                            (name.clone(), env.host_key.clone(), env.ssh.clone()),
+                        ));
+                        ui.close();
+                    }
+                }
+            });
+            if let Some((file, env)) = selection {
+                self.destination(file, Some(env));
+            }
+        }
+        let label = if self.file.is_some() {
+            "Change access-link file…"
+        } else {
+            "Choose access-link file…"
+        };
+        let choose = ui.button(label).clicked();
+        if let Some(path) = crate::picker::file(ui.ctx(), "remote-runtime-link", choose, None) {
+            self.destination(path, None);
+        }
+        let label = ui.label("SSH host (optional)");
+        if ui
+            .add(egui::TextEdit::singleline(&mut self.ssh).id_salt(self.route_field))
+            .labelled_by(label.id)
+            .changed()
+        {
+            // Retain the pinned key. Changing a route is not permission to switch hosts.
+            self.choose(Form::None);
+            self.selected = None;
+        }
+    }
+
+    /// A short reference helps distinguish two picked links without showing a link or
+    /// a filename. Each request still checks the entire public key on the worker.
+    fn host_label(&self) -> Option<String> {
+        let key = self.host_key.as_deref()?;
+        let short = &crate::document::kept::digest(key.as_bytes())[..12];
+        let name = self
+            .selected
+            .as_deref()
+            .filter(|name| ruca_workspace::redact::shown(name) == *name)
+            .unwrap_or("Selected host");
+        let route = if self.ssh.trim().is_empty() {
+            "Direct"
+        } else {
+            "SSH"
+        };
+        Some(format!("{name} · {route} · {short}"))
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui) {
+        self.source(ui);
+        if !self.has_destination() {
+            return;
+        }
+        let busy = self.pending.is_some();
+        let host = self.host_label();
+        if let Some(reference) = &host {
+            ui.weak(reference);
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (query, label) in [
+                    (Query::Status, "Status"),
+                    (Query::Repositories, "Projects"),
+                    (Query::Worktrees, "Worktrees"),
+                    (Query::Activity, "Activity"),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.request(Action::Catalog(query), ui.ctx());
+                    }
+                }
+                if ui.button("Accounts").clicked() {
+                    self.request(Action::Accounts, ui.ctx());
+                }
+            });
+            if self.host_key.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Bot memory…").clicked() {
+                        self.choose(Form::Bot(String::new()));
+                    }
+                    if ui.button("Plugin panel…").clicked() {
+                        self.choose(Form::Plugin {
+                            plugin: String::new(),
+                            panel: String::new(),
+                        });
+                    }
+                    if ui.button("Request tab…").clicked() {
+                        self.choose(Form::Browser(Default::default()));
+                    }
+                    if ui
+                        .button("Clear")
+                        .on_hover_text("Clear the current form and results")
+                        .clicked()
+                    {
+                        self.choose(Form::None);
+                    }
+                });
+            } else {
+                ui.weak("Read Status before entering a bot ID, plugin panel or address.");
+            }
+        });
+        if !matches!(self.form, Form::None) {
+            ui.separator();
+            let change = ui
+                .push_id(self.fields, |ui| self.form.show(ui, busy, host.as_deref()))
+                .inner;
+            match change {
+                Edit::None => (),
+                Edit::Changed => {
+                    self.reply = None;
+                    self.pending = None;
+                }
+                Edit::Request(action) => self.request(action, ui.ctx()),
+            }
+        }
+        if let Some(pending) = &self.pending {
+            let tab = pending.submitted.is_some();
+            let message = match &pending.submitted {
+                Some(sent) if sent.load(Ordering::Acquire) => {
+                    "Waiting for local approval on the host…"
+                }
+                Some(_) => "Sending the browser request…",
+                None => "Reading from host…",
+            };
+            let cancel = ui
+                .horizontal_wrapped(|ui| {
+                    crate::motion::spinner(ui);
+                    ui.label(message);
+                    ui.button(if tab {
+                        "Stop waiting"
+                    } else {
+                        "Cancel request"
+                    })
+                    .clicked()
+                })
+                .inner;
+            if cancel {
+                self.pending = None;
+                if tab {
+                    self.reply = Some(Err(
+                        "Stopped waiting. A tab the host already opened will stay open.",
+                    ));
+                }
+            }
+        }
+        match &self.reply {
+            Some(Err(error)) => {
+                ui.colored_label(ui.visuals().error_fg_color, *error);
+            }
+            Some(Ok(Display::Accounts(accounts))) => accounts.show(ui),
+            Some(Ok(Display::Tidy(status))) => status.show(ui),
+            Some(Ok(Display::Panel(panel))) => {
+                ui.separator();
+                ui.weak("Read-only preview from the paired host");
+                crate::plugins::panels::shared(ui, panel);
+            }
+            Some(Ok(Display::Decision(status))) => {
+                ui.separator();
+                ui.label(*status);
+            }
+            Some(Ok(Display::Catalog(report))) => Self::report(ui, report),
+            None => (),
+        }
+    }
+
+    fn report(ui: &mut egui::Ui, report: &Report) {
+        ui.separator();
+        match report {
+            Report::Status(fields) => {
+                ui.heading("Runtime status");
+                for (name, value) in fields {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(*name);
+                        ui.add(egui::Label::new(value).wrap());
+                    });
+                }
+            }
+            Report::Rows {
+                title,
+                rows,
+                total,
+                partial,
+            } => {
+                ui.heading(*title);
+                if *total > rows.len() {
+                    ui.weak(format!(
+                        "Showing {} of {total} reported entries.",
+                        rows.len()
+                    ));
+                } else if *partial {
+                    ui.weak("The host returned a partial list.");
+                }
+                if rows.is_empty() {
+                    ui.weak("No entries returned by this host.");
+                }
+                for (name, detail, path) in rows {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(name);
+                        if !detail.is_empty() {
+                            ui.weak(detail);
+                        }
+                    });
+                    ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
+                    ui.separator();
+                }
+            }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui_kittest::kittest::Queryable;
-
-    #[test]
-    fn plugin_settings_explain_local_scope_without_opening_the_selected_link() -> std::io::Result<()>
-    {
-        let temp = tempfile::tempdir()?;
-        let mut h = crate::tests::window(temp.path())?;
-        let ctx = h.ctx.clone();
-        h.state_mut()
-            .open_settings(&ctx, Some(crate::settings::Pane::Plugins));
-        h.run_steps(3);
-        assert!(h.query_by_label("Local only").is_none());
-        let private = temp.path().join("private-link-name");
-        h.state_mut().remote.file = Some(private.clone());
-        h.run_steps(4);
-        h.get_by_label("Local only");
-        h.get_by_label_contains("This page manages plugins on this computer.");
-        assert!(h.query_by_label_contains("private-link-name").is_none());
-        assert!(h.state().remote.pending.is_none() && h.state().remote.reply.is_none());
-        assert!(!private.exists());
-        h.state_mut().remote = Remote::default();
-        h.run_steps(2);
-        assert!(h.query_by_label("Local only").is_none());
-        Ok(())
-    }
-}
+mod tests;

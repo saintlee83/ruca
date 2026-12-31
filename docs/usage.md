@@ -1409,6 +1409,17 @@ ruca-remote --environment work ssh-prepare --feed ./signed-feed.json --public-ke
 ruca-remote worktrees --ssh my-work-host --pairing-file /private/work.link
 ```
 
+### Check a paired host from the desktop
+
+In the sidebar open **Add project → Remote runtime…**. Choose a saved environment or select an access-link file. Enter the SSH host only when the connection needs it. Choose **Status** to check the host. The short ID distinguishes links in this window. A saved environment provides its pinned key. For a manually chosen link the first successful read pins the host key until you select another link or close the window.
+
+- **Accounts** reads the shared Codex and Claude names and the number of approved chat slots. It shows no sign-in controls. A sensitive or unrecognized label appears as **Account name hidden**.
+- **Bot memory…** accepts a bot UUID. Choose **Check memory status** to see whether nightly tidy-up is enabled and what changed last time. This requires the host to share the bot's memory.
+- **Plugin panel…** takes the plugin and panel IDs supplied by the host owner. Choose **Read panel** to preview the approved text, lists and progress indicators. This does not install a plugin or run its code on the client.
+- **Request tab…** sends a proposal to the owner of a workspace on the host. Enter its full path from **Worktrees**, then enter an HTTPS address or choose a blank tab. Use **Review request** to check the destination and address. Click **Send request** to ask the owner. The owner must approve the request in the host window. **Stop waiting** ends the request and cannot undo a tab that already opened.
+
+These are snapshots. Repeat a read to refresh it. **Clear** removes the displayed form and results. Changing destinations clears pending requests. The [host guide](../crates/ruca-host/README.md) explains which permissions to grant for each operation.
+
 ### Mobile and web clients
 
 The Android and iOS apps share Rust code for pairing and queries. Java and Swift connect that code to each platform’s WebView, secure storage, and deep links. Save up to 32 hosts and switch between, rename, or remove them. An invitation link connects directly to the host or through its assigned relay cell. When the host enables `--share-activity`, phones can see terminal status and chat providers for registered workspaces. Android stores credentials in Android Keystore, and iOS uses Keychain. [Mobile build and usage](../crates/ruca-mobile/README.md)
