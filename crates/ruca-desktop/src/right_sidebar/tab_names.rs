@@ -8,6 +8,14 @@ mod tests;
 impl Desktop {
     /// Follows a file or folder that Ruca moved or renamed.
     pub(super) fn tabs_follow(&mut self, workspace: &Path, from: &Path, to: &Path) {
+        // Shift+F12 remembers positions in this workspace even after their tabs close.
+        if self.workspace.as_deref() == Some(workspace) {
+            for (source, _) in &mut self.symbol_history {
+                if let Some(now) = crate::explorer::moved(&source.path, from, to) {
+                    source.path = now;
+                }
+            }
+        }
         // A file's path is also its tab key. Keep the active
         // group, pin, color and history attached to the same slot.
         let Some(tabs) = self.benches.get_mut(workspace) else {
@@ -101,4 +109,42 @@ impl Desktop {
             }
         }
     }
+}
+
+#[test]
+fn symbol_history_follows_closed_files_only_in_the_current_workspace() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(temp.path())?;
+    let app = h.state_mut();
+    let workspace = app.workspace.clone().unwrap();
+    let other = temp.path().join("other");
+    app.benches.entry(other.clone()).or_default();
+    let source = |path: &str| {
+        (
+            crate::terminal::Source {
+                path: path.into(),
+                position: crate::terminal::SourcePosition::from_one_based(3, Some(8)),
+            },
+            None,
+        )
+    };
+    let before = vec![
+        source("src/a.rs"),
+        source("src2/a.rs"),
+        source("src/sub/b.rs"),
+    ];
+    app.symbol_history = before.clone();
+    let (from, to) = (Path::new("src"), Path::new("lib"));
+    app.tabs_follow(&other, from, to);
+    assert_eq!(app.symbol_history, before);
+    app.tabs_follow(&workspace, from, to);
+    assert_eq!(
+        app.symbol_history,
+        [
+            source("lib/a.rs"),
+            source("src2/a.rs"),
+            source("lib/sub/b.rs")
+        ]
+    );
+    Ok(())
 }

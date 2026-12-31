@@ -57,6 +57,53 @@ fn f12_and_back_navigate_between_split_unsaved_editors() -> io::Result<()> {
 }
 
 #[test]
+fn symbol_back_follows_explorer_renames_even_when_the_old_path_is_reused() -> io::Result<()> {
+    for (file, from, name, expected) in [
+        ("a.rs", "a.rs", "renamed.rs", "renamed.rs"),
+        ("src/a.rs", "src", "lib", "lib/a.rs"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir_all(dir.path().join("project/src"))?;
+        let caller = "fn caller() {\n    target();\n}";
+        let mut h = split(
+            dir.path(),
+            [("b.rs", "pub fn target() {}"), (file, caller)],
+            false,
+        )?;
+        let root = h.state().workspace.clone().unwrap();
+        click_source(&mut h, file);
+        let original = caller.find("target").unwrap() + 1;
+        select(&mut h, file, original, original);
+        if file == from {
+            h.key_press(Key::F12);
+        } else {
+            command(&mut h, Key::P);
+            type_text(&mut h, "#target");
+            settle(&mut h);
+            h.get_by_label("target");
+            h.key_press(Key::Enter);
+        }
+        settle(&mut h);
+        front(&h, "b.rs");
+        h.state_mut().change_entry(crate::sidebar::Prompt::Rename {
+            workspace: root.clone(),
+            path: from.into(),
+            name: name.into(),
+        })?;
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join(file), "fn unrelated() {}")?;
+        settle(&mut h);
+        click_source(&mut h, "b.rs");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::F12);
+        settle(&mut h);
+        front(&h, expected);
+        assert_eq!(caret(&h, expected), original);
+        assert!(h.state().symbol_history.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn command_click_and_the_text_menu_follow_the_clicked_name_only() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let code = "perform();\nfunction perform() {}\n";

@@ -1031,7 +1031,8 @@ struct Desktop {
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
-    symbol_history: Vec<terminal::Source>,
+    /// Only a recovered source with no file is tied to one open document ID.
+    symbol_history: Vec<(terminal::Source, Option<u64>)>,
     search: search::Search,
     ports: ports::Ports,
     checks: checks_panel::Checks,
