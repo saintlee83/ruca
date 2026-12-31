@@ -53,6 +53,25 @@ impl Options {
     }
 }
 
+/// A fixed, local explanation when a host cannot accept a request.
+/// Never surface arbitrary remote error strings in a desktop window.
+#[derive(Debug)]
+pub struct Refused(&'static str);
+
+impl Refused {
+    pub fn message(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 pub async fn review(
     offer: Offer,
     route: Route<'_>,
@@ -98,9 +117,12 @@ fn event(reply: &Value, request: Uuid, first: bool) -> Result<Value> {
                 "Open the approved workspace in Ruca and close other dialogs."
             }
             Some("browser_review_limit") => "This host has reached its browser request limit.",
-            _ => "The browser review could not be confirmed.",
+            _ => bail!("The browser review could not be confirmed."),
         };
-        bail!(message);
+        if first {
+            return Err(Refused(message).into());
+        }
+        bail!("The final browser decision could not be confirmed.");
     }
     let body = &reply["result"];
     let status = body["status"].as_str().unwrap_or_default();
@@ -132,18 +154,16 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
         status["result"]["capabilities"]
             .as_array()
             .is_some_and(|a| a.iter().any(|s| s == CAPABILITY)),
-        "The host did not enable local browser review"
+        Refused("The host did not enable local browser review.")
     );
     let id = Uuid::new_v4().to_string();
     send_rpc(&mut conn, &id, method, params).await?;
-    let signal = tokio::signal::ctrl_c();
-    tokio::pin!(signal);
+    // A keepalive is not a decision. Bound the entire exchange even if
+    // the host keeps sending heartbeats after the local review expires.
+    let until = tokio::time::Instant::now() + ruca_sessions::desktop::browser::TTL + WAIT;
     for first in [true, false] {
         loop {
-            let encrypted = tokio::select! {
-                result = timeout(Duration::from_secs(55), text(&mut conn.socket)) => result??,
-                result = &mut signal => { result?; bail!("Disconnected from browser review."); }
-            };
+            let encrypted = tokio::time::timeout_at(until, text(&mut conn.socket)).await??;
             let reply: Value = serde_json::from_str(&conn.channel.open_text(&encrypted)?)?;
             if reply["_keepalive"] == true {
                 continue;
@@ -159,6 +179,31 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_has_a_local_explanation_only_before_submission() {
+        let id = Uuid::new_v4();
+        let mut reply =
+            json!({"ok":false,"error":{"code":"browser_review_busy","message":"private"}});
+        let err = event(&reply, id, true).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<Refused>().unwrap().message(),
+            "Another browser request is pending."
+        );
+        assert!(
+            event(&reply, id, false)
+                .unwrap_err()
+                .downcast_ref::<Refused>()
+                .is_none()
+        );
+        reply["error"]["code"] = "browser_review_unknown".into();
+        assert!(
+            event(&reply, id, true)
+                .unwrap_err()
+                .downcast_ref::<Refused>()
+                .is_none()
+        );
+    }
 
     #[test]
     fn opening_requires_a_separate_final_event_and_prints_no_address() {

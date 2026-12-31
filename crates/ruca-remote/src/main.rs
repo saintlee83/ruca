@@ -2895,12 +2895,18 @@ async fn run(cli: Cli) -> Result<bool> {
                 "Browser review requires a runtime pairing"
             );
             let mut output = io::stdout().lock();
-            ruca_remote::browser::review(runtime_offer()?, route(), options, |event| {
-                writeln!(output, "{event}")?;
-                output.flush()?;
-                Ok(())
-            })
-            .await?;
+            // Process-wide Ctrl+C handling belongs to this CLI, never to the desktop.
+            tokio::select! {
+                result = ruca_remote::browser::review(runtime_offer()?, route(), options, |event| {
+                    writeln!(output, "{event}")?;
+                    output.flush()?;
+                    Ok(())
+                }) => result?,
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    anyhow::bail!("Disconnected from browser review.")
+                }
+            }
             return Ok(true);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
