@@ -30,7 +30,7 @@ pub(super) enum Action {
 }
 
 pub(super) enum Display {
-    Catalog(Report),
+    Catalog(Query, Report),
     Accounts(summary::Accounts),
     Tidy(summary::Tidy),
     Panel(ruca_plugins::panels::Panel),
@@ -79,7 +79,7 @@ async fn execute(
     match action {
         Action::Catalog(kind) => {
             let data = query(offer, kind.into()).await?;
-            display_reply(kind, &data).map(Display::Catalog)
+            display_reply(kind, &data).map(|report| Display::Catalog(kind, report))
         }
         Action::Accounts => {
             let data = query(

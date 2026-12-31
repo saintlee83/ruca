@@ -136,6 +136,62 @@ fn a_form_edit_discards_the_previous_panel_and_its_pending_request() {
     assert!(h.state().pending.is_none());
 }
 
+fn catalog(kind: Query, value: serde_json::Value) -> Reply {
+    let data = serde_json::json!({"ok": true, "result": value});
+    Ok(Display::Catalog(
+        kind,
+        ruca_remote::display_reply(kind, &data)?,
+    ))
+}
+
+#[test]
+fn choosing_a_worktree_prefills_the_complete_path_without_submitting() {
+    let mut h = remote_window();
+    select_link(&mut h);
+    let path = format!("{}/chosen", "/abc".repeat(256));
+    h.state_mut().reply = Some(catalog(
+        Query::Worktrees,
+        serde_json::json!({"worktrees":[{"displayName":"Example","path":path}]}),
+    ));
+    h.run_steps(4);
+    h.get_by_label_contains("/chosen");
+    press(&mut h, "Request tab here…");
+    assert!(h.state().pending.is_none() && h.state().reply.is_none());
+    assert!(h.query_by_label("Send request").is_none());
+    press(&mut h, "Request a blank tab");
+    press(&mut h, "Review request");
+    h.get_by_label(&path);
+    h.get_by_label("Send request");
+    assert!(h.state().pending.is_none());
+    h.state_mut()
+        .destination(PathBuf::from("other-private-link"), None);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("/chosen").is_none());
+    assert!(h.query_by_label("Send request").is_none());
+}
+
+#[test]
+fn a_project_row_or_an_incomplete_path_cannot_start_a_tab_request() {
+    let mut h = remote_window();
+    select_link(&mut h);
+    h.state_mut().reply = Some(catalog(
+        Query::Repositories,
+        serde_json::json!({"repos":[{"displayName":"Example","path":"/work"}]}),
+    ));
+    h.run_steps(4);
+    h.get_by_label("/work");
+    assert!(h.query_by_label("Request tab here…").is_none());
+    h.state_mut().reply = Some(catalog(
+        Query::Worktrees,
+        serde_json::json!({"worktrees":[{"path":"/work\nspace"}]}),
+    ));
+    h.run_steps(4);
+    h.get_by_label("Full path unavailable");
+    assert!(h.query_by_label("Request tab here…").is_none());
+    assert!(h.query_by_label("/workspace").is_none());
+    assert!(h.state().pending.is_none());
+}
+
 #[test]
 fn the_tab_preview_is_local_editable_and_shows_the_destination_before_sending() {
     let mut h = remote_window();

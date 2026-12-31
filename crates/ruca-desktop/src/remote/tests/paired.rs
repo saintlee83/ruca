@@ -127,12 +127,23 @@ fn browser_decisions_between_windows() -> io::Result<()> {
     let review = "Review a browser request";
     let url = "https://example.invalid/demo";
     for choice in ["Decline", "Stop waiting", "Open blank tab"] {
-        press(&mut client, "Request tab…");
-        fill(&mut client, "Workspace on the host", path.to_str().unwrap());
         let approve = choice == "Open blank tab";
         if approve {
+            press(&mut client, "Worktrees");
+            until(&mut client, &mut owner, "worktrees", |client, _| {
+                client.state().pending.is_none()
+            });
+            client.run_steps(4);
+            client.get_by_label(path.to_str().unwrap());
+            press(&mut client, "Request tab here…");
+            assert!(client.state().pending.is_none());
+            owner.run_steps(4);
+            assert!(owner.query_by_label(review).is_none());
+            assert_eq!(owner.state().benches[&path].list.len(), tabs);
             press(&mut client, "Request a blank tab");
         } else {
+            press(&mut client, "Request tab…");
+            fill(&mut client, "Workspace on the host", path.to_str().unwrap());
             fill(&mut client, "HTTPS address", url);
         }
         press(&mut client, "Review request");

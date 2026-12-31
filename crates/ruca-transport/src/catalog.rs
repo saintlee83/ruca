@@ -60,6 +60,10 @@ pub fn check_reply(reply: &Value, id: &str) -> Result<(), &'static str> {
 
 const ROW_LIMIT: usize = 512;
 
+/// A worktree path can be used verbatim by another request. Never shorten
+/// it into a different directory, even when both directories are shared.
+pub const WORKTREE_PATH_BYTES: usize = 4096;
+
 pub enum Report {
     Status(Vec<(&'static str, String)>),
     Rows {
@@ -132,7 +136,16 @@ pub fn display_reply(query: Query, reply: &Value) -> Result<Report, &'static str
         .ok_or("The host returned an invalid catalog.")?;
     let mut rows = Vec::with_capacity(items.len().min(ROW_LIMIT));
     for item in items.iter().take(ROW_LIMIT) {
-        let path = field(item, "path").ok_or("The host returned a row without a directory.")?;
+        let path = item["path"]
+            .as_str()
+            .ok_or("The host returned a row without a directory.")?;
+        // Web file and terminal buttons use this value, and desktop can
+        // prefill a tab request. An empty path disables those actions.
+        let path = if path.len() <= WORKTREE_PATH_BYTES && !path.chars().any(char::is_control) {
+            path.to_owned()
+        } else {
+            String::new()
+        };
         let name = field(item, "displayName")
             .filter(|s| !s.is_empty())
             .or_else(|| field(item, "id"))
@@ -267,6 +280,36 @@ mod tests {
         .err()
         .unwrap();
         assert!(!error.contains("raw credential"));
+    }
+
+    #[test]
+    fn worktree_paths_are_complete_or_unavailable_and_never_silently_rewritten() {
+        // A host can grant both a path and its ancestor. A shortened string can be
+        // the exact name of a different workspace, including in the web client.
+        let prefix = "/abc".repeat(256);
+        let long = format!("{prefix}/workspace");
+        let limit = "/한".repeat(1024);
+        let rows = [
+            prefix.as_str(),
+            long.as_str(),
+            limit.as_str(),
+            &format!("{limit}a"),
+            "/work\nspace",
+            "/workspace",
+        ];
+        let values = rows.map(|path| json!({"path":path,"displayName":"n".repeat(1200)}));
+        let reply = json!({"ok":true,"result":{"worktrees":values}});
+        let Ok(Report::Rows { rows, total, .. }) = display_reply(Query::Worktrees, &reply) else {
+            panic!("expected worktrees");
+        };
+        assert_eq!(total, 6);
+        assert_eq!(rows[1].0.len(), 1024);
+        assert_eq!(rows[0].2, prefix);
+        assert_eq!(rows[1].2, long);
+        assert_eq!(rows[2].2, limit);
+        assert!(rows[3].2.is_empty());
+        assert!(rows[4].2.is_empty());
+        assert_eq!(rows[5].2, "/workspace");
     }
 
     #[test]

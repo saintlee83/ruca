@@ -90,7 +90,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
 pub use mobile::MobileProfile;
 pub use offer::Offer;
-pub use ruca_transport::catalog::{Query, Report, display_reply};
+pub use ruca_transport::catalog::{Query, Report, WORKTREE_PATH_BYTES, display_reply};
 use ruca_transport::catalog::{check_reply, rpc_request};
 use ruca_transport::paired::{ClientHandshake, Session, Transport};
 use serde_json::Value;
