@@ -10,7 +10,7 @@ The workflow [Release](../.github/workflows/release.yml) builds and tests the de
 
 1. Set the next `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml), as three numbers such as `0.2.0`. Run `cargo update --workspace` so that `Cargo.lock` follows, and merge both to `main`. All desktop packages, the command-line tools and the check for updates take it from there.
 2. Under **Actions**, start **Release** on `main`. The workflow stops if the version is not three numbers or is released already.
-3. Download the files of the draft and check them with `shasum -a 256 -c SHA256SUMS`. Install and try them. CI tests the packages on macOS 15, Ubuntu 24.04 and Windows Server only.
+3. Download the files of the draft and [verify the packages offline](#verify-the-packages-offline). Install and try them. CI tests the packages on macOS 15, Ubuntu 24.04 and Windows Server only.
 4. **Owner:** if Ruca has an update source, sign the list of installers on your own computer and add `releases.json` to the draft. Name one file for each system.
 
    ```sh
@@ -26,6 +26,39 @@ The workflow [Release](../.github/workflows/release.yml) builds and tests the de
 5. **Owner:** publish the draft. Only now does the tag exist, and only now can Ruca find the release.
 
 To try again, delete the draft and start the workflow once more.
+
+## Verify the packages offline
+
+Use Python 3.11 or newer. Replace `0.2.0` with the version you expect. Keep the 19 packages, `ruca-guide-0.2.0.zip` and `SHA256SUMS` from the draft together in one folder, before adding `releases.json`.
+
+```sh
+python3 -B packaging/verify-release.py --version 0.2.0 ./draft
+```
+
+You can also check downloads from one Actions run before a draft exists. Put the five artifact ZIPs in a folder, or unpack each into a folder with the same name as the ZIP without `.zip`. Keep each artifact’s `SHA256SUMS` beside its packages.
+
+| Actions artifact | Expected packages |
+| --- | --- |
+| `ruca-macOS-ARM64` and `ruca-macOS-X64` | DMG, PKG, app ZIP and headless tar.gz for each processor |
+| `ruca-Linux-ARM64` and `ruca-Linux-X64` | DEB, RPM, AppImage and headless tar.gz for each processor, plus the offline guide in X64 |
+| `ruca-Windows-X64` | MSI, setup EXE and headless ZIP |
+
+For a signed build, use both `signed-macOS-ARM64` and `signed-macOS-X64`. If the download has both macOS pairs, select one pair with `--macos signed` or `--macos build`. The verifier skips the intermediate `ruca-windows-desktop-binaries` artifact. A partial mix of macOS jobs fails.
+
+```sh
+python3 -B packaging/verify-release.py --version 0.2.0 ./built
+python3 -B packaging/verify-release.py --version 0.2.0 ./built --macos signed --checksums
+```
+
+A successful check reports five platforms and 20 files, including the offline guide. Use `--checksums` to print a single sorted checksum list for comparison with the draft. An error returns a nonzero exit code and prints no checksum list.
+
+The verifier checks exact filenames, the expected version in each name and every SHA-256 digest. It reads the archives in memory in bounded chunks. It never unpacks files to disk, runs a package or contacts a server.
+
+- For the macOS app ZIP it checks the app identifier, executable, icon and both version fields in `Info.plist`, the six programs’ processor types and the presence of the icon and license files.
+- For the headless archives it checks the four programs’ processor types and the license file. The tar archives also need executable permissions and both end blocks. The guide must have its main pages, stylesheet, license and matching version in `Cargo.toml`.
+- For an AppImage it checks the Type 2 header and runtime processor. For DMG, PKG, DEB, RPM, MSI and setup EXE files it checks the format marker. It does not inspect the installers’ embedded programs or verify their internal versions or architectures.
+
+Use downloads from a trusted run. The `signed-` prefix identifies the Actions job. Matching checksums alone cannot prove who produced the packages. Verify signatures and notarization separately and test each installer on its target system.
 
 ## What the owner has to decide and set up
 
