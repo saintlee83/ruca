@@ -56,6 +56,7 @@ mod plans;
 pub mod questions;
 pub mod queued;
 pub mod quick;
+pub mod reconnect;
 mod references;
 pub mod reply;
 pub mod retries;
