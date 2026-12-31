@@ -97,7 +97,7 @@ pub(super) fn directory(path: &Path, plain: bool) -> io::Result<Dir> {
     checked_directory(path, plain, false)
 }
 
-pub(super) fn relocation_directory(path: &Path) -> io::Result<Dir> {
+pub(crate) fn relocation_directory(path: &Path) -> io::Result<Dir> {
     checked_directory(path, true, true)
 }
 

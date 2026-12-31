@@ -61,6 +61,7 @@ pub use provision::{
 #[cfg(unix)]
 pub use provision::{rename_into, rename_out};
 pub mod reach;
+pub mod reconnect;
 pub mod redact;
 pub mod references;
 pub mod repo_hooks;
@@ -382,17 +383,31 @@ impl Store {
             Some(root) => Project::local(root, ProjectKind::Git)?,
             None => Project::local(path, ProjectKind::Folder)?,
         };
+        let location = reconnect::Location::capture(&project).ok();
         self.change_catalog_if(|c| {
             let known = c.projects.len();
             let project = c.register(project)?;
             let new = c.projects.len() > known;
+            if new && let Some(location) = location {
+                c.remember_directory(&project, location);
+            }
             Ok(((project, new), new))
         })
     }
 
     pub fn add_as(&self, path: &Path, kind: ProjectKind) -> io::Result<Project> {
         let project = Project::from_path(path, kind)?;
-        self.change_catalog(|c| c.register(project))
+        let location = reconnect::Location::capture(&project).ok();
+        self.change_catalog(|c| {
+            let known = c.projects.len();
+            let project = c.register(project)?;
+            if c.projects.len() > known
+                && let Some(location) = location
+            {
+                c.remember_directory(&project, location);
+            }
+            Ok(project)
+        })
     }
 
     /// An omitted destination uses a project-named directory in this fork's own profile.
