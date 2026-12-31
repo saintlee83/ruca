@@ -507,6 +507,7 @@ impl Desktop {
                     | Navigation::QuitAll(_)
                     | Navigation::InstallUpdate
                     | Navigation::Restart
+                    | Navigation::Reconnect(_)
                     | Navigation::Recover(_)
             )
         );

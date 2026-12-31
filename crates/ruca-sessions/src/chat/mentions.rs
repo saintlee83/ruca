@@ -285,6 +285,18 @@ impl Chats {
             rusqlite::TransactionBehavior::Immediate,
         )
         .map_err(db_err)?;
+        if Self::contact_waiting(&tx, id)? {
+            return Ok(None);
+        }
+        let info = self.info(id)?;
+        let thread = self.thread(id)?;
+        let result = ready(&info, thread.as_deref());
+        drop(tx);
+        Ok(Some(result))
+    }
+
+    /// Run while holding the same transaction as the operation on this chat.
+    pub(super) fn contact_waiting(tx: &rusqlite::Connection, id: Uuid) -> io::Result<bool> {
         let chat = id.to_string();
         let pending: bool = tx
             .query_row(
@@ -297,7 +309,7 @@ impl Chats {
             )
             .map_err(db_err)?;
         if pending {
-            return Ok(None);
+            return Ok(true);
         }
         // Older question and approval tables are created only when used.
         for (table, sql) in [
@@ -310,19 +322,15 @@ impl Chats {
                 "SELECT EXISTS(SELECT 1 FROM chat_tool_approvals WHERE chat=? AND status IN ('pending','recorded','writing'))",
             ),
         ] {
-            if super::bots::inbox::has(&tx, table)?
+            if super::bots::inbox::has(tx, table)?
                 && tx
                     .query_row(sql, [&chat], |row| row.get::<_, bool>(0))
                     .map_err(db_err)?
             {
-                return Ok(None);
+                return Ok(true);
             }
         }
-        let info = self.info(id)?;
-        let thread = self.thread(id)?;
-        let result = ready(&info, thread.as_deref());
-        drop(tx);
-        Ok(Some(result))
+        Ok(false)
     }
 
     /// The end of a message sent now from `workspace`. It refuses one that can no longer be read.

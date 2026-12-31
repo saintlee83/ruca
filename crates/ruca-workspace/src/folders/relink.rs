@@ -86,7 +86,7 @@ fn rekey<V>(map: &mut BTreeMap<PathBuf, V>, from: &Path, to: &Path) -> io::Resul
     Ok(())
 }
 
-fn check_scope(
+pub(crate) fn check_scope(
     store: &Store,
     c: &Catalog,
     index: usize,
@@ -257,6 +257,9 @@ impl RelinkGrant {
             if current != self.to {
                 let to = &self.to;
                 rekey(&mut c.repo_settings, &current, to)?;
+                if let Some(settings) = c.repo_settings.get_mut(to) {
+                    settings.location = None;
+                }
                 for a in c.accounts.values_mut() {
                     rekey(&mut a.repositories, &current, to)?;
                 }

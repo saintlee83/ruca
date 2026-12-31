@@ -54,3 +54,6 @@ pub(super) fn offer(command: &mut Command, profile: &Path, session: &Path) {
             .env("GIT_CONFIG_VALUE_0", config);
     }
 }
+
+#[cfg(test)]
+mod tests;

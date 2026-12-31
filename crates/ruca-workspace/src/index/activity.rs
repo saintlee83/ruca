@@ -116,7 +116,13 @@ pub(crate) fn serialize_worktree_add(
 
 /// Refuse an overlapping Ruca mutation, and exclude new ones until this handle is dropped.
 pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
-    let name = name(worktree)?;
+    try_exclusive_recorded(profile, &canonical_path(worktree)?)
+}
+
+/// A directory moved since a mutation started can only be locked by its
+/// original canonical name. Never canonicalize a replacement in its place.
+pub(crate) fn try_exclusive_recorded(profile: &Path, worktree: &Path) -> io::Result<File> {
+    let name = hashed(worktree);
     let dir = records(profile, true)?;
     let gate = marker(&dir, &format!("{name}.probe"), true)?;
     gate.lock()?;

@@ -4,6 +4,7 @@
 //! shortcut: a store beside that of the unsent chat text (`chat::drafts`), which bounds and
 //! filters its texts. Join the folders, the threads and the two switches once both have settled.
 mod store;
+pub(crate) use store::reconnect_files;
 
 use crate::{
     Desktop, controls,

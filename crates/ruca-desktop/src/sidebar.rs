@@ -159,6 +159,7 @@ pub(crate) enum Prompt {
     Sleep(sleeping::Plan),
     Folder(Box<folder::FolderForm>),
     Visibility(Box<visibility::Visibility>),
+    Reconnect(Box<crate::reconnect::Form>),
     Notes(Box<crate::activity::Notes>),
     Details(Box<details::Details>),
     /// The removal as planned by the store. One that is not removable explains why, with a
@@ -938,6 +939,7 @@ fn group_items(
 /// What a project's menu asked for.
 enum ProjectAction {
     Settings,
+    Reconnect,
     Visibility,
     Hide,
     Remove,
@@ -974,6 +976,9 @@ fn project_menu(
         chosen = Some(ProjectAction::Group(change));
     }
     ui.separator();
+    if ui.button("Locate moved project…").clicked() {
+        chosen = Some(ProjectAction::Reconnect);
+    }
     location_menu(ui, &project.path);
     ui.separator();
     if ui.button("Remove Project").clicked() {
@@ -1160,6 +1165,7 @@ fn scan_failure(
     project: &Project,
     (end, title, failed): &(&str, &str, String),
     scanning: bool,
+    locate: &mut bool,
 ) -> bool {
     let p = theme::palette(ui.ctx());
     let label = format!("Worktree scan {end} for {}. Retry scan", project.name);
@@ -1206,7 +1212,9 @@ fn scan_failure(
             if copy.clicked() {
                 copy_details();
             }
-            if again.clicked() || copy.clicked() {
+            *locate = *end == "failed"
+                && controls::menu_item(ui, Icon::FolderOpen, "Locate moved project…").clicked();
+            if again.clicked() || copy.clicked() || *locate {
                 ui.close();
             }
             again.clicked()
@@ -3029,8 +3037,12 @@ impl Desktop {
                 };
                 if let Some(failed) = &failed {
                     let scanning = self.readings.reads(&project.path);
-                    if scan_failure(ui, scan_mark, project, failed, scanning) {
+                    let mut locate = false;
+                    if scan_failure(ui, scan_mark, project, failed, scanning, &mut locate) {
                         retry_scan = Some(project.path.clone());
+                    }
+                    if locate {
+                        project_action = Some((project.clone(), ProjectAction::Reconnect));
                     }
                 }
                 // Orca's hover actions: the project's menu and a new workspace in it, before the
@@ -3860,6 +3872,12 @@ impl Desktop {
             match action {
                 ProjectAction::Settings => request = Some(Request::Settings(project)),
                 ProjectAction::Visibility => self.worktree_visibility(project),
+                ProjectAction::Reconnect => {
+                    self.error = None;
+                    self.prompt = Some(Prompt::Reconnect(Box::new(crate::reconnect::Form::new(
+                        project,
+                    ))));
+                }
                 ProjectAction::Remove => request = Some(Request::RemoveProject(project)),
                 ProjectAction::Hide => self
                     .settings
@@ -4317,6 +4335,9 @@ impl Desktop {
                     Prompt::Folder(draft) => {
                         (draft.show(ui).then_some("Add workspace"),false)
                     }
+                    Prompt::Reconnect(draft) => {
+                        (draft.show(ui, &self.store).then_some("Reconnect and restart"), false)
+                    }
                     Prompt::Visibility(draft) => {
                         draft.show(ui);
                         (Some("Save"),false)
@@ -4563,6 +4584,7 @@ impl Desktop {
             Some(Prompt::Notes(notes)) => self.save_activity_notes(notes),
             Some(Prompt::Sleep(plan)) => self.confirm_sleep(plan),
             Some(Prompt::Folder(draft)) => draft.submit(ctx, self),
+            Some(Prompt::Reconnect(draft)) => draft.submit(self),
             Some(Prompt::Visibility(draft)) => {
                 draft.save(self);
                 Ok(())

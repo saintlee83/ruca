@@ -14,8 +14,8 @@ pub mod recovery;
 use crate::{
     Catalog, Project, ProjectKind, Store, Workspace, git, invalid, project_index, workspaces,
 };
-pub(crate) use records::Registry;
 pub use records::{CallerParent, Checkout, CreateParent, ParentSource};
+pub(crate) use records::{FileId, Registry};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},

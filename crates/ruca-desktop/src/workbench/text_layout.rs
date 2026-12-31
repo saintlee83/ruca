@@ -21,6 +21,11 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 /// size of the character itself. They are dropped after each part of about this many bytes.
 const PART: usize = 64 * 1024;
 
+/// Store one relative byte offset per 1,024 characters of a long non-ASCII
+/// row. The offsets can follow reused rows even when earlier lines change.
+const STEP: usize = 1024;
+type Offsets = HashMap<usize, Arc<[usize]>>;
+
 /// A place in the text. Lines are counted from one, the rest from zero.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Place {
@@ -35,6 +40,7 @@ pub(super) struct Layout {
     pub galley: Arc<Galley>,
     /// Where each row begins, and at last where the text ends.
     starts: Arc<Vec<Place>>,
+    offsets: Arc<Offsets>,
     /// Whether a line may begin a conflict.
     pub conflicts: bool,
     /// One character in the same font. egui lays it out anew when its glyphs have moved.
@@ -196,8 +202,28 @@ impl Layout {
 
     /// The place of the character at `index`, or the end of the text.
     pub fn place(&self, index: usize) -> Place {
-        let start = self.starts[self.starts.partition_point(|s| s.char <= index) - 1];
-        // Not `char_indices`, which goes through a long line one character at a time.
+        let next = self.starts.partition_point(|s| s.char <= index);
+        let Some(limit) = self.starts.get(next) else {
+            return self.end();
+        };
+        let mut start = self.starts[next - 1];
+        // The next row (or the end marker) gives us both lengths. When
+        // they match every character in this row is a single byte.
+        if limit.byte - start.byte == limit.char - start.char {
+            return Place {
+                byte: start.byte + (index - start.char),
+                char: index,
+                ..start
+            };
+        }
+        let steps = (index - start.char) / STEP;
+        if steps > 0
+            && let Some(offsets) = self.offsets.get(&(next - 1))
+        {
+            start.char += steps * STEP;
+            start.byte += offsets[steps - 1];
+        }
+        // Count only the remaining characters within this block.
         let mut rest = self.text()[start.byte..].chars();
         if index > start.char && rest.nth(index - start.char - 1).is_none() {
             return self.end();
@@ -225,6 +251,7 @@ struct Rows<'a> {
     pixels_per_point: f32,
     placed: Vec<PlacedRow>,
     starts: Vec<Place>,
+    offsets: Offsets,
     end: Place,
     rect: Rect,
 }
@@ -239,6 +266,7 @@ impl<'a> Rows<'a> {
             pixels_per_point: ui.ctx().pixels_per_point(),
             placed: vec![],
             starts: vec![],
+            offsets: Offsets::new(),
             end: Place {
                 byte: 0,
                 char: 0,
@@ -273,6 +301,11 @@ impl<'a> Rows<'a> {
             if ends != ended {
                 Arc::make_mut(&mut row).ends_with_newline = ends;
             }
+            if placed.glyphs.len() >= STEP
+                && let Some(offsets) = old.offsets.get(&index)
+            {
+                self.offsets.insert(self.starts.len(), offsets.clone());
+            }
             self.push(placed.pos.x, row, bytes - usize::from(ended));
         }
     }
@@ -306,8 +339,26 @@ impl<'a> Rows<'a> {
                 let own = Arc::make_mut(&mut row);
                 own.visuals = Default::default();
                 own.glyphs.shrink_to_fit();
-                let text = chars.by_ref().take(own.glyphs.len());
-                let bytes = text.map(char::len_utf8).sum();
+                // Build offsets during the same pass that measures this row.
+                let glyphs = own.glyphs.len();
+                let mut bytes = 0;
+                if glyphs >= STEP {
+                    let mut offsets = Vec::with_capacity(glyphs / STEP);
+                    for _ in 0..glyphs / STEP {
+                        bytes += chars.by_ref().take(STEP).map(char::len_utf8).sum::<usize>();
+                        offsets.push(bytes);
+                    }
+                    bytes += chars
+                        .by_ref()
+                        .take(glyphs % STEP)
+                        .map(char::len_utf8)
+                        .sum::<usize>();
+                    if bytes != glyphs {
+                        self.offsets.insert(self.starts.len(), offsets.into());
+                    }
+                } else {
+                    bytes = chars.by_ref().take(glyphs).map(char::len_utf8).sum();
+                }
                 if own.ends_with_newline {
                     chars.next();
                 }
@@ -352,6 +403,7 @@ impl<'a> Rows<'a> {
         Layout {
             galley: Arc::new(galley),
             starts: Arc::new(starts),
+            offsets: Arc::new(self.offsets),
             conflicts,
             probe,
             line,

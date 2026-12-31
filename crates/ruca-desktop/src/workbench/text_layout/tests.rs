@@ -197,6 +197,69 @@ fn a_long_row_of_edits_leaves_the_layout_egui_makes_of_the_text() {
 }
 
 #[test]
+fn byte_positions_are_local_to_each_row_and_clamp_at_the_end() {
+    let text = format!("한글🙂\n{}\n끝🙂", "abc123".repeat(8_192));
+    let prefix = "한글🙂\n".len();
+    in_window(1., |ui| {
+        for width in [f32::INFINITY, 537.] {
+            let layout = Layout::of(ui, None, &text, width);
+            for offset in [0, 1, 12_345, 49_151, 49_152] {
+                let at = layout.place(4 + offset);
+                assert_eq!(at.byte, prefix + offset);
+                assert_eq!(at.line, 2);
+            }
+            let emoji = text.chars().count() - 1;
+            assert_eq!(&text[layout.place(emoji).byte..], "🙂");
+            assert_eq!(layout.place(emoji + 1), layout.end());
+            assert_eq!(layout.place(usize::MAX), layout.end());
+        }
+    });
+}
+
+#[test]
+fn offsets_follow_long_unicode_rows_across_changes_and_wrapping() {
+    let line = "가🙂x쥐".repeat(STEP);
+    let other = format!("{}🙂", "a".repeat(STEP - 1)).repeat(4);
+    let edited = line.replacen('가', "a", 1);
+    let a = format!("one\n{line}\n{other}\nlast");
+    let b = format!("바뀐\n두 줄\n{other}\n{line}\nlast");
+    let c = format!("바뀐\n두 줄\n{edited}\n{}\n{other}", "z".repeat(3 * STEP));
+    in_window(1., |ui| {
+        let mut previous = None;
+        for (text, width) in [
+            (&a, f32::INFINITY),
+            (&b, f32::INFINITY),
+            (&c, f32::INFINITY),
+            (&c, 430.),
+            (&b, f32::INFINITY),
+        ] {
+            let layout = Layout::of(ui, previous.as_ref(), text, width);
+            let mut line = 1;
+            for (at, (byte, ch)) in text.char_indices().enumerate() {
+                if matches!(at % STEP, 0..=16) || ch == '\n' || at % STEP >= STEP - 16 {
+                    assert_eq!(
+                        layout.place(at),
+                        Place {
+                            char: at,
+                            byte,
+                            line
+                        }
+                    );
+                }
+                line += usize::from(ch == '\n');
+            }
+            assert_eq!(layout.place(text.chars().count()), layout.end());
+            if width.is_finite() {
+                assert!(layout.offsets.is_empty());
+            } else {
+                assert_eq!(layout.offsets.len(), 2);
+            }
+            previous = Some(layout);
+        }
+    });
+}
+
+#[test]
 fn an_edit_lays_out_no_other_line_again() {
     in_window(1., |ui| {
         let text = "one\n    two\nthree\nfour\ntwo\n".repeat(2 * PART / 24);

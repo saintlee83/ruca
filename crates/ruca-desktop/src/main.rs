@@ -71,6 +71,7 @@ mod quit_all;
 mod rail;
 mod reach;
 mod recipes;
+mod reconnect;
 mod refused_folder;
 mod regions;
 mod remote;
@@ -255,7 +256,14 @@ fn run_desktop(
         "ruca",
         options,
         Box::new(|cc| {
+            // The prior owner has finished flushing. Move state before a new
+            // window can restore an editor or start the draft workers.
             ruca_workspace::reach::be_quick(reach::LIMIT);
+            let mut reconnected = None;
+            let store = store.and_then(|store| {
+                reconnected = reconnect::before_window(&store, instance.is_some())?;
+                Ok(store)
+            });
             let mut desktop = match store.and_then(Desktop::new) {
                 Ok(desktop) => desktop,
                 Err(e) => {
@@ -274,6 +282,9 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
+            if let Some(message) = reconnected {
+                toast::info(&cc.egui_ctx, message);
+            }
             // Work on Ruca replaces a debug build all the time.
             let watched = program.filter(|_| !cfg!(debug_assertions));
             desktop.updated_on_disk = updated_on_disk::Watch::of(watched);

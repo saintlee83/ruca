@@ -74,3 +74,39 @@ impl Record {
         }
     }
 }
+
+/// A physically archived row is a reservation, not a checkout. Hidden
+/// workspaces with a directory are still ordinary Git checkouts.
+pub(crate) enum Settled<'a> {
+    Archived(Uuid, &'a Checkout),
+    Restored(&'a Checkout),
+}
+
+impl Record {
+    pub(crate) fn archived(&self) -> std::io::Result<bool> {
+        match self.phase {
+            Phase::Archived => Ok(true),
+            Phase::Restored => Ok(false),
+            Phase::Archiving | Phase::Restoring => Err(crate::invalid(
+                "Finish archiving or restoring the workspace before reconnecting its project.",
+            )),
+        }
+    }
+
+    pub(crate) fn settled(&self, primary: &Checkout) -> std::io::Result<Settled<'_>> {
+        if primary != &self.primary {
+            return Err(crate::invalid(
+                "The archived checkout belongs to a different repository.",
+            ));
+        }
+        if self.archived()? {
+            return Ok(Settled::Archived(self.operation, &self.original));
+        }
+        let live = self
+            .stage
+            .as_ref()
+            .and_then(|s| s.checkout.as_ref())
+            .ok_or_else(|| crate::invalid("The restored workspace has no recorded checkout."))?;
+        Ok(Settled::Restored(live))
+    }
+}

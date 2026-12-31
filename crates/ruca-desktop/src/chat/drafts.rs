@@ -2,6 +2,7 @@
 //! that are held only there, which files of the disk are attached, and how a new chat is set up. The
 //! message that is replied to and generated prompts nobody changed stay in memory.
 mod db;
+pub(crate) use db::reconnect_drafts;
 mod keep;
 mod worker;
 

@@ -327,8 +327,24 @@ mod tests {
         assert_eq!(&reply, b"test");
         stop.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(15), worker).await???;
-        assert_eq!(stream.read(&mut reply).await?, 0);
-        let _again = TcpListener::bind(at).await?;
+        let eof = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut reply)).await??;
+        assert_eq!(eof, 0);
+        // A concurrent test can briefly hold a copy of the listening socket
+        // between fork and exec. Require a real bind to this same address
+        // while the client is still open, and still fail on a leaked listener.
+        let rebind = async {
+            loop {
+                match TcpListener::bind(at).await {
+                    Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    result => return result,
+                }
+            }
+        };
+        let again = tokio::time::timeout(Duration::from_secs(2), rebind).await??;
+        assert_eq!(again.local_addr()?, at);
+        drop(stream);
         Ok(())
     }
 }

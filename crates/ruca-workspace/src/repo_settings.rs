@@ -31,6 +31,8 @@ impl Settings {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct StoredSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) location: Option<crate::reconnect::Location>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     hidden_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cleanup: Option<crate::cleanup_policy::Override>,

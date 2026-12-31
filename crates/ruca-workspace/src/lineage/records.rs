@@ -8,13 +8,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize, Eq, Hash, PartialEq)]
-pub(super) struct FileId {
+pub(crate) struct FileId {
     dev: u64,
     ino: u64,
     born: Duration,
 }
 impl FileId {
-    pub(super) fn from(m: Metadata) -> io::Result<Self> {
+    pub(crate) fn from(m: Metadata) -> io::Result<Self> {
         let born = m
             .created()?
             .into_std()
@@ -67,6 +67,17 @@ fn git_file(dir: &cap_std::fs::Dir, path: &Path, separate: bool) -> io::Result<P
 }
 
 impl Checkout {
+    /// During a move the old Git pointers need not resolve. Only the three
+    /// directories of the previously recorded linked checkout may be used.
+    pub(crate) fn matches_relocated(
+        &self,
+        working: &FileId,
+        common: &FileId,
+        admin: &FileId,
+    ) -> bool {
+        &self.root == working && &self.common == common && self.admin.as_ref() == Some(admin)
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn matches_dir(
         &self,
@@ -188,6 +199,22 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    /// Preserve links to the same physical checkout when its main folder moves.
+    pub(crate) fn move_checkout(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        use crate::reconnect::rekey;
+        rekey(&mut self.nodes, from, to)?;
+        rekey(&mut self.edges, from, to)?;
+        rekey(&mut self.folders, from, to)?;
+        rekey(&mut self.origins, from, to)?;
+        rekey(&mut self.reference_checkouts, from, to)?;
+        for edge in self.edges.values_mut() {
+            if edge.parent == from {
+                edge.parent = to.to_owned();
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn restore_node(&mut self, path: &Path, original: &Checkout, restored: Checkout) {
         if let Some(owner) = self.reference_checkouts.get_mut(path)
