@@ -422,3 +422,59 @@ fn adding_a_known_folder_at_its_new_name_opens_review_instead_of_registering_it_
     assert!(!store.profile_dir().join(REQUEST).exists());
     Ok(())
 }
+
+#[test]
+fn only_a_reopened_owner_can_apply_the_move_approved_in_the_add_dialog() -> io::Result<()> {
+    use crate::single_instance::{Claim, claim};
+    use egui_kittest::kittest::Queryable;
+    let tmp = tempfile::tempdir()?;
+    let root = canonical_path(tmp.path())?;
+    let mut h = crate::tests::window(&root)?;
+    let store = h.state().store.clone();
+    let profile = store.profile_dir();
+    let owner = || -> io::Result<_> {
+        let Claim::Owner(instance) =
+            claim(profile, None, ruca_sessions::desktop::ANSWER_LIMIT, false)?
+        else {
+            panic!("expected exclusive access to the test profile");
+        };
+        Ok(instance)
+    };
+    h.state_mut().instance = Some(*owner()?);
+    let from = root.join("original");
+    let to = root.join("new place");
+    fs::create_dir(&from)?;
+    let project = store.add_as(&from, ProjectKind::Folder)?;
+    let chats = Sessions::at(profile)?.chats()?;
+    let id = chats.create(&from, Provider::Codex)?;
+    let previous = chats.info(id)?.cwd;
+    crate::chat::drafts::tests::written(h.state());
+    let pending = move_fixture(profile, &from, Some(id), None, Some("보내기 전"));
+    assert!(pending.is_some());
+    fs::rename(&from, &to)?;
+    let ctx = h.ctx.clone();
+    h.state_mut().add_project(&ctx, to.clone());
+    crate::job::calm::settle(&mut h);
+    h.get_by_label("Use this folder for the project")
+        .click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Reconnect and restart").click_accesskit();
+    h.run_steps(4);
+
+    // The test restart closes the harness without spawning a native window.
+    assert!(profile.join(REQUEST).is_file(), "{:?}", h.state().error);
+    assert_eq!(chats.info(id)?.cwd, previous);
+    assert_eq!(store.get(&from)?, project);
+    assert!(before_window(&store, false).is_err());
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+
+    let _replacement = owner()?;
+    assert!(before_window(&store, true)?.is_some());
+    assert_eq!(store.get(&to)?.name, project.name);
+    assert_eq!(chats.info(id)?.cwd, to.canonicalize()?);
+    assert_eq!(move_fixture(profile, &to, Some(id), None, None), pending);
+    assert!(!profile.join(REQUEST).exists());
+    assert!(before_window(&store, true)?.is_none());
+    Ok(())
+}
