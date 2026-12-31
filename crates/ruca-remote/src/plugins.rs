@@ -2,6 +2,7 @@
 use serde_json::Value;
 use uuid::Uuid;
 pub const CATALOG: &str = "ruca.plugins.catalogs.v1";
+pub const PANELS: &str = "ruca.plugins.staticPanels.v1";
 fn page() -> usize {
     25
 }
@@ -39,6 +40,8 @@ crate::rpc_commands::rpc_commands! {
     Update=>"plugins.update"{plugin_key:String,#[arg(long="fingerprint")]approval_fingerprint:String}
     /// Inspect declared capabilities and the installed fingerprint.
     Inspect=>"plugins.devInspect"{plugin_key:String}
+    /// Read the named static panel from the approved installation.
+    Panel=>"plugins.readPanelEntry"{plugin_key:String,panel_id:String}
     /// Read redacted execution outcomes. Continue from the returned cursor.
     Logs=>"plugins.getLogs"{plugin_key:String,#[arg(long)]after:Option<String>}
     /// Invoke the named command once with JSON input.
@@ -68,5 +71,32 @@ crate::rpc_commands::rpc_commands! {
     System=>"plugins.setSystemEnabled"{
         #[arg(long,action=clap::ArgAction::Set,required=true)]expected:bool,
         #[arg(long,action=clap::ArgAction::Set,required=true)]enabled:bool,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use serde_json::json;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        plugin: Command,
+    }
+
+    #[test]
+    fn a_panel_read_only_sends_the_installed_key_and_panel_id() {
+        let args = ["plugin", "panel", "sample.tools", "status"];
+        let cmd = Cli::try_parse_from(args).unwrap().plugin;
+        assert_eq!(
+            cmd.rpc(),
+            (
+                "plugins.readPanelEntry",
+                Some(json!({"pluginKey":"sample.tools","panelId":"status"}))
+            )
+        );
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--path", "entry.js"])).is_err());
     }
 }

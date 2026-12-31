@@ -45,8 +45,27 @@ def page_path(path):
     return path.with_name("index.html") if path.name == "README.md" else path.with_suffix(".html")
 
 
+def check_desktop_progress(root):
+    """Check both introductions against the task list, outside the older feature audit."""
+    plan = (root / "docs/orca-ui-plan.md").read_text(encoding="utf-8")
+    phases = plan.partition("## Implementation phases\n")[2].split("\n## ", 1)[0]
+    marks = re.findall(r"^- (?:(✓|◐) )?\[[SML]\] ", phases, re.MULTILINE)
+    if not marks:
+        raise ValueError("No desktop UI tasks found in the implementation phases")
+    done, total = marks.count("✓"), len(marks)
+    summary = plan.partition("\n## ")[0]
+    if not re.search(rf"\b{done}\s+of\s+{total}\b", summary):
+        raise ValueError(f"Update the desktop plan summary to {done} of {total} tasks")
+    for entry in ("README.md", "docs/readme/README.ko.md"):
+        paragraphs = re.split(r"\n\s*\n", (root / entry).read_text(encoding="utf-8"))
+        progress = (p for p in paragraphs if "orca-ui-plan.md)" in p)
+        if not any(re.search(rf"(?<!\d){done}\s*/\s*{total}(?!\d)", p) for p in progress):
+            raise ValueError(f"Update the desktop plan count in {entry} to {done}/{total}")
+
+
 def main():
     os.chdir(ROOT)
+    check_desktop_progress(ROOT)
     workspace = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"]))
     target = Path(workspace["target_directory"])
     version = next(p["version"] for p in workspace["packages"] if p["name"] == "ruca-cli")

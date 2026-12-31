@@ -57,6 +57,16 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast
       - name: Build binaries
         run: cargo build --locked --workspace
+      - name: Test paired browser decisions between desktop windows
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          RUCA_HOME: ${{ runner.temp }}/paired-window-test
+        shell: bash
+        run: |
+          case_name=remote::tests::paired::browser_decisions_between_windows
+          report="$RUNNER_TEMP/paired-window-test.log"
+          cargo test --locked --workspace --bin ruca-desktop -- --ignored --exact "$case_name" --color never | tee "$report"
+          grep -Fxq "test $case_name ... ok" "$report"
       - name: Build Rust API documentation and the offline guide
         if: matrix.os == 'ubuntu-24.04'
         env:

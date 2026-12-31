@@ -21,7 +21,10 @@ fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-fn package_info(db: &Connection, id: &str) -> io::Result<(Manifest, String, usize)> {
+pub(super) fn package_info(
+    db: &Connection,
+    id: &str,
+) -> io::Result<(Manifest, String, package::Sources)> {
     let (manifest, source): (String, String) = db
         .query_row(
             "SELECT manifest,source FROM workers WHERE id=?",
@@ -37,7 +40,7 @@ fn package_info(db: &Connection, id: &str) -> io::Result<(Manifest, String, usiz
     }
     let parsed = Manifest::parse(&raw)?;
     let (_, sources, sha) = bundle(db, id, &manifest, &parsed, source)?;
-    Ok((parsed, sha, sources.len()))
+    Ok((parsed, sha, sources))
 }
 impl Worker {
     pub fn capture(store: &Store, id: &str) -> io::Result<Self> {
@@ -87,7 +90,7 @@ impl Worker {
     pub fn fingerprint(&self) -> &str {
         &self.snapshot
     }
-    fn verify(&self, db: &Connection) -> io::Result<(Manifest, usize)> {
+    fn verify(&self, db: &Connection) -> io::Result<(Manifest, package::Sources)> {
         let matches: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM paired_workers WHERE worker_id=? AND epoch=?)",
@@ -98,21 +101,34 @@ impl Worker {
         if !matches {
             return Err(denied());
         }
-        let (info, hash, count) = package_info(db, &self.id)?;
+        let (info, hash, sources) = package_info(db, &self.id)?;
         if hash != self.snapshot {
             return Err(denied());
         }
-        Ok((info, count))
+        Ok((info, sources))
+    }
+    /// Read a panel under the same installation and package checks as a
+    /// worker command. Nothing is imported or evaluated.
+    pub fn panel(&self, store: &Store, panel_id: &str) -> io::Result<panels::Panel> {
+        store.with_plugins_enabled(|| {
+            let db = database(store.profile_dir())?;
+            let tx = db.unchecked_transaction().map_err(io::Error::other)?;
+            let (manifest, sources) = self.verify(&tx)?;
+            if lifecycle::disabled(&tx, &self.id)? {
+                return Err(denied());
+            }
+            panels::read(&manifest, &sources, panel_id)
+        })
     }
     pub fn inspect(&self, store: &Store) -> io::Result<Value> {
         let db = database(store.profile_dir())?;
         let tx = db.unchecked_transaction().map_err(io::Error::other)?;
-        let (m, count) = self.verify(&tx)?;
+        let (m, sources) = self.verify(&tx)?;
         let enabled = !lifecycle::disabled(&tx, &self.id)?;
         // Do not forward raw manifest properties, paths, state, settings or source.
         Ok(
             json!({"pluginKey":self.id,"name":m.name,"version":m.version,"enabled":enabled,
-            "approvalFingerprint":self.snapshot,"moduleCount":count,
+            "approvalFingerprint":self.snapshot,"moduleCount":sources.len(),
             "capabilities":m.capabilities.iter().map(|cap|&cap.kind).collect::<Vec<_>>(),
             "commands":m.contributes.commands.iter().map(|c|json!({"id":c.id,"title":c.title})).collect::<Vec<_>>(),
             "events":m.contributes.events.iter().map(|event|&event.on).collect::<Vec<_>>() }),

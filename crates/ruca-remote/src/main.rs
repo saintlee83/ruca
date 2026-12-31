@@ -1882,6 +1882,9 @@ enum Action {
         #[arg(long)]
         preview: bool,
     },
+    /// Request local review of a new browser tab. Stay connected for the decision.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Browser(ruca_remote::browser::Options),
     /// Print JSON changes to shared accounts, chats, workers or approvals.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Watch(ruca_remote::watch::Options),
@@ -2884,6 +2887,28 @@ async fn run(cli: Cli) -> Result<bool> {
         | Action::SshEnroll { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Browser(options) => {
+            use std::io::Write;
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Browser review requires a runtime pairing"
+            );
+            let mut output = io::stdout().lock();
+            // Process-wide Ctrl+C handling belongs to this CLI, never to the desktop.
+            tokio::select! {
+                result = ruca_remote::browser::review(runtime_offer()?, route(), options, |event| {
+                    writeln!(output, "{event}")?;
+                    output.flush()?;
+                    Ok(())
+                }) => result?,
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    anyhow::bail!("Disconnected from browser review.")
+                }
+            }
+            return Ok(true);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::Watch(options) => {
             use std::io::Write;
@@ -4969,6 +4994,39 @@ fn on_cli_stack(check: fn()) {
         .unwrap()
         .join()
         .unwrap()
+}
+
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+#[test]
+fn browser_review_cli_accepts_only_the_two_proposal_commands() {
+    use ruca_remote::browser::Action as Proposal;
+    on_cli_stack(|| {
+        let args = [
+            "ruca-remote",
+            "--pairing-file",
+            "link",
+            "browser",
+            "--worktree",
+            "/project",
+        ];
+        let blank = Cli::try_parse_from(args.into_iter().chain(["tab-create"])).unwrap();
+        let Action::Browser(blank) = blank.query else {
+            panic!("expected a browser proposal")
+        };
+        assert!(matches!(blank.action, Proposal::TabCreate { url: None }));
+        let open = Cli::try_parse_from(
+            args.into_iter()
+                .chain(["open-url", "https://example.invalid/"]),
+        )
+        .unwrap();
+        let Action::Browser(open) = open.query else {
+            panic!("expected a browser proposal")
+        };
+        assert!(matches!(open.action, Proposal::OpenUrl { .. }));
+        for command in ["open-url", "snapshot", "refresh", "execute", "back"] {
+            assert!(Cli::try_parse_from(args.into_iter().chain([command])).is_err());
+        }
+    });
 }
 
 #[cfg(test)]

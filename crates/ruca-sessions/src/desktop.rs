@@ -2,6 +2,8 @@
 //! user can open. The window removes a request before it carries it out, so it happens at
 //! most once, and leaves a reply under the same name.
 
+pub mod browser;
+
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -36,6 +38,9 @@ pub const WINDOW: &str = "window";
 pub enum Command {
     /// Bring a hidden or minimized window back without the focus.
     Show,
+    /// Ask the current window for a local decision. The sender holds a
+    /// connection-bound permit until the decision or disconnection.
+    ReviewBrowser(Box<browser::Proposal>),
     /// Ask the current window to review a one-use mention address.
     ProposeDraft {
         to: Uuid,

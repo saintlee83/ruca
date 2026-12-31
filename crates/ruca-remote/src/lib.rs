@@ -30,6 +30,8 @@ pub mod auto_name;
 pub mod bot_admin;
 pub mod bot_tools;
 pub mod bots;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod browser;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod clipboard;
@@ -4196,6 +4198,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 ) =>
             {
                 Some((plugins::CATALOG, "The host does not share plugin catalogs"))
+            }
+            RuntimeRequest::Plugin(cmd)
+                if matches!(cmd.as_ref(), plugins::Command::Panel { .. }) =>
+            {
+                Some((
+                    plugins::PANELS,
+                    "The host does not share static plugin panels",
+                ))
             }
             RuntimeRequest::Plugin(_) => Some((
                 plugins::CAPABILITY,

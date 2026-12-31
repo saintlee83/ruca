@@ -16,6 +16,7 @@ mod artifacts;
 mod bot_admin;
 mod bot_tools;
 mod bots;
+mod browser_review;
 mod catalog;
 mod catalog_edits;
 mod chat_store;
@@ -416,6 +417,9 @@ struct Args {
     /// Share only this registered worktree’s PTY counts and structured agent state.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_ps: Vec<PathBuf>,
+    /// Let runtime clients propose a new Ruca browser tab in this workspace for local review.
+    #[arg(long, value_name = "WORKTREE")]
+    allow_browser_review: Vec<PathBuf>,
     /// Share read-only disk usage analysis of this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_workspace_space: Vec<PathBuf>,
@@ -753,6 +757,7 @@ struct Host {
     active_terminals: terminals::active::Grants,
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
+    browser_review: browser_review::Grants,
     workspace_space: workspace_space::Grants,
     auto_name: auto_name::Grants,
     host_paths: files::host_paths::Grants,
@@ -1151,6 +1156,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
     let mut cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
     let mut observation = observations::Connection::default();
+    let mut browser = browser_review::Connection::default();
     let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
     let mut space = workspace_space::Connection::default();
@@ -1186,7 +1192,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || agent_waits.active() || space.active() || cleanup_session.active() => {
+            _ = heartbeat.tick(), if observation.active() || browser.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || agent_waits.active() || space.active() || cleanup_session.active() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1198,6 +1204,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
                 let agent=result.context("Agent update subscriber fell behind")?;
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
+                continue;
+            }
+            (id,event)=browser.next(), if browser.active()=>{
+                match event {
+                    Ok(data) if browser.active() => terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,data).await?,
+                    result => timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,result))).await??,
+                }
                 continue;
             }
             (id,event)=observation.next(), if observation.active()=>{
@@ -1320,7 +1333,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let worker = Arc::clone(&host);
         let caller = device.clone();
         let _request = host.restart_impact.request(&method);
-        let answer = if method == restart_impact::METHOD {
+        let answer = if browser.active() {
+            // Keep reading this socket for disconnects instead of blocking on
+            // another RPC while the local window is waiting for a decision.
+            Err(browser_review::BUSY)
+        } else if matches!(method.as_str(), "browser.openUrl" | "browser.tabCreate") {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match browser.start(worker, id, &method, params) {
+                    Ok(()) => continue,
+                    Err(fault) => Err(fault),
+                }
+            }
+        } else if method == restart_impact::METHOD {
             restart_impact::query(&host, caller.is_some(), &params)
         } else if matches!(
             method.as_str(),
@@ -3874,6 +3900,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.plugins.catalogs_enabled() {
                             caps.push(json!(ruca_remote::plugins::CATALOG));
                         }
+                        if worker.plugins.panels_enabled() {
+                            caps.push(json!(ruca_remote::plugins::PANELS));
+                        }
                         if worker.plugins.enabled() {
                             caps.push(json!(ruca_remote::plugins::CAPABILITY));
                         }
@@ -4326,6 +4355,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!(ruca_remote::usage::CAPABILITY));
+                    }
+                    if worker.browser_review.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::browser::CAPABILITY));
                     }
                     if worker.worktree_ps.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -5370,6 +5405,8 @@ async fn serve_with_token(
     let quick = settings::quick::Grants::open(&store, &args.sessions, credentials)?;
     let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
+    let browser_review =
+        browser_review::Grants::open(&store, &args.allow_browser_review, credentials)?;
     let auto_name = auto_name::Grants::open(&store, args.auto_name, credentials)?;
     let host_paths = files::host_paths::Grants::open(&store, &args.share_host_paths, credentials)?;
     let mcp_servers = mcp_servers::Grants::open(&store, args.mcp_servers, credentials)?;
@@ -5704,6 +5741,7 @@ async fn serve_with_token(
         active_terminals,
         terminal_files,
         worktree_ps,
+        browser_review,
         workspace_space,
         chat_history_usage,
         auto_name,

@@ -199,6 +199,62 @@ fn the_page_names_what_a_worker_adds_and_runs_its_command_once_it_is_on() -> io:
 }
 
 #[test]
+fn static_panel_previews_keep_the_worker_off_and_reject_interactive_entries() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), false)?;
+    let package = root.path().join("plugin");
+    let manifest = package.join("orca-plugin.json");
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+    raw["contributes"]["panels"] = json!([
+        {"id":"checklist","title":"Build checklist","ui":"components","entry":"check.js"},
+        {"id":"actions","title":"Action panel","ui":"components","entry":"actions.js"}
+    ]);
+    std::fs::write(manifest, raw.to_string())?;
+    std::fs::write(
+        package.join("check.js"),
+        r#"import { h } from "orca";
+        export default () => h("Stack",null,
+          h("Card",{title:"Preflight",description:"Local checks"},
+            h("Heading",null,"Pending work"),
+            h("Text",null,"Check the release"),
+            h("Badge",{tone:"success"},"Available")),
+          h("List",{label:"Steps"},h("ListItem",{title:"Collect reports",description:"Start here"})),
+          h("Progress",{label:"Reviewed",value:75}));"#,
+    )?;
+    std::fs::write(
+        package.join("actions.js"),
+        r#"import { h } from "orca";
+        export default () => h("Button",{onPress:() => {}},"Do not render");"#,
+    )?;
+    ruca_plugins::install_folder(&h.state().store, &package)?;
+    h.state_mut().plugins.outdated();
+    open(&mut h);
+    until(&mut h, |h| h.query_by_label("Panel previews").is_some());
+    h.get_by_label("Not supported in Ruca · Action panel");
+    assert!(h.query_by_label("Do not render").is_none());
+    h.get_by_label("Build checklist").click();
+    until(&mut h, |h| h.query_by_label("Reviewed · 75%").is_some());
+    for label in [
+        "Panel ID · checklist",
+        "Preflight",
+        "Local checks",
+        "Pending work",
+        "Check the release",
+        "Available",
+        "Steps",
+        "Collect reports",
+        "Start here",
+        "No logs yet",
+        "Review what it can access before you enable it.",
+    ] {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_label("Run Go").is_none());
+    assert!(!ruca_plugins::overview(&h.state().store)?.remove(0).enabled);
+    Ok(())
+}
+
+#[test]
 fn a_bundled_theme_is_used_from_its_page_and_its_pack_is_only_turned_off() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), true)?;

@@ -1608,6 +1608,8 @@ mod host_targets;
 #[path = "paired/session_titles.rs"]
 mod session_titles;
 
+#[path = "paired/browser_review.rs"]
+mod browser_review;
 #[path = "paired/chat_attachments.rs"]
 mod chat_attachments;
 #[path = "paired/clone_target.rs"]

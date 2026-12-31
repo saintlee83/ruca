@@ -343,6 +343,45 @@ fn worker(profile: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn a_local_worker_panel_previews_only_the_supported_installed_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let package = tmp.path().join("plugin");
+    fs::create_dir(&package).unwrap();
+    write_plugin(&package, json!([]));
+    let manifest = package.join("orca-plugin.json");
+    let mut raw: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    raw["contributes"]["panels"] = json!([
+        {"id":"overview","title":"Project checklist","ui":"components","entry":"static.mjs"},
+        {"id":"web","title":"Browser","entry":"page.html"}
+    ]);
+    fs::write(manifest, raw.to_string()).unwrap();
+    fs::write(
+        package.join("static.mjs"),
+        r#"import {h} from "orca"; export default () => h("Text",null,"Ready");"#,
+    )
+    .unwrap();
+    let install =
+        ruca_plugins::install_folder(&ruca_workspace::Store::new(profile.clone()), &package)
+            .unwrap();
+    let list = result(worker(&profile, &["panels", "counter"]));
+    assert_eq!(list["approvalFingerprint"], install["snapshotId"]);
+    assert_eq!(list["unsupported"], 1);
+    assert_eq!(
+        list["panels"],
+        json!([{"panelId":"overview","title":"Project checklist"}])
+    );
+    let preview = result(worker(&profile, &["panel", "counter", "overview"]));
+    assert_eq!(
+        preview,
+        json!({"panelId":"overview","title":"Project checklist","content":{"type":"Text","text":"Ready"}})
+    );
+    let refused = worker(&profile, &["panel", "counter", "web"]);
+    assert!(!refused.status.success());
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains("page.html"));
+}
+
+#[test]
 fn package_snapshots_resolve_static_cycles_directory_indexes_and_dynamic_imports() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("profile");

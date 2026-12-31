@@ -148,7 +148,7 @@ pub(super) struct Inbox {
     review: Option<Review>,
 }
 
-fn incoming(ctx: &egui::Context) -> bool {
+pub(super) fn incoming(ctx: &egui::Context) -> bool {
     ctx.input(|input| {
         !input.raw.dropped_files.is_empty()
             || input.events.iter().any(|event| {
