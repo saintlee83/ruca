@@ -42,6 +42,7 @@ fn only_the_static_component_tree_reaches_the_display() {
 
 #[test]
 fn dynamic_or_unsafe_content_rejects_the_entire_preview() {
+    assert!(literal::parse(&component(r#"h("Text",null,"Done 3/4")"#)).is_some());
     for body in [
         r#"h("Stack",null,h("Text",null,"safe"),h("Button",{onPress:"action"},"Go"))"#,
         r#"h("Text",null,settings.get("secret"))"#,
@@ -49,6 +50,8 @@ fn dynamic_or_unsafe_content_rejects_the_entire_preview() {
         r#"h("Text",null,"<img src=x>")"#,
         r#"h("Text",null,"https://example.invalid")"#,
         r#"h("Text",null,"/private/file")"#,
+        r#"h("Text",null,"(C:/scratch/report)")"#,
+        r#"h("Text",null,"file=/tmp/report")"#,
         r#"h("Text",null,"token=never-display")"#,
         r#"h("Text",null,"hidden\u202e")"#,
         r#"h("Heading",null,"hidden\u001b")"#,

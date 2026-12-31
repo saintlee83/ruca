@@ -1,7 +1,9 @@
-//! Static previews of Orca component panels. Only the installed manifest
-//! and modules in its verified snapshot are inputs. Output types have no
-//! fields for source, HTML, paths, actions, settings or worker state.
+//! Static previews of Orca component panels. Local previews come from a
+//! verified installation. Shared previews accept only the same display
+//! data, with no source, HTML, paths, actions, settings or worker state.
 mod literal;
+mod shared;
+pub use shared::{decode_shared, valid_request};
 #[cfg(test)]
 mod tests;
 
@@ -96,9 +98,14 @@ fn display(text: &str, limit: usize) -> bool {
         && text.len() <= limit
         && !text.contains(['<', '>', '\\', '`'])
         && !text.contains("://")
-        && !text
-            .split_whitespace()
-            .any(|s| s.starts_with(['/', '~']) || s.contains("../"))
+        && !text.split_whitespace().any(|word| {
+            // Keep ordinary fractions and labels, but reject absolute paths even
+            // inside punctuation or when a Windows path uses forward slashes.
+            word.contains("../")
+                || word
+                    .split(['(', '[', '{', '"', '\'', '=', ':'])
+                    .any(|part| part.starts_with(['/', '~']))
+        })
         && !text
             .chars()
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
@@ -129,6 +136,11 @@ fn preview(raw: &Value, main: &str, sources: &package::Sources) -> Option<Panel>
         title: entry.title,
         content: literal::parse(source)?,
     };
+    bounded(panel)
+}
+
+/// The wire limit includes escaping, punctuation and component names.
+fn bounded(panel: Panel) -> Option<Panel> {
     (serde_json::to_vec(&panel).ok()?.len() <= MAX_BYTES).then_some(panel)
 }
 
