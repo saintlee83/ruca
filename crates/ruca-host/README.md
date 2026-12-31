@@ -2878,10 +2878,11 @@ Passive size updates must match that owner. Detaching the current owner
 requests restoration of the original size. Inputs and viewport ownership do
 not transfer to another socket. Mobile invites do not grant terminal access.
 
-### Watch shared chats, workers and approvals
+### Watch shared accounts, chats, workers and approvals
 
 ```sh
 ruca-remote --pairing-file "$LINK" watch status
+ruca-remote --pairing-file "$LINK" watch accounts
 ruca-remote --pairing-file "$LINK" watch chat "$CHAT"
 ruca-remote --pairing-file "$LINK" watch workers --worktree "$WORKTREE" "$RUN"
 ruca-remote --pairing-file "$LINK" watch --count 2 approvals --worktree "$WORKTREE" "$BOT"
@@ -2892,6 +2893,12 @@ changes. Use Ctrl+C or `--count` to end it. The count includes the initial
 snapshot. Each socket holds one watch. The host samples every 750 ms and
 rechecks the original grants. Intermediate states may be coalesced. This
 is a view of current state, not a durable event journal.
+
+`accounts` shows the same approved Codex and Claude rows as `account list`.
+When a slot becomes unavailable or an account is renamed or revoked, the
+next snapshot omits the retired slot or account. Reusing the name does
+not share a replacement registration. The watch never contacts a provider
+or reads sign-in data. A chat grant alone cannot watch accounts.
 
 `status` lists shared native chat states without text. A single chat watch
 includes the latest turn preview, model settings and queued item IDs and

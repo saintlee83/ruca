@@ -318,6 +318,9 @@ impl Grants {
     pub(super) fn has_chats(&self) -> bool {
         !self.slots.is_empty() || !self.ids.is_empty()
     }
+    pub(super) fn has_accounts(&self) -> bool {
+        self.accounts.enabled()
+    }
     pub(super) fn can_create(&self) -> bool {
         !self.slots.is_empty()
     }
@@ -427,8 +430,9 @@ impl Grants {
             caps.push(json!(ruca_remote::agent_chat::FIND));
             caps.push(json!(ruca_remote::agent_chat::FIND_VARIANTS));
         }
-        if self.accounts.enabled() {
+        if self.has_accounts() {
             caps.push(json!(ruca_remote::agent_accounts::CAPABILITY));
+            caps.push(json!(ruca_remote::agent_accounts::WATCH));
         }
         if !self.approvals.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::APPROVALS));

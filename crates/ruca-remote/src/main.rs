@@ -1882,7 +1882,7 @@ enum Action {
         #[arg(long)]
         preview: bool,
     },
-    /// Print JSON snapshots when a shared chat, worker dock or approval list changes.
+    /// Print JSON changes to shared accounts, chats, workers or approvals.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Watch(ruca_remote::watch::Options),
     /// Follow up to four shared terminals over one encrypted binary connection.

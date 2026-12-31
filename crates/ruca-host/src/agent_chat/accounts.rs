@@ -153,6 +153,22 @@ impl Grants {
         };
         match cmd {
             Action::List {} => {
+                // A grant check can run Git. Check only the directories
+                // named by account slots, once per list or watch sample,
+                // before taking the chat lock. Keep no results across reads.
+                let mut eligible = self
+                    .accounts
+                    .0
+                    .iter()
+                    .flat_map(|entry| &entry.slots)
+                    .filter_map(|id| self.slots.get(id))
+                    .map(|slot| slot.cwd.as_path())
+                    .collect::<BTreeSet<_>>();
+                eligible.retain(|cwd| {
+                    self.scopes
+                        .iter()
+                        .any(|grant| grant.share.session_cwd == *cwd && grant.active(store).is_ok())
+                });
                 let chats = self.db.lock(UNAVAILABLE)?;
                 let mut rows = Vec::new();
                 for entry in &self.accounts.0 {
@@ -165,10 +181,7 @@ impl Grants {
                         let Some(slot) = self.slots.get(key) else {
                             continue;
                         };
-                        if self
-                            .scopes
-                            .iter()
-                            .any(|g| g.share.session_cwd == slot.cwd && g.active(store).is_ok())
+                        if eligible.contains(slot.cwd.as_path())
                             && slot
                                 .opened
                                 .get()
