@@ -298,10 +298,17 @@ impl Target {
             };
             self.record(catalog)?.state = state;
             if result == Publication::Renamed {
+                self.renamed_branch(catalog, name);
                 self.show(catalog, title(name));
             }
             Ok((Some(result), true))
         })
+    }
+
+    fn renamed_branch(&self, catalog: &mut Catalog, name: &str) {
+        if let Some(registry) = catalog.worktree_lineage.get_mut(&self.project.path) {
+            registry.renamed_branch(&self.path, &self.checkout, &self.branch, name);
+        }
     }
 
     fn show(&self, catalog: &mut Catalog, title: String) {

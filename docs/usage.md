@@ -331,6 +331,12 @@ While Git writes the files, the bar at the top shows Git's own percentage. Until
 
 If you cancel the **Unsaved Changes** dialog after checkout, the original editor stays open. When the new checkout can be verified, open it to find your messages in an unsent chat draft. If the checkout changes while setup runs, Ruca keeps the queued text for review.
 
+#### First push from a new workspace
+
+With Git 2.37 or newer, you or an agent can run `git push` in a Ruca terminal or chat to publish a new branch that Ruca created. Git pushes to the same branch name on `origin` and sets it as the upstream when the push succeeds. Opening the workspace sends nothing.
+
+Ruca offers `push.autoSetupRemote` to that session only, for the original checkout and branch. Your Git settings stay as they are. This needs just one remote, `origin`, with the usual fetch mapping and no custom push settings. Ruca skips existing branches, pull request reviews and branches that already have an upstream or a known remote branch of the same name. If you set `push.autoSetupRemote` or `push.default` yourself, Ruca uses your choice. After changing Git settings, changing remotes or letting Ruca rename the branch, start a new terminal or agent so Ruca can check again.
+
 ### Folder workspaces
 
 Right-click a project group and choose **New folder workspace…**. Select an existing plain folder and an optional display name. For a group imported from a folder, leave the path empty to register its root, or select a directory inside that root. Ruca keeps the contents. If the group has a [setup script](#project-rules-and-scripts), the dialog shows it, and it runs only if you turn on **Run setup**. `ruca` and paired devices run no setup for a folder.

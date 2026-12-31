@@ -1928,7 +1928,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                     use ruca_workspace::lineage::{Checkout, CreationSource};
                     if let Err(error) =
                         Checkout::read(&project.path, &worktree.path).and_then(|pin| {
-                            store.record_workspace_creation(
+                            store.record_new_branch_creation(
                                 &project,
                                 &worktree,
                                 &pin,

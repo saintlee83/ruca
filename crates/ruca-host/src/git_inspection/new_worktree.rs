@@ -425,7 +425,7 @@ impl Grant {
                 .publish_caller_parent(project, &child.path, &current)
                 .map_err(|_| PARTIAL)?;
             if store
-                .record_workspace_creation(
+                .record_new_branch_creation(
                     project,
                     &child,
                     &current,

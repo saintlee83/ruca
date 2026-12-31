@@ -351,7 +351,7 @@ impl Origin {
             ));
         }
         let checkout = Checkout::read(&self.project.path, &workspace.path)?;
-        let origin = store.record_workspace_creation(
+        let origin = store.record_new_branch_creation(
             &self.project,
             &workspace,
             &checkout,

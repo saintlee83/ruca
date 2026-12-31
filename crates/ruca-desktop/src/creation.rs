@@ -194,12 +194,12 @@ impl Desktop {
                     if made_up {
                         store.remember_made_up_name(&target, &workspace, &pin)?;
                     }
-                    store.record_workspace_creation(
-                        &target,
-                        &workspace,
-                        &pin,
-                        CreationSource::Desktop,
-                    )
+                    let record = if existing || source.review_head {
+                        crate::Store::record_workspace_creation
+                    } else {
+                        crate::Store::record_new_branch_creation
+                    };
+                    record(&store, &target, &workspace, &pin, CreationSource::Desktop)
                 }) {
                     crate::toast::warning(
                         &notices,

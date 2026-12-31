@@ -64,7 +64,7 @@ pub(crate) fn safe_name(name: &str) -> bool {
         })
 }
 
-fn safe_transport(url: &str) -> bool {
+pub(crate) fn safe_transport(url: &str) -> bool {
     if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
         return false;
     }
