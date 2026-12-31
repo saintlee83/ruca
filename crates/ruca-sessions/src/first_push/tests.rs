@@ -108,6 +108,9 @@ fn exercise(root: &Path) -> io::Result<()> {
         &repo,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     )?;
+    // A clone with --no-tags and fetch pruning still has the usual push destination.
+    git(&repo, &["config", "remote.origin.tagOpt", "--no-tags"])?;
+    git(&repo, &["config", "remote.origin.prune", "true"])?;
     let config = fs::read(repo.join(".git/config"))?;
     let store = Store::new(profile.clone());
     let project = store.add(&repo)?;

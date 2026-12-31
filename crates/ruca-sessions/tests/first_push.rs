@@ -197,6 +197,9 @@ test "$(git config --get push.autoSetupRemote)" = true
         &["update-ref", "-d", "refs/remotes/origin/feature/test"],
     );
 
+    // These settings affect fetch, including in a clone made with --no-tags.
+    git(&work, &["config", "remote.origin.prune", "true"]);
+    git(&work, &["config", "remote.origin.tagOpt", "--no-tags"]);
     // No -u and no remote name supplied by the terminal or the agent.
     terminal(&work, "git push")?;
     let upstream = |at: &Path| git(at, &["rev-parse", "--abbrev-ref", "@{u}"]);
