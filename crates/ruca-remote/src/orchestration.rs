@@ -8,6 +8,7 @@ pub const HANDOFF: &str = "ruca.runs.handoff.v1";
 pub const TRANSCRIPT: &str = "ruca.runs.transcript.v1";
 pub const BRIEF: &str = "ruca.runs.brief.v1";
 pub const LOCATION: &str = "ruca.runs.partyLocation.v1";
+pub const PARTY_OPEN: &str = "ruca.runs.partyOpen.v1";
 pub const LIFECYCLE: &str = "ruca.runs.lifecycle.v1";
 #[derive(Clone, Copy, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +61,19 @@ crate::rpc_commands::rpc_commands! {
     SessionAddress=>"orchestration.sessionAddress"{session_id:Uuid}
     /// Find a structured worker by dispatch:TASK, chat:CHAT or session:SESSION.
     PartyLocation=>"orchestration.partyLocation"{run:Uuid,address:String}
+    /// Open the original worker chat read-only. Text requires a separate grant.
+    PartyOpen => "orchestration.partyOpen" {
+        run:Uuid,
+        /// Use dispatch:TASK, chat:CHAT or session:WORKER_SESSION.
+        address:String,
+        #[arg(long,value_enum)]
+        #[serde(skip_serializing_if="Option::is_none")]
+        part:Option<Part>,
+        /// UTF-8 byte offset returned in page.next.
+        #[arg(long,requires="part")]
+        #[serde(skip_serializing_if="Option::is_none")]
+        offset:Option<usize>,
+    }
     /// Read the original task and coordination instructions for this dispatch.
     Brief=>"orchestration.brief"{run:Uuid,dispatch:Uuid}
     /// List approved handoff workers for the original parent conversation.

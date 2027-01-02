@@ -1,6 +1,6 @@
 # RPC progress by implementation batch
 
-The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **698 (51.2%)** and has **665** without a matching route.
+The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **700 (51.4%)** and has **663** without a matching route.
 
 Each upstream method belongs to one batch. An existing route can still have a smaller scope, a different request shape or additional operator approval requirements. See the [implementation plan](backend-plan.md) for tested outcomes.
 
@@ -11,9 +11,9 @@ Change compares the same upstream catalog at the start of this work (Ruca `e9815
 | Scope | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- |
 | Headless | 606 | 931 | 325 | 65.1% | +81 |
-| Shared | 92 | 414 | 322 | 22.2% | +21 |
+| Shared | 94 | 414 | 320 | 22.7% | +23 |
 | App | 0 | 18 | 18 | 0.0% | +0 |
-| **Total** | 698 | 1363 | 665 | 51.2% | +102 |
+| **Total** | 700 | 1363 | 663 | 51.4% | +104 |
 
 The headless scope covers tasks usable without a GUI. Shared methods coordinate client displays, devices or session state. App methods manage windows and UI actions. Names retained from the earlier catalog keep their [workflow scope](remaining-features.md). The generator assigns a planning scope to each new name and checks for omissions or duplicates. New names still need a separate workflow review.
 
@@ -21,8 +21,8 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 
 | Batch | Area | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Runs, workers and schedules | 66 | 73 | 7 | 90.4% | +28 |
-| 2 | Terminals and worktrees | 54 | 84 | 30 | 64.3% | +6 |
+| 1 | Runs, workers and schedules | 67 | 73 | 6 | 91.8% | +29 |
+| 2 | Terminals and worktrees | 55 | 84 | 29 | 65.5% | +7 |
 | 3 | Native agents and conversation tools | 73 | 102 | 29 | 71.6% | +14 |
 | 4 | Git, projects and files | 151 | 175 | 24 | 86.3% | +23 |
 | 5 | Bot conversations, activity and the sidebar | 73 | 213 | 140 | 34.3% | +13 |
@@ -33,7 +33,7 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | 10 | Desktop windows, layout and settings | 5 | 55 | 50 | 9.1% | +0 |
 | 11 | Browser integration | 2 | 141 | 139 | 1.4% | +2 |
 | 12 | Computer, emulator and speech | 0 | 47 | 47 | 0.0% | +0 |
-|  | **Total** | 698 | 1363 | 665 | 51.2% | +102 |
+|  | **Total** | 700 | 1363 | 663 | 51.4% | +104 |
 
 ## Comparison with the earlier reference
 
@@ -41,15 +41,15 @@ Orca added 209 names and removed 5. Ruca routes 52 of the additions and retains 
 
 | Catalog | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| `d0c61eb25f5b` | 698 | 1363 | 665 | 51.2% |
-| `5340578cddee` | 650 | 1159 | 509 | 56.1% |
+| `d0c61eb25f5b` | 700 | 1363 | 663 | 51.4% |
+| `5340578cddee` | 652 | 1159 | 507 | 56.3% |
 
 The [workflow audit](remaining-features.md) classifies the earlier catalog `5340578cddee`. The following scope counts use that catalog.
 
 | Earlier scope | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
 | Headless | 567 | 783 | 216 | 72.4% |
-| Shared | 83 | 367 | 284 | 22.6% |
+| Shared | 85 | 367 | 282 | 23.2% |
 | App | 0 | 9 | 9 | 0.0% |
 
 ## Outstanding methods
@@ -58,11 +58,11 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 
 ### 1. Runs, workers and schedules
 
-- **orchestration** (7) — `approvalAnswer`, `callerShow`, `partyOpen`, `peerRunCancel`, `reset`, `workerChatTouch`, `workerTerminalUserInput`
+- **orchestration** (6) — `approvalAnswer`, `callerShow`, `peerRunCancel`, `reset`, `workerChatTouch`, `workerTerminalUserInput`
 
 ### 2. Terminals and worktrees
 
-- **terminal** (23) — `adoptOrphans`, `clearBuffer`, `close`, `closeAll`, `closeTab`, `createAgentSession`, `ensureAgentSession`, `focus`, `getAutoRestoreFit`, `getDisplayMode`, `inferCodexQuestionSkip`, `readKittyFile`, `rename`, `restoreFit`, `reveal`, `setAutoRestoreFit`, `setDisplayMode`, `setPaneTitle`, `setViewerColors`, `sleep`, `split`, `subscribeClaudeAgentViews`, `viewClaudeAgent`
+- **terminal** (22) — `adoptOrphans`, `clearBuffer`, `close`, `closeAll`, `closeTab`, `createAgentSession`, `ensureAgentSession`, `focus`, `getAutoRestoreFit`, `getDisplayMode`, `inferCodexQuestionSkip`, `readKittyFile`, `rename`, `reveal`, `setAutoRestoreFit`, `setDisplayMode`, `setPaneTitle`, `setViewerColors`, `sleep`, `split`, `subscribeClaudeAgentViews`, `viewClaudeAgent`
 - **terminalDaemon** (2) — `restartSevered`, `severedStatus`
 - **worktree** (5) — `adoptProvisionedRoot`, `forceDeleteBranch`, `releaseBotHome`, `runApprovedSetup`, `teardownMissingTerminals`
 

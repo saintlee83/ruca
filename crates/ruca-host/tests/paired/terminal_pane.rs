@@ -223,6 +223,139 @@ async fn a_recovered_stream_keeps_its_cursor_while_the_worker_drains_output() ->
     check_final_output(false).await
 }
 
+async fn screen_reply(peer: &mut Peer, subscription: &Value) -> Result<Value> {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let reply = peer.recv().await?;
+            if reply["_keepalive"] != true {
+                assert_eq!(reply["id"], subscription["id"]);
+                return Ok(reply);
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_recovered_screen_tracks_silent_resize_clear_and_exact_final_bytes() -> Result<()> {
+    let f = Fixture::new()?;
+    let _host = f.host(true)?;
+    let mut peer = Peer::open(&f.link).await?;
+    let pane = peer.call(METHOD, f.request()).await?;
+    let subscription = peer
+        .call(
+            "terminal.subscribe",
+            json!({
+                "terminal":f.session.id(),"capabilities":{"recoveryScreen":1}
+            }),
+        )
+        .await?;
+    let first = &subscription["result"];
+    let offset = f.session.screen()?.position;
+    assert_eq!(first["type"], "scrollback");
+    assert_eq!(first["nextOffset"], offset);
+    assert_eq!(pane["result"]["terminal"]["history"]["endByte"], offset);
+    assert_eq!(first["rows"], 24);
+    assert_eq!(first["cols"], 80);
+    assert!(first["serialized"].as_str().unwrap().contains("ready"));
+
+    // Only the local owner changes the actual grid. The child is silent.
+    f.session.resize(36, 114)?;
+    let resized = screen_reply(&mut peer, &subscription).await?;
+    let resized = &resized["result"];
+    assert_eq!(resized["type"], "scrollback");
+    assert_eq!(resized["rows"], 36);
+    assert_eq!(resized["cols"], 114);
+    assert_eq!(resized["nextOffset"], offset);
+    assert!(resized["serialized"].as_str().unwrap().contains("ready"));
+    assert!(f.session.request_clear()?);
+    let cleared = screen_reply(&mut peer, &subscription).await?;
+    assert_eq!(cleared["result"]["type"], "scrollback");
+    assert_eq!(cleared["result"]["nextOffset"], offset);
+    assert_eq!(cleared["result"]["lines"], json!([]));
+    assert!(!cleared["result"].to_string().contains("ready"));
+
+    // The same size must not cause another screen for ordinary output.
+    f.session.resize(36, 114)?;
+    fs::write(f.cwd.join("continue"), "")?;
+    fs::write(f.cwd.join("finish"), "")?;
+    let mut received = Vec::new();
+    loop {
+        let reply = screen_reply(&mut peer, &subscription).await?;
+        let event = &reply["result"];
+        if event["type"] == "end" {
+            break;
+        }
+        assert_eq!(event["type"], "data", "{reply}");
+        assert!(event.get("chunk").is_none());
+        assert_eq!(event["offset"], offset + received.len() as u64);
+        received.extend(STANDARD.decode(event["base64"].as_str().unwrap())?);
+        assert_eq!(event["nextOffset"], offset + received.len() as u64);
+    }
+    assert_eq!(received, f.session.transcript()?);
+    let text = String::from_utf8(received)?;
+    assert_eq!(text.matches("between-connections").count(), 1);
+    assert_eq!(text.matches("final-output").count(), 1);
+    assert!(!text.contains("ready"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_screen_requires_a_local_negotiation_and_rechecks_the_grant() -> Result<()> {
+    let f = Fixture::new()?;
+    let _host = f.host(true)?;
+    let id = f.session.id();
+    let params = json!({"terminal":id,"capabilities":{"recoveryScreen":1}});
+    let mut recovered = Peer::open(&f.link).await?;
+    assert_eq!(recovered.call(METHOD, f.request()).await?["ok"], true);
+    // A different socket and a caller without the capability keep the
+    // original JSON shape even though the terminal has a recovery grant.
+    let mut ordinary = Peer::open(&f.link).await?;
+    let plain = ordinary.call("terminal.subscribe", params.clone()).await?;
+    let legacy = recovered
+        .call("terminal.subscribe", json!({"terminal":id}))
+        .await?;
+    for reply in [plain, legacy] {
+        assert_eq!(reply["result"]["type"], "scrollback");
+        assert!(reply["result"].get("nextOffset").is_none());
+    }
+    drop(ordinary);
+    let offset = f.session.screen()?.position;
+    let raw = recovered.call("terminal.subscribeBytes",json!({
+        "terminal":id,"afterByte":offset,"client":{"id":"raw"},"capabilities":{"recoveryScreen":1}
+    })).await?;
+    assert_eq!(raw["result"], json!({"type":"cursor","offset":offset}));
+    drop(recovered);
+
+    let mut peer = Peer::open(&f.link).await?;
+    assert_eq!(peer.call(METHOD, f.request()).await?["ok"], true);
+    let mut ack = params.clone();
+    ack["capabilities"]["outputAck"] = 1.into();
+    assert_eq!(
+        peer.call("terminal.subscribe", ack).await?["error"]["code"],
+        "unsupported_capability"
+    );
+    // The cursor remains mandatory even when dropping serialized data.
+    let minimum = json!({"type":"scrollback","lines":[],"truncated":true,
+        "rows":24,"cols":80,"nextOffset":offset});
+    let mut limited = params;
+    limited["snapshotByteBudget"] = json!(serde_json::to_vec(&minimum)?.len() - 1);
+    assert_eq!(
+        peer.call("terminal.subscribe", limited.clone()).await?["error"]["code"],
+        "snapshot_too_large"
+    );
+    limited["snapshotByteBudget"] = json!(serde_json::to_vec(&minimum)?.len());
+    let subscription = peer.call("terminal.subscribe", limited).await?;
+    assert_eq!(subscription["result"], minimum);
+    f.store.remove(&f.cwd)?;
+    f.store.add_as(&f.cwd, ProjectKind::Folder)?;
+    f.session.resize(38, 120)?;
+    let revoked = screen_reply(&mut peer, &subscription).await?;
+    assert_eq!(revoked["error"]["code"], "permission_denied");
+    assert!(revoked.get("result").is_none());
+    Ok(())
+}
+
 // Linux can keep a PTY open in a background child after the session
 // leader exits. On macOS that write can fail even when the child ignores HUP.
 #[cfg(target_os = "linux")]

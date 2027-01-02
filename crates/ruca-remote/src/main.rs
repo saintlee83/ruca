@@ -1,5 +1,5 @@
 mod artifact_cli;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use ruca_remote::{
     FileOperation, FileTransfer, Offer, Query, RuntimeRequest, TerminalControl, inspect,
@@ -2075,8 +2075,27 @@ enum Action {
         cols: Option<u16>,
         #[arg(long)]
         restore: bool,
+        /// Return an owner and generation for a guarded terminal-restore-fit.
+        #[arg(long, conflicts_with_all = ["restore", "client_id"])]
+        guarded: bool,
+        /// Stable owner UUID for retrying a guarded resize with --request-id.
+        // Clap waives a required argument when a conflicting option is
+        // present. The owner itself must also exclude both legacy forms.
+        #[arg(long, requires = "guarded", conflicts_with_all = ["restore", "client_id"])]
+        owner: Option<uuid::Uuid>,
         #[arg(long, default_value = "ruca-remote")]
         client_id: String,
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
+    },
+    /// Restore the original grid only if this exact guarded resize still owns it.
+    TerminalRestoreFit {
+        terminal: String,
+        #[arg(long)]
+        owner: uuid::Uuid,
+        #[arg(long)]
+        generation: uuid::Uuid,
+        /// Reuse this UUID on a retry of this restore.
         #[arg(long)]
         request_id: Option<uuid::Uuid>,
     },
@@ -4566,14 +4585,42 @@ async fn run(cli: Cli) -> Result<bool> {
             rows,
             cols,
             client_id,
+            guarded,
+            owner,
             request_id,
             ..
+        } => {
+            let action = if guarded {
+                anyhow::ensure!(
+                    request_id.is_none() || owner.is_some(),
+                    "Supply --owner with --request-id to retry a guarded resize"
+                );
+                let (rows, cols) = rows.zip(cols).context("Supply both --rows and --cols")?;
+                TerminalControl::GuardedFit {
+                    owner: owner.unwrap_or_else(uuid::Uuid::new_v4),
+                    rows,
+                    cols,
+                }
+            } else {
+                TerminalControl::Resize {
+                    client: client_id,
+                    size: rows.zip(cols),
+                }
+            };
+            RuntimeRequest::TerminalControl {
+                terminal,
+                action,
+                request_id,
+            }
+        }
+        Action::TerminalRestoreFit {
+            terminal,
+            owner,
+            generation,
+            request_id,
         } => RuntimeRequest::TerminalControl {
             terminal,
-            action: TerminalControl::Resize {
-                client: client_id,
-                size: rows.zip(cols),
-            },
+            action: TerminalControl::RestoreFit { owner, generation },
             request_id,
         },
         Action::ReadDir {
@@ -5042,6 +5089,115 @@ fn on_cli_stack(check: fn()) {
         .unwrap()
         .join()
         .unwrap()
+}
+
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+#[test]
+fn guarded_fit_cli_keeps_legacy_restore_and_requires_a_complete_selection() {
+    on_cli_stack(|| {
+        let terminal = "11111111-1111-4111-8111-111111111111";
+        let owner = "22222222-2222-4222-8222-222222222222";
+        let generation = "33333333-3333-4333-8333-333333333333";
+        let parse = |command: &str, args: &[&str]| {
+            Cli::try_parse_from(
+                ["ruca-remote", command, terminal]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let resize = "terminal-resize";
+        assert!(matches!(
+            parse(resize, &["--restore"]).unwrap().query,
+            Action::TerminalResize {
+                guarded: false,
+                restore: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(resize, &["--guarded", "--rows", "25", "--cols", "90"])
+                .unwrap()
+                .query,
+            Action::TerminalResize {
+                guarded: true,
+                restore: false,
+                ..
+            }
+        ));
+        let dimensions = ["--rows", "25", "--cols", "90"];
+        assert!(
+            parse(
+                resize,
+                &[
+                    "--restore",
+                    "--client-id",
+                    "viewer",
+                    "--request-id",
+                    generation
+                ]
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                resize,
+                &[&dimensions[..], &["--client-id", "viewer"]].concat()
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                resize,
+                &[
+                    &dimensions[..],
+                    &["--guarded", "--owner", owner, "--request-id", generation]
+                ]
+                .concat()
+            )
+            .is_ok()
+        );
+        for args in [
+            &["--guarded", "--restore"][..],
+            &["--owner", owner, "--restore"],
+            &["--restore", "--owner", owner, "--client-id", "viewer"],
+            &["--restore", "--rows", "25"],
+            &["--guarded", "--cols", "90"],
+            &["--guarded", "--rows", "25"],
+        ] {
+            assert!(parse(resize, args).is_err(), "{args:?}");
+        }
+        for extra in [
+            &["--owner", owner][..],
+            &["--owner", owner, "--client-id", "viewer"],
+            &["--guarded", "--client-id", "viewer"],
+            &["--guarded", "--owner", owner, "--client-id", "viewer"],
+            &["--generation", generation],
+        ] {
+            assert!(
+                parse(resize, &[&dimensions[..], extra].concat()).is_err(),
+                "{extra:?}"
+            );
+        }
+        let restore = "terminal-restore-fit";
+        let args = ["--owner", owner, "--generation", generation];
+        assert!(matches!(
+            parse(restore, &args).unwrap().query,
+            Action::TerminalRestoreFit { .. }
+        ));
+        assert!(parse(restore, &args[..2]).is_err());
+        assert!(parse(restore, &args[2..]).is_err());
+        for extra in [
+            &["--rows", "40"][..],
+            &["--restore"],
+            &["--guarded"],
+            &["--client-id", "viewer"],
+        ] {
+            assert!(
+                parse(restore, &[&args[..], extra].concat()).is_err(),
+                "{extra:?}"
+            );
+        }
+    });
 }
 
 #[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]

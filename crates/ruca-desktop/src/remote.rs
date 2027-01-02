@@ -3,7 +3,9 @@
 mod artifacts;
 mod form;
 mod inspect;
+mod panes;
 mod summary;
+mod workers;
 
 use eframe::egui::{self, RichText};
 use form::{Edit, Form};
@@ -15,7 +17,7 @@ use tokio::sync::oneshot;
 
 enum RowChoice {
     Tab(Form),
-    Artifacts(artifacts::Request),
+    Read(Action),
 }
 
 #[derive(Default)]
@@ -29,6 +31,8 @@ pub struct Remote {
     pending: Option<Pending>,
     reply: Option<Reply>,
     artifacts: Option<artifacts::Reader>,
+    panes: Option<panes::Reader>,
+    workers: Option<workers::Reader>,
     form: Form,
     fields: Uuid,
     route_field: Uuid,
@@ -46,6 +50,8 @@ impl Remote {
     fn choose(&mut self, form: Form) {
         self.form = form;
         self.artifacts = None;
+        self.panes = None;
+        self.workers = None;
         self.return_to_top = true;
         self.editing_connection = false;
         // A different host or action must not inherit text, focus or undo history.
@@ -75,14 +81,14 @@ impl Remote {
         if self.pending.is_some() {
             return;
         }
-        if let Action::Artifacts(request) = &action {
+        if !matches!(action, Action::Panel { .. } | Action::Tidy(_)) {
             self.choose(Form::None);
-            self.artifacts = Some(artifacts::Reader::new(request));
-        } else if matches!(
-            action,
-            Action::Catalog(_) | Action::Accounts | Action::Propose { .. }
-        ) {
-            self.choose(Form::None);
+        }
+        match &action {
+            Action::Artifacts(request) => self.artifacts = Some(artifacts::Reader::new(request)),
+            Action::Panes(request) => self.panes = Some(panes::Reader::new(request)),
+            Action::Workers(request) => self.workers = Some(workers::Reader::new(request)),
+            _ => (),
         }
         if let Some(path) = self.file.as_deref() {
             self.reply = None;
@@ -129,6 +135,11 @@ impl Remote {
         {
             reader.received(*checked);
         }
+        if let Some(reader) = &mut self.workers
+            && let Ok(Display::Workers(view)) = &value
+        {
+            reader.received(view);
+        }
         self.reply = Some(value);
         self.pending = None;
     }
@@ -138,6 +149,12 @@ impl Remote {
             return;
         }
         self.poll();
+        if let Some(Ok(Display::Workers(view))) = &self.reply
+            && !view.current(ctx)
+        {
+            self.reply = Some(Err("This snapshot expired. Refresh to check access again."));
+            self.return_to_top = true;
+        }
         if let Some(reader) = &mut self.artifacts
             && let Some(Ok(Display::Artifacts(content, _))) = &self.reply
             && let (Some(path), Some(key)) = (self.file.as_deref(), self.host_key.as_deref())
@@ -276,6 +293,8 @@ impl Remote {
             && (busy
                 || self.reply.is_some()
                 || self.artifacts.is_some()
+                || self.panes.is_some()
+                || self.workers.is_some()
                 || !matches!(self.form, Form::None));
         let has_form = !matches!(self.form, Form::None);
         if self.host_key.is_some() || detail {
@@ -368,14 +387,25 @@ impl Remote {
                 }
             }
         }
-        if let Some(reader) = &mut self.artifacts {
-            if self.pending.is_none()
-                && let Some(action) = reader.show(ui, self.reply.as_ref())
-            {
-                self.request(action, ui.ctx());
-            }
+        if self.pending.is_some() {
             return;
         }
+        let action = if let Some(reader) = &mut self.artifacts {
+            reader.show(ui, self.reply.as_ref())
+        } else if let Some(reader) = &mut self.panes {
+            reader.show(ui, self.reply.as_ref())
+        } else if let Some(reader) = &mut self.workers {
+            reader.show(ui, self.reply.as_ref())
+        } else {
+            self.show_reply(ui, busy);
+            return;
+        };
+        if let Some(action) = action {
+            self.request(action, ui.ctx());
+        }
+    }
+
+    fn show_reply(&mut self, ui: &mut egui::Ui, busy: bool) {
         match &self.reply {
             Some(Err(error)) => {
                 ui.colored_label(ui.visuals().error_fg_color, *error);
@@ -396,15 +426,35 @@ impl Remote {
                     matches!(kind, Query::Worktrees) && self.host_key.is_some() && !busy;
                 match Self::report(ui, report, worktrees, runtime.as_deref()) {
                     Some(RowChoice::Tab(form)) => self.choose(form),
-                    Some(RowChoice::Artifacts(request)) => {
-                        self.request(Action::Artifacts(request), ui.ctx())
-                    }
+                    Some(RowChoice::Read(action)) => self.request(action, ui.ctx()),
                     None => (),
                 }
             }
-            Some(Ok(Display::Artifacts(..))) => (),
-            None => (),
+            Some(Ok(Display::Artifacts(..) | Display::Panes(_) | Display::Workers(_))) | None => (),
         }
+    }
+
+    fn row_actions(ui: &mut egui::Ui, path: &str, runtime: Option<&str>) -> Option<RowChoice> {
+        if let Some(runtime) = runtime {
+            if ui.button("Workers…").clicked() {
+                return Some(RowChoice::Read(Action::Workers(Box::new(
+                    workers::Request::first(path, runtime),
+                ))));
+            }
+            if ui.button("Terminals…").clicked() {
+                return Some(RowChoice::Read(Action::Panes(Box::new(
+                    panes::Request::first(path, runtime),
+                ))));
+            }
+            if ui.button("Artifacts…").clicked() {
+                return Some(RowChoice::Read(Action::Artifacts(
+                    artifacts::Request::first(path, runtime),
+                )));
+            }
+        }
+        ui.button("Request tab here…")
+            .clicked()
+            .then(|| RowChoice::Tab(Form::for_worktree(path)))
     }
 
     fn report(
@@ -454,19 +504,21 @@ impl Remote {
                         ui.weak("Full path unavailable");
                     } else {
                         ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
-                        if worktrees {
-                            ui.horizontal_wrapped(|ui| {
-                                if let Some(runtime) = runtime
-                                    && ui.button("Artifacts…").clicked()
-                                {
-                                    selected = Some(RowChoice::Artifacts(
-                                        artifacts::Request::first(path, runtime),
-                                    ));
-                                }
-                                if ui.button("Request tab here…").clicked() {
-                                    selected = Some(RowChoice::Tab(Form::for_worktree(path)));
-                                }
+                        if worktrees && ui.available_width() < 480. {
+                            ui.push_id(path, |ui| {
+                                ui.menu_button("Actions…", |ui| {
+                                    if let Some(choice) = Self::row_actions(ui, path, runtime) {
+                                        selected = Some(choice);
+                                        ui.close();
+                                    }
+                                });
                             });
+                        } else if worktrees
+                            && let Some(choice) = ui
+                                .horizontal_wrapped(|ui| Self::row_actions(ui, path, runtime))
+                                .inner
+                        {
+                            selected = Some(choice);
                         }
                     }
                     ui.separator();

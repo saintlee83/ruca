@@ -181,6 +181,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     };
     let followed = watch.is_some() && session.follows_agent()?;
     let has_pictures = session.has_pictures;
+    let mut marks = Marks {
+        resize_epoch: (session.has_resize_epoch && boot.interactive_workspace).then_some(0),
+        ..Marks::default()
+    };
     let db = &mut session.db;
     if db.execute(start, []).map_err(db_err)? != 1 {
         return Err(io::Error::other("session startup cancelled"));
@@ -217,7 +221,6 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     // No write before this, once one has failed.
     let mut hold = Instant::now();
     let mut published = hold;
-    let mut marks = Marks::default();
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -267,7 +270,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 .map_err(db_err)?
         {
             pty.resize(rows, cols)?;
-            size = (rows, cols);
+            marks.resized(&mut size, (rows, cols));
             dirty.store(true, Ordering::Release);
         }
         if viewed {
@@ -382,7 +385,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             }
             if let Some((rows, cols)) = new_size {
                 pty.resize(rows, cols)?;
-                size = (rows, cols);
+                marks.resized(&mut size, (rows, cols));
                 dirty.store(true, Ordering::Release);
             } else {
                 match pty.send(&bytes) {
@@ -599,12 +602,44 @@ fn name_gap(
 /// What was done to the screen on request.
 #[derive(Default)]
 struct Marks {
+    /// Count actual resizes, including a resize back before publication.
+    /// Older journals and non-interactive workers do not track these.
+    resize_epoch: Option<u64>,
     /// Where the input modes were reset and the output was cleared, until that is saved.
     reset_at: Option<u64>,
     cleared_at: Option<u64>,
     /// The number of requests to clear, and at the last clear.
     requested: i64,
     cleared: i64,
+}
+
+impl Marks {
+    fn resized(&mut self, size: &mut (u16, u16), new: (u16, u16)) {
+        if *size != new {
+            *size = new;
+            if let Some(epoch) = &mut self.resize_epoch {
+                *epoch += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn resize_epoch_counts_only_changes_even_when_the_grid_returns_before_publication() {
+    let mut marks = Marks {
+        resize_epoch: Some(0),
+        ..Marks::default()
+    };
+    let mut size = (24, 80);
+    for next in [(24, 80), (10, 20), (10, 20), (24, 80)] {
+        marks.resized(&mut size, next);
+    }
+    assert_eq!(marks.resize_epoch, Some(2));
+    assert_eq!(size, (24, 80));
+    let mut old = Marks::default();
+    old.resized(&mut size, (30, 100));
+    assert_eq!(size, (30, 100));
+    assert_eq!(old.resize_epoch, None);
 }
 
 fn snapshot(
@@ -640,6 +675,10 @@ fn snapshot(
         "UPDATE session SET rows=?,cols=?,screen=?,position=?,error=?,revision=revision+1"
             .to_owned();
     let mut values: Vec<&dyn rusqlite::ToSql> = vec![&rows, &cols, &bytes, &position, &error];
+    if marks.resize_epoch.is_some() {
+        sql += ",resize_epoch=?";
+        values.push(&marks.resize_epoch);
+    }
     // New attachments need the live keyboard state even after the negotiation
     // bytes have fallen out of the journal. Keep it atomic with the grid.
     if flags.is_some() {

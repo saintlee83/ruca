@@ -31,6 +31,34 @@ fn host(
     link: &Path,
     grant: &str,
 ) -> io::Result<Host> {
+    host_with(folder, profile, workspace, link, |cmd| {
+        cmd.arg(grant).arg(workspace);
+    })
+}
+
+pub(in crate::remote) fn pane_host(
+    folder: &Path,
+    profile: &Path,
+    workspace: &Path,
+    link: &Path,
+    terminal: ruca_sessions::Uuid,
+) -> io::Result<impl Drop + use<>> {
+    host_with(folder, profile, workspace, link, |cmd| {
+        cmd.arg("--share-terminals")
+            .arg(workspace)
+            .arg("--allow-terminal-recovery")
+            .arg(workspace)
+            .arg(terminal.to_string());
+    })
+}
+
+fn host_with(
+    folder: &Path,
+    profile: &Path,
+    workspace: &Path,
+    link: &Path,
+    configure: impl FnOnce(&mut Command),
+) -> io::Result<Host> {
     // Run the host from this build only. A missing binary is a test
     // failure, even if an installation is available on the system.
     let exe = std::env::current_exe()?;
@@ -41,8 +69,10 @@ fn host(
         .join("ruca-host");
     assert!(binary.symlink_metadata()?.is_file());
     assert!(profile.starts_with(folder) && workspace.starts_with(folder));
+    let mut command = Command::new(binary);
+    configure(&mut command);
     let mut server = Host(
-        Command::new(binary)
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -57,8 +87,6 @@ fn host(
             .arg(folder.join("host.db"))
             .arg("--pairing-file")
             .arg(link)
-            .arg(grant)
-            .arg(workspace)
             .spawn()?,
     );
     let deadline = Instant::now() + WAIT;
@@ -100,6 +128,110 @@ fn until<T>(
         owner.run_steps(1);
         client.run_steps(1);
     }
+}
+
+#[test]
+#[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
+fn worker_chat_opens_only_the_approved_original_turn() -> io::Result<()> {
+    use ruca_sessions::{
+        Uuid,
+        chat::{Provider, bots::Role, runs::Plan},
+    };
+    use rusqlite::{Connection, params};
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path().canonicalize()?;
+    let profile = folder.join("profile");
+    let root = folder.join("workspace");
+    std::fs::create_dir(&root)?;
+    ruca_workspace::Store::new(profile.clone())
+        .add_as(&root, ruca_workspace::ProjectKind::Folder)?;
+    let sessions = ruca_sessions::Store::at(&profile)?;
+    let chats = sessions.chats()?;
+    let bot = chats.register_bot(
+        &root,
+        Provider::Claude,
+        Role {
+            name: "Local worker".into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        },
+    )?;
+    chats.save_prompt(bot, "check", "Original request")?;
+    let (run, task, session) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let runs = chats.runs(&root)?;
+    runs.create(run, "Review sample")?;
+    runs.add_task(
+        run,
+        Plan {
+            id: task,
+            bot,
+            saved: "check".into(),
+            parent: None,
+            requires: vec![],
+        },
+    )?;
+    // Seed a completed worker without starting a provider or a terminal.
+    let chat = chats.create(&root, Provider::Claude)?.to_string();
+    let db = Connection::open(profile.join("sessions/chats.sqlite3")).map_err(io::Error::other)?;
+    let seed = || -> rusqlite::Result<()> {
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO bot_work(chat,bot,title,created) VALUES(?,?,'check',1)",
+            params![chat, bot.to_string()],
+        )?;
+        tx.execute("INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'Original request','queued',1)",
+            params![chat,session.to_string()])?;
+        let turn = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO run_workers(task,chat,turn,created) VALUES(?,?,?,1)",
+            params![task.to_string(), chat, turn],
+        )?;
+        tx.execute("UPDATE turns SET answer='Original answer',state='completed',finished=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE number=?",[turn])?;
+        tx.commit()
+    };
+    seed().map_err(io::Error::other)?;
+    let link = folder.join("pairing");
+    let _host = host_with(&folder, &profile, &root, &link, |cmd| {
+        cmd.arg("--share-runs")
+            .arg(&root)
+            .arg("--share-run-transcript")
+            .arg(format!("{run}:{task}"));
+    })?;
+    let mut client = remote_window();
+    client.state_mut().destination(link, None);
+    client.run_steps(4);
+    let read = |client: &mut Window, label: &str| {
+        press(client, label);
+        let end = Instant::now() + WAIT;
+        while client.state().pending.is_some() {
+            assert!(Instant::now() < end, "Waiting for {label}");
+            std::thread::sleep(Duration::from_millis(15));
+            client.run_steps(1);
+        }
+        client.run_steps(4);
+    };
+    for label in ["Worktrees", "Workers…", "View workers", "Open chat"] {
+        read(&mut client, label);
+    }
+    client.get_by_label(&chat);
+    assert!(client.query_by_label("Original request").is_none());
+    assert!(client.query_by_label("Original answer").is_none());
+    read(&mut client, "Original message");
+    client.get_by_label("Original request");
+    read(&mut client, "View result");
+    client.get_by_label("Original answer");
+    assert_eq!(
+        runs.worker_dock(run, None, 8)?["rows"][0]["acknowledged"],
+        false
+    );
+    assert!(sessions.list()?.is_empty());
+    runs.worker_release(run, task)?;
+    read(&mut client, "Refresh");
+    client.get_by_label_contains("no longer has an open chat");
+    assert!(client.query_by_label("Original answer").is_none());
+    Ok(())
 }
 
 #[test]

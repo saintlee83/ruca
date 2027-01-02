@@ -6,7 +6,10 @@ use crate::{
 };
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ruca_sessions::{Session as Terminal, State};
+use ruca_sessions::{
+    Session as Terminal, Snapshot, State,
+    terminal_recovery::{ScreenChange, ScreenCursor},
+};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
@@ -15,7 +18,7 @@ const UNAVAILABLE: Fault = (
     "terminal_unavailable",
     "Could not read the terminal journal",
 );
-const PAGE: usize = 32 * 1024;
+pub(super) const PAGE: usize = 32 * 1024;
 
 /// What follows `after`: the position and the last clear that the page before ended with.
 pub(super) fn page(
@@ -30,25 +33,7 @@ pub(super) fn page(
         let (start, bytes, end) = session.output_page(after, PAGE).map_err(|_| UNAVAILABLE)?;
         // What was cleared is dropped on the other side, too, with a new screen.
         if start == after && now == cleared {
-            let final_page = !running && after.saturating_add(bytes.len() as u64) >= end;
-            let mut used = bytes.len();
-            // Incomplete UTF-8 at a read boundary is consumed with the next journal page.
-            if !final_page {
-                for i in bytes.len().saturating_sub(3)..bytes.len() {
-                    if bytes[i] >= 0xc2
-                        && std::str::from_utf8(&bytes[i..])
-                            .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
-                    {
-                        used = i;
-                        break;
-                    }
-                }
-            }
-            let event = (used > 0)
-                .then(|| json!({"type":"data","chunk":String::from_utf8_lossy(&bytes[..used])}));
-            return Ok(
-                json!({"position":after+used as u64,"cleared":cleared,"event":event,"end":final_page}),
-            );
+            return Ok(data(after, cleared, &bytes, end, running));
         }
     }
     let screen = session.screen().map_err(|_| UNAVAILABLE)?;
@@ -57,10 +42,40 @@ pub(super) fn page(
     let (retained, bytes) = session
         .output_between(start, screen.position)
         .map_err(|_| UNAVAILABLE)?;
-    let text = ruca_sessions::plain_transcript(&bytes);
+    Ok(scrollback(screen, retained, &bytes, after.is_some()))
+}
+
+fn data(after: u64, cleared: u64, bytes: &[u8], end: u64, running: bool) -> Value {
+    let final_page = !running && after.saturating_add(bytes.len() as u64) >= end;
+    // Incomplete UTF-8 at a read boundary is consumed with the next journal page.
+    let used = if final_page {
+        bytes.len()
+    } else {
+        complete_end(bytes)
+    };
+    let event =
+        (used > 0).then(|| json!({"type":"data","chunk":String::from_utf8_lossy(&bytes[..used])}));
+    json!({"position":after+used as u64,"cleared":cleared,"event":event,"end":final_page})
+}
+
+fn complete_end(bytes: &[u8]) -> usize {
+    for i in bytes.len().saturating_sub(3)..bytes.len() {
+        if bytes[i] >= 0xc2
+            && std::str::from_utf8(&bytes[i..])
+                .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+        {
+            return i;
+        }
+    }
+    bytes.len()
+}
+
+fn scrollback(screen: Snapshot, retained: u64, bytes: &[u8], reset: bool) -> Value {
+    let cleared = screen.cleared_at.unwrap_or(0);
+    let text = ruca_sessions::plain_transcript(bytes);
     let mut lines: Vec<_> = text.lines().rev().take(120).collect();
     lines.reverse();
-    let mut event = json!({"type":"scrollback","lines":lines,"truncated":retained>cleared || text.lines().count()>120 || after.is_some(),"rows":screen.rows,"cols":screen.cols});
+    let mut event = json!({"type":"scrollback","lines":lines,"truncated":retained>cleared || text.lines().count()>120 || reset,"rows":screen.rows,"cols":screen.cols});
     if screen.revision > 0
         && let Ok(mut text) = String::from_utf8(screen.bytes)
     {
@@ -71,7 +86,43 @@ pub(super) fn page(
             event["serialized"] = json!(text);
         }
     }
-    Ok(json!({"position":screen.position,"cleared":cleared,"event":event,"end":false}))
+    json!({"position":screen.position,"cleared":cleared,"event":event,"end":false})
+}
+
+/// Only for a negotiated, already recovered screen. The snapshot already
+/// covers any incomplete character, so its prefix is never sent as data.
+pub(super) fn recovered_page(change: ScreenChange) -> Value {
+    match change {
+        ScreenChange::Scrollback {
+            screen,
+            first,
+            bytes,
+            reset,
+        } => {
+            let next = screen.position;
+            let (complete, prefix) = bytes.split_at(complete_end(&bytes));
+            let mut result = scrollback(screen, first, complete, reset);
+            result["event"]["nextOffset"] = json!(next);
+            if !prefix.is_empty() {
+                result["event"]["utf8Prefix"] = json!(STANDARD.encode(prefix));
+            }
+            result
+        }
+        ScreenChange::Data {
+            offset,
+            bytes,
+            end,
+            running,
+        } => {
+            let next = offset + bytes.len() as u64;
+            let event = (!bytes.is_empty()).then(|| {
+                json!({
+                    "type":"data","offset":offset,"nextOffset":next,"base64":STANDARD.encode(bytes)
+                })
+            });
+            json!({"position":next,"event":event,"end":!running && next==end})
+        }
+    }
 }
 
 /// A formatted screen without the targets of its links, which can be longer than its text.
@@ -116,6 +167,8 @@ struct Slot {
     cleared: u64,
     budget: Option<usize>,
     byte_stream: bool,
+    /// Only a screen negotiated after recovery follows size changes.
+    recovery_screen: Option<ScreenCursor>,
     acknowledged: bool,
     token: Option<String>,
     outstanding: usize,
@@ -209,12 +262,22 @@ impl Streams {
             } else {
                 None
             };
+            let recovery_screen =
+                (!byte_stream && self.recovered.contains(&terminal) && caps["recoveryScreen"] == 1)
+                    .then(ScreenCursor::default);
+            if recovery_screen.is_some() && caps["outputAck"] == 1 {
+                return Err((
+                    "unsupported_capability",
+                    "Recovery screens do not support output acknowledgements",
+                ));
+            }
             Ok(Slot {
                 request: id.to_owned(),
                 key,
                 terminal,
                 position,
                 cleared: 0,
+                recovery_screen,
                 byte_stream,
                 acknowledged: false,
                 token: (!byte_stream && caps["outputAck"] == 1)
@@ -314,38 +377,42 @@ impl Streams {
             let terminal = slot.terminal.clone();
             let recovered = self.recovered.contains(&terminal);
             let (bytes, position, cleared) = (slot.byte_stream, slot.position, slot.cleared);
+            let mut screen = slot.recovery_screen;
             let worker = Arc::clone(host);
-            let result = tokio::task::spawn_blocking(move || {
-                if recovered {
-                    return worker.terminal_panes.page(
+            let (result, screen) = tokio::task::spawn_blocking(move || {
+                let result = if recovered {
+                    worker.terminal_panes.page(
                         &worker.store,
                         &terminal,
                         bytes,
                         position,
                         cleared,
-                    );
-                }
-                let method = if bytes {
-                    "terminal.subscribeBytes"
+                        screen.as_mut(),
+                    )
                 } else {
-                    "terminal.subscribe"
+                    let method = if bytes {
+                        "terminal.subscribeBytes"
+                    } else {
+                        "terminal.subscribe"
+                    };
+                    let params = json!({"terminal":terminal,"position":position,"cleared":cleared});
+                    terminals::query(
+                        &worker.terminals,
+                        &worker.terminal_controls,
+                        &worker.store,
+                        method,
+                        &params,
+                        "",
+                    )
+                    .map(Some)
                 };
-                let params = json!({"terminal":terminal,"position":position,"cleared":cleared});
-                terminals::query(
-                    &worker.terminals,
-                    &worker.terminal_controls,
-                    &worker.store,
-                    method,
-                    &params,
-                    "",
-                )
-                .map(Some)
+                (result, screen)
             })
             .await?;
             match result {
                 Ok(None) => {
-                    // The original worker is still committing the final PTY
-                    // output. Retry this slot without advancing its cursor.
+                    // No new screen yet, or the worker is still draining.
+                    // Retry without advancing the cursor.
                     i += 1;
                     continue;
                 }
@@ -372,16 +439,18 @@ impl Streams {
                         .await?;
                         slot.acknowledged = true;
                     }
-                    slot.position = Some(pos);
-                    slot.cleared = result["cleared"].as_u64().unwrap_or(0);
                     let mut event = result["event"].take();
                     if event["type"] == "scrollback"
                         && let Some(budget) = slot.budget
                     {
                         if serde_json::to_vec(&event)?.len() > budget {
                             event.as_object_mut().unwrap().remove("serialized");
-                            event["lines"] = json!([]);
                             event["truncated"] = true.into();
+                            if slot.recovery_screen.is_none()
+                                || serde_json::to_vec(&event)?.len() > budget
+                            {
+                                event["lines"] = json!([]);
+                            }
                         }
                         if serde_json::to_vec(&event)?.len() > budget {
                             let fault = json!({"id":slot.request,"ok":false,"_meta":{"runtimeId":host.id},"error":{"code":"snapshot_too_large","message":"Snapshot budget is too small"}});
@@ -398,6 +467,9 @@ impl Streams {
                     if !event.is_null() {
                         emit(ws, channel, &host.id, &slot.request, event).await?;
                     }
+                    slot.position = Some(pos);
+                    slot.cleared = result["cleared"].as_u64().unwrap_or(0);
+                    slot.recovery_screen = screen;
                     if result["end"] != true {
                         i += 1;
                         continue;
@@ -418,6 +490,65 @@ impl Streams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recovery_prefix_is_counted_once_and_data_keeps_every_original_byte() {
+        for split in 1..=3 {
+            let character = "🙂".as_bytes();
+            let mut bytes = b"ok".to_vec();
+            bytes.extend_from_slice(&character[..split]);
+            let offset = 10 + bytes.len() as u64;
+            let page = recovered_page(ScreenChange::Scrollback {
+                screen: Snapshot {
+                    revision: 1,
+                    position: offset,
+                    reset_at: None,
+                    cleared_at: Some(10),
+                    keyboard_flags: None,
+                    cell: None,
+                    rows: 24,
+                    cols: 80,
+                    bytes: b"ok".to_vec(),
+                },
+                first: 10,
+                bytes,
+                reset: false,
+            });
+            let event = &page["event"];
+            assert_eq!(event["lines"], json!(["ok"]));
+            assert_eq!(event["nextOffset"], offset);
+            assert_eq!(event["utf8Prefix"], STANDARD.encode(&character[..split]));
+            let mut tail = character[split..].to_vec();
+            // Invalid and incomplete bytes still advance the raw cursor.
+            tail.extend_from_slice(&[0xff, 0xe2]);
+            let end = offset + tail.len() as u64;
+            let page = recovered_page(ScreenChange::Data {
+                offset,
+                bytes: tail.clone(),
+                end,
+                running: true,
+            });
+            assert_eq!(
+                page["event"],
+                json!({"type":"data","base64":STANDARD.encode(tail),
+                "offset":offset,"nextOffset":end})
+            );
+            assert_eq!(page["position"], end);
+            assert_eq!(page["end"], false);
+            let closed = recovered_page(ScreenChange::Data {
+                offset: end,
+                bytes: vec![],
+                end,
+                running: false,
+            });
+            assert!(closed["event"].is_null());
+            assert_eq!(closed["end"], true);
+        }
+        // The old JSON stream still defers an incomplete code point.
+        let legacy = data(10, 0, b"ok\xe2", 13, true);
+        assert_eq!(legacy["event"], json!({"type":"data","chunk":"ok"}));
+        assert_eq!(legacy["position"], 12);
+    }
 
     #[test]
     fn a_screen_without_its_links_has_the_same_text_and_colors() {

@@ -69,12 +69,15 @@ ruca-session run party-location "$RUN" "dispatch:$TASK"
 | `--share-run-mail WORKTREE RUN` | Read that coordinator mailbox. |
 | `--answer-run-mail WORKTREE RUN` | Read, acknowledge and reply as that run's coordinator. |
 | `--ask-run-mail WORKTREE RUN TASK` | Ask and retrieve answers from that exact worker session. |
-| `--share-runs WORKTREE` | Inspect run metadata and resolve active worker locations. |
+| `--share-runs WORKTREE` | Inspect run metadata and open the original worker chat details. |
+| `--share-run-output WORKTREE` | Read worker answers across the workspace. The original prompt needs its own transcript grant. |
 | `--share-run-transcript RUN:TASK` | Add to a run-workspace grant to read one original launch brief, prompt and answer. Viewing the brief does not record delivery to the worker. |
 | `--keep-run-workers WORKTREE` | Change `worker-keep-open SESSION --keep true` or `--keep false`. User protection prevents a coordinator from stopping or releasing the protected worker. |
 | `--manage-run-workers WORKTREE` | Retain, release or abandon a worker by run and dispatch ID. Release removes its live address and dock entry, preserving the original output. Abandonment revokes coordination and cannot satisfy a dependency. |
 
 The paired forms are `remote run-mail --worktree "$WORKTREE" --run "$RUN" check --peek` and `remote run --worktree "$WORKTREE" worker-retain "$RUN" "$TASK"`. Use `worker-auto-close SESSION` to inspect the deadline. Completed or failed workers ordinarily leave the dock after a two-minute grace period on the next reconciliation.
+
+To [open an original worker chat](../crates/ruca-host/README.md#open-a-structured-worker-chat), use **Remote runtime → Worktrees → Workers… → View workers → Open chat** or run `remote run --worktree "$WORKTREE" party-open "$RUN" "dispatch:$TASK"`. Check `location.sessionId` for the conversation and `location.workerSessionId` for the worker. Add `--part answer` for an authorized completed result. Reading it does not acknowledge it.
 
 ## Exchange replies between two hosts
 
@@ -287,6 +290,7 @@ remote agent-activity --worktree "$WORKTREE" orchestration
 `marks --epoch EPOCH --since-revision REV` can return a delta for the previous revision. Honor a reset by replacing the client snapshot. `mark --patch JSON` applies a validated batch atomically. Unknown panes or stale turn identities invalidate the update.
 
 - `--inspect-terminal-recovery WORKTREE TERMINAL` permits `remote terminal-recovery WORKTREE TERMINAL`. The owner command is `ruca-session terminal-recovery --worktree WORKTREE TERMINAL`. The result describes recoverable ranges and liveness without disclosing output or replaying commands.
+- With `--control-terminals WORKTREE`, use `remote terminal-resize "$TERMINAL" --rows 35 --cols 110 --guarded`. Save the two UUIDs from `result.terminal` for `remote terminal-restore-fit "$TERMINAL" --owner "$OWNER" --generation "$GENERATION"`. An outdated fit leaves the newer grid in place. [Guarded terminal sizes and retries](../crates/ruca-host/README.md#restore-a-specific-terminal-size)
 - For [read-only pane recovery](../crates/ruca-host/README.md#reconnect-to-an-approved-terminal-pane), select a terminal with `--allow-terminal-recovery WORKTREE TERMINAL` in a worktree already shared for terminal output. Use `remote terminal-recover-pane "$WORKTREE_ID" "$TERMINAL" --follow` with the original `worktreeId` from `terminal-show`. Check the first event's `terminal.connected` before treating output as live. A lost worker can supply only the saved recording.
 - `--sleep-worktree WORKTREE` with one or more `--sleep-worktree-chat CHAT` grants permits a preview of idle personal chats. Run `remote worktree-sleep WORKTREE --mark-chats-asleep`, review the exact selection, then repeat with `--approval UUID` to apply or add `--cancel` to discard. An approval belongs to that running host. Use `ruca-session chat sleeping` and `ruca-session chat wake CHAT` to restore visibility. Wake retains history.
 - `--share-host-diagnostics --diagnose-workspace WORKTREE` enables `remote agent-models codex --worktree-id ID` for an installed, enabled local agent. The host returns built-in model options, including supported Codex effort levels. This does not query a live provider account. Prefix a folder ID with `folder:`.

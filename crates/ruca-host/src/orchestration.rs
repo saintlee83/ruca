@@ -3,6 +3,7 @@
 mod coordinator;
 pub(crate) mod federation;
 mod handoffs;
+mod party;
 use crate::{
     chat_store::Pinned,
     executable::Executable,
@@ -109,6 +110,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "orchestration.requestShow"
             | "orchestration.sessionAddress"
             | "orchestration.partyLocation"
+            | "orchestration.partyOpen"
             | "orchestration.brief"
             | "orchestration.sessionWorkers"
             | "orchestration.workerTranscript"
@@ -297,6 +299,7 @@ impl Grants {
             json!(CAPABILITY),
             json!(ruca_remote::orchestration::LIFECYCLE),
             json!(ruca_remote::orchestration::LOCATION),
+            json!(ruca_remote::orchestration::PARTY_OPEN),
         ];
         if self.handoffs.enabled() {
             caps.push(json!(ruca_remote::orchestration::HANDOFF));
@@ -375,6 +378,7 @@ impl Grants {
             List { .. }
             | SessionAddress { .. }
             | PartyLocation { .. }
+            | PartyOpen { .. }
             | Current {}
             | Show { .. }
             | CoordinatorStatus { .. }
@@ -473,6 +477,16 @@ impl Grants {
                 }
                 result
             }
+            PartyOpen {
+                run,
+                address,
+                part,
+                offset,
+            } => {
+                let reply = self.open_party(scope, &runs, run, &address, part, offset)?;
+                scope.grant.active(store)?;
+                reply
+            }
             other => execute(&chats, runs, other, worker).map_err(failure)?,
         };
         if serde_json::to_vec(&value).map_err(|_| UNAVAILABLE)?.len() > 3 * 1024 * 1024 {
@@ -497,10 +511,14 @@ fn gate_card(detail: gates::Detail) -> Value {
 }
 
 fn text_page(text: &str, offset: usize) -> io::Result<Value> {
+    page_with_limit(text, offset, 64 * 1024)
+}
+
+fn page_with_limit(text: &str, offset: usize, limit: usize) -> io::Result<Value> {
     if !text.is_char_boundary(offset) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let end = text.floor_char_boundary(offset.saturating_add(64 * 1024));
+    let end = text.floor_char_boundary(offset.saturating_add(limit));
     Ok(json!({"text":&text[offset..end],"offset":offset,"next":end,"more":end<text.len()}))
 }
 
@@ -514,7 +532,8 @@ fn execute(chats: &Chats, runs: Runs<'_>, cmd: Command, worker: &Path) -> io::Re
         | Outcome { .. }
         | Transcript { .. }
         | Brief { .. }
-        | PartyLocation { .. } => return Err(invalid()),
+        | PartyLocation { .. }
+        | PartyOpen { .. } => return Err(invalid()),
         SessionAddress { session_id } => {
             json!({"conversationId":runs.session_address(session_id)?})
         }
