@@ -2,6 +2,9 @@ use super::{peer::Peer, *};
 use ruca_transport::offer::ParsedOffer;
 use serde_json::json;
 
+#[path = "clone_target/cancellable.rs"]
+mod cancellable;
+
 #[tokio::test]
 async fn destination_preflight_pins_parent_and_preserves_original_conflict_shapes() -> Result<()> {
     let owner = tempdir()?;

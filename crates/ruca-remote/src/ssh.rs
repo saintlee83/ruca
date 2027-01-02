@@ -191,11 +191,23 @@ pub async fn import_group(
 }
 
 pub(crate) async fn connect(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
-    forward(alias, offer, false).await
+    forward(alias, offer, false, false).await
 }
 
-async fn forward(alias: &str, offer: Offer, diagnose: bool) -> Result<Connection<Tunnel>> {
+pub(crate) async fn interruptible(alias: &str, offer: Offer) -> Result<Connection<Tunnel>> {
+    forward(alias, offer, false, true).await
+}
+
+async fn forward(
+    alias: &str,
+    offer: Offer,
+    diagnose: bool,
+    interruptible: bool,
+) -> Result<Connection<Tunnel>> {
     let (mut ssh, alias) = command(alias)?;
+    if interruptible {
+        stdio_tunnel::own_process_group(&mut ssh);
+    }
     let target = stdio_tunnel::loopback_target(&offer)?;
     let report = diagnose && auth::configure(&mut ssh).await;
     ssh.args(["-W", &target, "--", &alias]);
@@ -222,7 +234,7 @@ pub enum Inventory<T> {
 
 impl RuntimeSession {
     pub async fn open(address: &str, offer: Offer) -> Result<Self> {
-        Ok(Self(forward(address, offer, true).await?))
+        Ok(Self(forward(address, offer, true, false).await?))
     }
 
     /// Request only names and directory flags from the pinned destination runtime.

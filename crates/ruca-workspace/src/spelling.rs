@@ -78,7 +78,7 @@ fn folded(name: &str) -> String {
     upper.flat_map(char::to_lowercase).nfd().collect()
 }
 
-fn key(path: &Path) -> String {
+pub(crate) fn key(path: &Path) -> String {
     let names: Vec<_> = path.iter().map(|n| folded(&n.to_string_lossy())).collect();
     names.join("/")
 }

@@ -324,7 +324,7 @@ fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
 }
 
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 8;
+pub(crate) const CHAT_SCHEMA_VERSION: i64 = 8;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))

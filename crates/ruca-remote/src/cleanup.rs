@@ -7,6 +7,8 @@ mod stream;
 pub use stream::stream;
 pub const SCANS: &str = "ruca.cleanup.scans.v1";
 pub const CHAT_HISTORY_USAGE: &str = "ruca.cleanup.chatHistoryUsage.v1";
+pub const OLD_CHATS: &str = "ruca.cleanup.oldChats";
+pub const OLD_CHAT_INVENTORY: &str = "ruca.cleanup.old-chat-inventory.v1";
 pub const ARCHIVE: &str = "ruca.cleanup.archive.v1";
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};

@@ -10,6 +10,16 @@ The Linux packages put these programs in `/usr/bin`. In the macOS app and an App
 
 Replace the uppercase variables with values returned by the CLI. Use the registered absolute worktree path for `$WORKTREE`. Each retry uses its original request UUID. Each new action gets a fresh UUID. A mobile invitation does not grant these operations.
 
+## Cancel an approved clone
+
+After the owner [approves the exact source and destination](../crates/ruca-host/README.md#clone-into-an-approved-directory), use the approved directory name in place of `tools`.
+
+```sh
+remote repo-clone --cancellable --url "$SOURCE" --destination "$PARENT" --folder-name tools
+```
+
+Press **Ctrl+C** once in the same terminal. Wait for `cancelled` before starting a new attempt. If `cloned` wins the race, keep the returned project ID. If confirmation is lost, check the destination on the host before retrying. Each attempt gets a fresh operation ID. [Stop and retry behavior](../crates/ruca-host/README.md#stop-a-clone-before-publication)
+
 ## Run dependent tasks
 
 Start with saved tasks on bots in one worktree. Review their instructions locally before allowing a client to start the run. A review includes the bot role and the memory used to prepare its prompt. Keep it private.
@@ -304,6 +314,7 @@ remote agent-activity --worktree "$WORKTREE" orchestration
 | `--share-workspace-space WORKTREE` | `remote workspace-space analyze` or `stream --scan-id ID` | Read-only measurement, per-worktree progress and completion. Examine exclusions and skipped entries before relying on totals. |
 | `--share-cleanup-worktree WORKTREE` | `remote cleanup-scan-stream --all` and `remote cleanup-cached` | Read-only cleanup candidates. Cached full scans recheck current evidence and may cost as much as a new scan. Archive execution still requires its own permission and fresh review. |
 | `--share-chat-history-usage` | `remote cleanup-chat-history-usage` | Logical bytes of the shared SQLite chat database and WAL, including bot, run, automation and imported history. Reclaimable space cannot be inferred from this number. |
+| `--share-old-chat-inventory` | `remote cleanup-old-chats` | Counts of unregistered, protected and unknown personal chats across the host profile. Only the owner’s local `ruca cleanup old-chats` report includes reasons and managed location hints. |
 
 The storage scan uses allocated blocks on Unix and logical lengths on Windows. It skips Git administration data, other registered workspaces, links and private directories. The host keeps one name-free summary for up to five minutes. A large stream returns `result-ready` with an analysis ID. Fetch `workspace-space page --analysis-id ID` and use both returned offsets on subsequent pages. Live pages expire after two minutes of inactivity or after the last page. `workspace-space cancel` can cancel only scans on its own open connection. Starting a new CLI process cannot cancel another client's scans.
 

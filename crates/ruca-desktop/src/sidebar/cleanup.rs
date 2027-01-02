@@ -11,6 +11,7 @@ use ruca_workspace::lineage::cleanup::{Evidence, Landed, Size};
 use std::sync::Arc;
 
 mod earlier;
+mod old_chats;
 mod run;
 mod scan;
 use run::{Chosen, Confirm, Run, State};
@@ -230,6 +231,7 @@ impl Pick {
 pub(crate) struct Cleanup {
     open: bool,
     earlier: Option<earlier::Output>,
+    inventory: Option<old_chats::View>,
     pick: Option<Pick>,
     confirm: Option<Confirm>,
     run: Option<Run>,
@@ -307,6 +309,8 @@ impl Cleanup {
 
 /// What a click in the dialog asks for.
 enum Asked {
+    ShowChats,
+    BackChats,
     ShowOutput,
     BackOutput,
     DeleteOutput,
@@ -401,6 +405,10 @@ impl Desktop {
             Some(Asked::Done) => self.cleanup = Cleanup::default(),
             Some(Asked::Branch(path)) => self.ask_about_branch(path),
             Some(Asked::Refresh) => self.scan_cleanup(ctx, None),
+            Some(Asked::ShowChats) => {
+                self.cleanup.inventory = Some(old_chats::View::read(ctx, self));
+            }
+            Some(Asked::BackChats) => self.cleanup.inventory = None,
             Some(Asked::ShowOutput) => {
                 self.cleanup.earlier = Some(earlier::Output::read(ctx, self))
             }
@@ -615,7 +623,9 @@ impl Desktop {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 // What the fixed parts leave of Orca's 720 points.
                 let height = (screen.height() * 0.9).min(720.0) - 40.0;
-                asked = if let Some(output) = &mut self.cleanup.earlier {
+                asked = if let Some(view) = &mut self.cleanup.inventory {
+                    view.show(ui, height)
+                } else if let Some(output) = &mut self.cleanup.earlier {
                     output.show(ui, height)
                 } else if let Some(run) = &self.cleanup.run {
                     run_step(ui, run, height)
@@ -628,6 +638,9 @@ impl Desktop {
                 };
             });
         if asked.is_none() && modal.should_close() {
+            if self.cleanup.inventory.is_some() {
+                return Some(Asked::BackChats);
+            }
             if self.cleanup.earlier.is_some() {
                 return Some(Asked::BackOutput);
             }
@@ -707,6 +720,9 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
             }
         },
     );
+    if pick.only.is_none() && ui.link("Check saved personal chats…").clicked() {
+        asked = Some(Asked::ShowChats);
+    }
     if pick.only.is_none()
         && ui
             .link("Review saved output from missing workspaces…")

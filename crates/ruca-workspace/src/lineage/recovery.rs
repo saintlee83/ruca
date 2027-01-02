@@ -122,6 +122,11 @@ fn locate(pin: &Checkout, dir: &Dir, name: &str, part: Part) -> io::Result<bool>
     }
 }
 impl Recovery {
+    /// The original name stays reserved even after a successful detach.
+    pub(crate) fn working(&self) -> &Path {
+        &self.working
+    }
+
     pub fn new(
         p: &Project,
         working: &Path,

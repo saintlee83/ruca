@@ -15,6 +15,85 @@ use std::{
 
 const WAIT: Duration = Duration::from_secs(60);
 
+#[test]
+#[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
+fn a_reviewed_clone_reaches_only_the_selected_local_destination() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path().canonicalize()?;
+    let profile = folder.join("profile");
+    let source = folder.join("source");
+    let parent = folder.join("projects");
+    for dir in [&profile, &source, &parent] {
+        std::fs::create_dir(dir)?;
+    }
+    std::fs::write(source.join("notes"), "one local copy")?;
+    for args in [
+        &["init", "-q", "--template=", "-b", "main"][..],
+        &["add", "notes"],
+        &["commit", "-qm", "initial"],
+    ] {
+        let result = Command::new("git")
+            .current_dir(&source)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", folder.join("empty"))
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=example@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()?;
+        assert!(result.status.success(), "{result:?}");
+    }
+    let target = parent.join("approved");
+    let link = folder.join("pairing");
+    let _host = host_with(&folder, &profile, &source, &link, |cmd| {
+        cmd.arg("--allow-clone-repo")
+            .arg(&source)
+            .arg(&parent)
+            .arg("approved");
+    })?;
+    let mut h = remote_window();
+    h.state_mut().destination(link, None);
+    h.run_steps(4);
+    let request = |h: &mut Window, label: &str| {
+        press(h, label);
+        let end = Instant::now() + WAIT;
+        while h.state().pending.is_some() {
+            assert!(Instant::now() < end, "No reply for {label}");
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        h.run_steps(4);
+    };
+    request(&mut h, "Status");
+    press(&mut h, "Clone project…");
+    fill(&mut h, "Repository source", source.to_str().unwrap());
+    fill(&mut h, "Destination parent", parent.to_str().unwrap());
+    fill(&mut h, "New folder name", "approved");
+    request(&mut h, "Review clone");
+    h.get_by_label("approved");
+    assert!(!target.exists());
+    request(&mut h, "Clone on this host");
+    h.get_by_label("Project registered on host");
+    assert_eq!(
+        std::fs::read_to_string(target.join("notes"))?,
+        "one local copy"
+    );
+    assert_eq!(
+        ruca_workspace::Store::new(profile).get(&target)?.path,
+        target
+    );
+    Ok(())
+}
+
 struct Host(Child);
 
 impl Drop for Host {

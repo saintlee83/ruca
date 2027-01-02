@@ -372,11 +372,66 @@ impl Grant {
     }
 }
 
+/// Independent opt-in. Reuse the profile, database and WAL pins, never
+/// the authority to return actual disk usage. Do not queue concurrent scans.
+pub(super) struct OldChats {
+    grant: Grant,
+    scanning: Mutex<()>,
+}
+
+impl OldChats {
+    pub(super) fn open(path: &Path, enabled: bool) -> anyhow::Result<Self> {
+        Ok(Self {
+            grant: Grant::open(path, enabled)?,
+            scanning: Mutex::new(()),
+        })
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.grant.enabled()
+    }
+
+    pub(super) fn query(&self, params: &Value) -> Result<Value, Fault> {
+        let _scan = self.scanning.try_lock().map_err(|_| BUSY)?;
+        let selection = self.grant.0.as_ref().ok_or(DENIED)?;
+        self.grant.query(params)?;
+        let store = ruca_workspace::Store::new(selection.path.clone());
+        let result = ruca_sessions::activity::old_chats::inventory(&store);
+        self.grant.query(params)?;
+        let counts = result.map_err(|_| BUSY)?.counts;
+        Ok(json!({
+            "unregistered": counts.unregistered,
+            "protected": counts.protected,
+            "unknown": counts.unknown,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn old_chat_inventory_cannot_follow_a_replaced_database_or_renew_itself() -> anyhow::Result<()>
+    {
+        let tmp = tempdir()?;
+        let home = tmp.path().join("profile");
+        let store = ruca_sessions::Store::at(&home)?;
+        drop(store.chats()?);
+        let selected = OldChats::open(&home, true)?;
+        let database = home.join("sessions").join(DB);
+        let saved = database.with_extension("original");
+        fs::rename(&database, &saved)?;
+        fs::copy(&saved, &database)?;
+        assert_eq!(selected.query(&Value::Null), Err(DENIED));
+        fs::remove_file(&database)?;
+        fs::rename(saved, database)?;
+        assert!(!selected.enabled());
+        assert_eq!(selected.query(&Value::Null), Err(DENIED));
+        Ok(())
+    }
 
     #[test]
     fn missing_profile_or_database_is_zero_without_creating_anything() -> anyhow::Result<()> {
