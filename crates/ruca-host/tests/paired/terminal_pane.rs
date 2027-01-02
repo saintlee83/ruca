@@ -58,6 +58,7 @@ impl Fixture {
                 exit 0
             fi
             echo final-output
+            echo written > final-sent
         "#;
         let session = Sessions::at(&home)?.start(
             &cwd,
@@ -219,9 +220,24 @@ async fn disconnected_pane_rejoins_its_worker_then_only_reads_history() -> Resul
 
 #[tokio::test]
 async fn a_recovered_stream_keeps_its_cursor_while_the_worker_drains_output() -> Result<()> {
+    check_final_output(false).await
+}
+
+// Linux can keep a PTY open in a background child after the session
+// leader exits. On macOS that write can fail even when the child ignores HUP.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_recovered_stream_includes_a_childs_late_output_after_the_shell_exits() -> Result<()> {
+    check_final_output(true).await
+}
+
+async fn check_final_output(child: bool) -> Result<()> {
     let f = Fixture::new()?;
     let _host = f.host(true)?;
-    fs::write(f.cwd.join("drain"), "")?;
+    if child {
+        fs::write(f.cwd.join("drain"), "")?;
+    }
+    let mut journal = rusqlite::Connection::open(f.journal().join("session.sqlite3"))?;
     fs::write(f.cwd.join("continue"), "")?;
     f.wait_for("between-connections")?;
     let offset = f.session.transcript()?.len();
@@ -240,9 +256,30 @@ async fn a_recovered_stream_keeps_its_cursor_while_the_worker_drains_output() ->
                     "pane" => assert_eq!(event["terminal"]["connected"], true),
                     "cursor" => {
                         assert_eq!(event["offset"], offset);
-                        // The original shell exits. Its child still has the PTY
-                        // and writes one last line a second later.
-                        fs::write(f.cwd.join("finish"), "")?;
+                        if child {
+                            fs::write(f.cwd.join("finish"), "")?;
+                        } else {
+                            // Hold the final journal write, not the PTY. The
+                            // shell writes its last line before exit, while
+                            // the separate host keeps polling the old cursor.
+                            let hold = journal.transaction_with_behavior(
+                                rusqlite::TransactionBehavior::Immediate,
+                            )?;
+                            fs::write(f.cwd.join("finish"), "")?;
+                            let deadline = Instant::now() + WAIT;
+                            while !f.cwd.join("final-sent").is_file() {
+                                anyhow::ensure!(
+                                    Instant::now() < deadline,
+                                    "The shell never wrote its last line"
+                                );
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            // Exercise the old half-second cutoff, staying
+                            // below the journal writer's three-second timeout.
+                            std::thread::sleep(Duration::from_millis(850));
+                            assert_eq!(f.session.transcript()?.len(), offset);
+                            hold.rollback()?;
+                        }
                     }
                     "bytes" => bytes.extend(STANDARD.decode(event["base64"].as_str().unwrap())?),
                     "end" => ended = true,
@@ -258,7 +295,11 @@ async fn a_recovered_stream_keeps_its_cursor_while_the_worker_drains_output() ->
     assert_eq!(bytes, f.session.transcript()?[offset..]);
     assert_eq!(
         String::from_utf8_lossy(&bytes)
-            .matches("after-parent")
+            .matches(if child {
+                "after-parent"
+            } else {
+                "final-output"
+            })
             .count(),
         1
     );

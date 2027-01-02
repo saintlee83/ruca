@@ -121,6 +121,8 @@ const STAYS: &[(&str, &str)] = &[
     ("run_mail", "session"),
     ("run_peer_answers", "session"),
     ("run_peer_questions", "session"),
+    // The original host identity is part of the same non-rewindable dispatch.
+    ("run_peer_launch_hosts", "session"),
     ("run_peer_workers", "session"),
     ("run_peer_workers", "turn"),
     ("run_worker_lifecycle", "turn"),
