@@ -470,7 +470,11 @@ impl Server {
 
     /// The event with which `codex exec --json` says the same, if it does. What became of a
     /// message sent into the turn, which `exec` cannot take, is said as Claude says it.
-    pub fn event(&mut self, frame: &Value) -> io::Result<Option<Value>> {
+    pub fn event(
+        &mut self,
+        frame: &Value,
+        questions: Option<(&Chats, &mut super::async_questions::Recorder)>,
+    ) -> io::Result<Option<Value>> {
         if self.asker.takes(frame) {
             return Ok(None);
         }
@@ -512,6 +516,15 @@ impl Server {
             if *turn != self.turn {
                 return Ok(None);
             }
+        }
+        // Only a notification on the selected root thread and current
+        // provider turn can name an asynchronous question. Keep the usual
+        // message rendering independent of optional question bookkeeping.
+        if method == "item/completed"
+            && frame.get("id").is_none()
+            && let Some((chats, recorder)) = questions
+        {
+            let _ = recorder.completed(chats, params);
         }
         Ok(match method {
             "turn/started" => {

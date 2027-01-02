@@ -2702,6 +2702,42 @@ with its `nextCursor` until that field is null. On `restart`, discard older
 pieces and read the new version from the beginning. General chat access
 alone cannot read these cards.
 
+### Skip a displayed asynchronous Codex question
+
+Choose an existing personal Codex conversation that you already intend to
+share. Add `--allow-skip-async-questions CHAT_UUID` to the same chat’s
+`--share-agent-chat` or `--control-agent-chat` grant. Sharing a chat also
+exposes its normal history and queue. The additional grant lets paired
+runtime clients read question titles and choices and dismiss the current
+card for everyone. Mobile pairings cannot use either operation.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-agent-chat "$CHAT" \
+  --allow-skip-async-questions "$CHAT"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" handoff-status
+ruca-remote --pairing-file "$LINK" chat "$CHAT" async-questions
+ruca-remote --pairing-file "$LINK" chat "$CHAT" skip-async-questions --item-id "$ITEM"
+```
+
+Check `canSkipAsyncQuestions` in the handoff status. The Ruca read method
+`ruca.agentSession.asyncQuestions` takes `sessionId` and returns the same
+`sessionId`, `worktreeId`, `provider` and `createdMs` plus `card`. A null card
+means there is nothing to skip. Review every question before using the
+64-character lowercase hexadecimal `result.card.itemId` as `ITEM`.
+An eligible card is a recorded asynchronous message from the main Codex
+agent. A card has at most 16 questions with up to 16 choices each, within
+32 KiB of combined text. Review cards containing detected credentials or
+hidden text locally.
+
+`agentSession.skipAsyncQuestions` takes only `sessionId` and `itemId`. It
+returns `{"ok":true}` for the reviewed item or a harmless retry. The host
+remembers one displayed ID per grant across CLI connections. Read the card
+again after restarting the host or when a newer question arrives. The
+original conversation, registration, directory, account, context and
+worker must still match. Skipping keeps earlier questions dismissed and
+sends no answer or terminal input. It never starts a provider, accepts a
+tool request or resolves a blocking question or approval.
+
 ### Answer one displayed Claude question
 
 Start the host with `--answer-agent-question CHAT_UUID` for each eligible

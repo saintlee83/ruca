@@ -1,6 +1,7 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
 mod accounts;
+mod async_questions;
 mod completions;
 pub(super) use completions::{Completions, TurnNotice};
 mod delivery;
@@ -28,7 +29,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 use uuid::Uuid;
 
@@ -48,6 +49,9 @@ pub(super) struct ChatOptions {
     /// Read and answer single-choice questions only on opted-in personal Claude turns.
     #[arg(long, value_name = "CHAT_UUID")]
     answer_agent_question: Vec<Uuid>,
+    /// Also review and skip asynchronous Codex questions on this shared personal chat.
+    #[arg(long, value_name = "CHAT_UUID")]
+    allow_skip_async_questions: Vec<Uuid>,
     /// Permit one context reset on a separately shared chat at its approved version.
     #[arg(long,num_args=2,value_names=["CHAT_UUID","VERSION"],action=clap::ArgAction::Append)]
     allow_chat_clear: Vec<String>,
@@ -102,6 +106,7 @@ pub(super) struct Grants {
     clears: BTreeMap<Uuid, String>,
     approvals: BTreeMap<Uuid, ApprovalTarget>,
     questions: BTreeMap<Uuid, Vec<u8>>,
+    async_questions: BTreeMap<Uuid, Mutex<Option<String>>>,
     worker: Option<Executable>,
 }
 
@@ -152,6 +157,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "ruca.agentSession.approvals"
             | "agentSession.respondToApproval"
             | "ruca.agentSession.questions"
+            | "ruca.agentSession.asyncQuestions"
+            | "agentSession.skipAsyncQuestions"
             | "agentSession.respondToQuestion"
             | "agentSession.conversationOutline"
             | "agentSession.item"
@@ -202,6 +209,15 @@ impl Grants {
             "Share or control the same chat before approving a context reset"
         );
         let mut mcp_status = BTreeSet::new();
+        let mut async_questions = BTreeMap::new();
+        for &id in &o.allow_skip_async_questions {
+            ensure!(
+                !id.is_nil()
+                    && ids.contains(&id)
+                    && async_questions.insert(id, Mutex::new(None)).is_none(),
+                "Share or control this chat first and approve its asynchronous questions only once"
+            );
+        }
         for &id in &o.share_chat_mcp_status {
             ensure!(
                 ids.contains(&id) && mcp_status.insert(id),
@@ -273,6 +289,14 @@ impl Grants {
                 searches.insert(*chat, target);
             }
         }
+        for id in async_questions.keys() {
+            ensure!(
+                searches.get(id).is_some_and(|target| target
+                    .allows_async_questions(db.initial())
+                    .unwrap_or(false)),
+                "Select an active personal Codex conversation for asynchronous questions"
+            );
+        }
         for id in &mcp_status {
             ensure!(
                 searches
@@ -340,6 +364,7 @@ impl Grants {
             clears,
             approvals,
             questions,
+            async_questions,
             worker,
         }))
     }
@@ -479,6 +504,10 @@ impl Grants {
         }
         if !self.questions.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::QUESTIONS));
+        }
+        if !self.async_questions.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::ASYNC_QUESTIONS));
+            caps.push(json!(ruca_remote::agent_chat::SKIP_ASYNC_QUESTIONS));
         }
         if !self.slots.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::CREATE));
@@ -796,6 +825,9 @@ impl Grants {
         if matches!(cmd, HandoffStatus {} | McpStatus { .. } | ReadTurn { .. }) {
             return self.shared_read(store, id, cmd);
         }
+        if matches!(cmd, AsyncQuestions {} | SkipAsyncQuestions { .. }) {
+            return self.async_question_request(store, id, cmd);
+        }
         if cmd.has_files() && !self.copies.contains(&id) {
             return Err(DENIED);
         }
@@ -971,6 +1003,8 @@ fn execute(
     let offers = &grants.offers;
     Ok(match cmd {
         Questions {}
+        | AsyncQuestions {}
+        | SkipAsyncQuestions { .. }
         | RespondToQuestion { .. }
         | HandoffStatus {}
         | McpStatus { .. }

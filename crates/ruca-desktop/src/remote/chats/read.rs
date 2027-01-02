@@ -174,6 +174,7 @@ fn turns(v: &Value, completed: Option<(u64, &'static str, u64)>) -> Result<Body>
         completed: completed.map(|(n, state, _)| (n, state)),
         earlier: v["more"].as_bool().ok_or(INVALID)?,
         servers: v["mcpStatus"].as_bool().ok_or(INVALID)?,
+        questions: v["canSkipAsyncQuestions"] == true && v["provider"] == "codex",
     }))
 }
 
@@ -318,6 +319,14 @@ impl Request {
             return Ok(RuntimeRequest::ChatList);
         };
         let command = match &self.page {
+            Page::Questions(_) if id.provider == "Codex" => Command::AsyncQuestions {},
+            Page::Skip(_, item)
+                if id.provider == "Codex" && ruca_remote::agent_chat::valid_async_item(item) =>
+            {
+                Command::SkipAsyncQuestions {
+                    item_id: item.clone(),
+                }
+            }
             Page::Servers(_) => Command::McpStatus {
                 operation: Default::default(),
             },
@@ -352,6 +361,12 @@ impl Request {
                     "The selected message or access changed. Go back to turns and select it again."
                 }
                 Some("permission_denied") => DENIED,
+                Some("question_private") => {
+                    "The card cannot be displayed safely here. Review it on the host."
+                }
+                Some("question_changed") => {
+                    "The question changed. Refresh to review the current card."
+                }
                 Some("conflict") => CHANGED,
                 _ => "This view needs a current Ruca host with personal chat sharing enabled.",
             });
@@ -367,7 +382,8 @@ impl Request {
         }
         let data = &reply["result"];
         if let Some(id) = self.page.chat()
-            && (self.host.is_none() || *id != identity(data)?)
+            && (self.host.is_none()
+                || (!matches!(self.page, Page::Skip(..)) && *id != identity(data)?))
         {
             return Err(CHANGED);
         }
@@ -376,6 +392,9 @@ impl Request {
             Page::Chat(_) | Page::Await(..) => turns(data, done)?,
             Page::Message(m) => message(m, data)?,
             Page::Servers(_) => servers(data)?,
+            Page::Questions(id) => questions::decode(id, data)?,
+            Page::Skip(..) if *data == serde_json::json!({"ok":true}) => Body::Skipped,
+            Page::Skip(..) => return Err("No confirmed result. Refresh the question card."),
             Page::Programs => return Err(INVALID),
         };
         Ok(View {
@@ -398,6 +417,9 @@ where
     F: Future<Output = Result<Value>>,
 {
     let binding = screen_binding(&offer);
+    if request.page.chat().is_some() && request.host.is_none() {
+        return Err(CHANGED);
+    }
     if request
         .host
         .as_ref()
@@ -454,8 +476,15 @@ where
         _ => None,
     };
     let checked = (Instant::now(), SystemTime::now());
-    let reply = tokio::time::timeout(Duration::from_secs(40), query(offer, request.operation()?))
-        .await
-        .map_err(|_| "The chat request timed out.")??;
+    let result =
+        tokio::time::timeout(Duration::from_secs(40), query(offer, request.operation()?)).await;
+    let reply = if matches!(request.page, Page::Skip(..)) {
+        result
+            .ok()
+            .and_then(Result::ok)
+            .ok_or("The skip was not confirmed. Refresh the question card before deciding again.")?
+    } else {
+        result.map_err(|_| "The chat request timed out.")??
+    };
     request.decode(&reply, binding, checked, done)
 }

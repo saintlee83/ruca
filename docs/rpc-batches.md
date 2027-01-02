@@ -1,6 +1,6 @@
 # RPC progress by implementation batch
 
-The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **704 (51.7%)** and has **659** without a matching route.
+The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **705 (51.7%)** and has **658** without a matching route.
 
 Each upstream method belongs to one batch. An existing route can still have a smaller scope, a different request shape or additional operator approval requirements. See the [implementation plan](backend-plan.md) for tested outcomes.
 
@@ -10,10 +10,10 @@ Change compares the same upstream catalog at the start of this work (Ruca `e9815
 
 | Scope | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- |
-| Headless | 609 | 931 | 322 | 65.4% | +84 |
+| Headless | 610 | 931 | 321 | 65.5% | +85 |
 | Shared | 95 | 414 | 319 | 22.9% | +24 |
 | App | 0 | 18 | 18 | 0.0% | +0 |
-| **Total** | 704 | 1363 | 659 | 51.7% | +108 |
+| **Total** | 705 | 1363 | 658 | 51.7% | +109 |
 
 The headless scope covers tasks usable without a GUI. Shared methods coordinate client displays, devices or session state. App methods manage windows and UI actions. Names retained from the earlier catalog keep their [workflow scope](remaining-features.md). The generator assigns a planning scope to each new name and checks for omissions or duplicates. New names still need a separate workflow review.
 
@@ -23,7 +23,7 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Runs, workers and schedules | 67 | 73 | 6 | 91.8% | +29 |
 | 2 | Terminals and worktrees | 55 | 84 | 29 | 65.5% | +7 |
-| 3 | Native agents and conversation tools | 75 | 102 | 27 | 73.5% | +16 |
+| 3 | Native agents and conversation tools | 76 | 102 | 26 | 74.5% | +17 |
 | 4 | Git, projects and files | 153 | 175 | 22 | 87.4% | +25 |
 | 5 | Bot conversations, activity and the sidebar | 73 | 213 | 140 | 34.3% | +13 |
 | 6 | Hosting services and connectors | 174 | 220 | 46 | 79.1% | +2 |
@@ -33,7 +33,7 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | 10 | Desktop windows, layout and settings | 5 | 55 | 50 | 9.1% | +0 |
 | 11 | Browser integration | 2 | 141 | 139 | 1.4% | +2 |
 | 12 | Computer, emulator and speech | 0 | 47 | 47 | 0.0% | +0 |
-|  | **Total** | 704 | 1363 | 659 | 51.7% | +108 |
+|  | **Total** | 705 | 1363 | 658 | 51.7% | +109 |
 
 ## Comparison with the earlier reference
 
@@ -41,14 +41,14 @@ Orca added 209 names and removed 5. Ruca routes 54 of the additions and retains 
 
 | Catalog | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| `d0c61eb25f5b` | 704 | 1363 | 659 | 51.7% |
-| `5340578cddee` | 654 | 1159 | 505 | 56.4% |
+| `d0c61eb25f5b` | 705 | 1363 | 658 | 51.7% |
+| `5340578cddee` | 655 | 1159 | 504 | 56.5% |
 
 The [workflow audit](remaining-features.md) classifies the earlier catalog `5340578cddee`. The following scope counts use that catalog.
 
 | Earlier scope | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| Headless | 568 | 783 | 215 | 72.5% |
+| Headless | 569 | 783 | 214 | 72.7% |
 | Shared | 86 | 367 | 281 | 23.4% |
 | App | 0 | 9 | 9 | 0.0% |
 
@@ -69,7 +69,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 ### 3. Native agents and conversation tools
 
 - **agentHooks** (3) — `getClaudeSideloadPolicy`, `prepareCodexForWslPane`, `status`
-- **agentSession** (24) — `accountUsage`, `acknowledgeAttention`, `agents`, `approveAutoReviewDenial`, `backgroundCommand`, `cancelUsageLimitContinue`, `delete`, `liveTextShown`, `mcpAppCallTool`, `mcpAppDocument`, `mcpAppReadResource`, `mcpAppSetModelContext`, `readVisual`, `readVisualImage`, `restartLaunchSettled`, `resumeUsageLimitContinue`, `reveal`, `rewind`, `rewindCheckpoint`, `setTargetSelection`, `signInEnv`, `skipAsyncQuestions`, `sleepWorkspace`, `toolCaller`
+- **agentSession** (23) — `accountUsage`, `acknowledgeAttention`, `agents`, `approveAutoReviewDenial`, `backgroundCommand`, `cancelUsageLimitContinue`, `delete`, `liveTextShown`, `mcpAppCallTool`, `mcpAppDocument`, `mcpAppReadResource`, `mcpAppSetModelContext`, `readVisual`, `readVisualImage`, `restartLaunchSettled`, `resumeUsageLimitContinue`, `reveal`, `rewind`, `rewindCheckpoint`, `setTargetSelection`, `signInEnv`, `sleepWorkspace`, `toolCaller`
 
 ### 4. Git, projects and files
 

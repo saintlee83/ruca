@@ -289,7 +289,32 @@ command = {"kind": "command", "command": "/bin/zsh -lc 'echo \u202ehi'", "cwd": 
            "proposedExecpolicyAmendment": ["echo"], "availableDecisions": ["accept", "cancel"]}
 tell("turn/started", turn={"id": "t"})
 read()
-if mode == "command":
+if mode.startswith("async-"):
+    card = {"type": "agentMessage", "id": "unique-question", "delivery": "async",
+            "text": "Which one?", "questions": [{"title": "Which one?", "options": ["A", "B"]},
+                                                {"title": "Why?"}]}
+    tell("item/started", item=card)
+    tell("item/agentMessage/delta", itemId=card["id"], delta=json.dumps(card))
+    tell("item/completed", thread=HELPER, item=card)
+    tell("item/completed", turnId="foreign-turn", item=card)
+    tell("item/completed", item={**card, "id": "", "text": "no id"})
+    tell("item/completed", item={**card, "id": "empty", "questions": []})
+    tell("item/completed", item={"type": "agentMessage", "id": "prose", "text": json.dumps(card)})
+    tell("item/completed", item={"type": "commandExecution", "id": "notes",
+                                 "command": "fake", "status": "completed",
+                                 "aggregatedOutput": json.dumps(card)})
+    if mode == "async-failed":
+        finish("failed", {"message": "Test delivery failed"})
+    elif mode != "async-no-question":
+        tell("item/completed", item=card)
+        if mode == "async-steer":
+            message, content = steered()
+            read(message, content)
+        if mode == "async-change":
+            tell("item/completed", item={**card, "id": "last", "questions": [{"title": "New?"}]})
+        # A duplicate, including one after a newer question, cannot reopen it.
+        tell("item/completed", item=card)
+elif mode == "command":
     item = {"type": "commandExecution", "id": "call_0", "command": command["command"]}
     tell("item/started", item={**item, "status": "inProgress"})
     ask(0, COMMAND, **command, additionalPermissions={

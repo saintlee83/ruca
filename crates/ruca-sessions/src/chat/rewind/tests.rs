@@ -233,6 +233,11 @@ fn all_that_belongs_to_the_turns_comes_back_or_goes_with_them_and_nothing_else()
             let sql = format!("INSERT INTO {table}(item,session) VALUES(?,?)");
             f.sql(&sql, params![item, session]);
         }
+        f.sql(
+            "INSERT INTO chat_async_questions(chat,session,number,origin,binding,nonce,questions,state)
+             VALUES(?,?,?,zeroblob(32),zeroblob(32),?,'[]',?)",
+            params![of,session,turn,item,if turn==three.0 {"skipped"} else {"retired"}],
+        );
         f.sql("INSERT INTO stopped_turns VALUES(?)", [&session]);
         f.sql("INSERT INTO chat_dock_cleared VALUES(?,'call')", [&session]);
         f.sql("INSERT INTO chat_send_now VALUES(?,1)", [&session]);

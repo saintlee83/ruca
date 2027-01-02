@@ -530,3 +530,5 @@ fn a_batch_request_cannot_leave_a_paired_file_copy_or_mark_a_draft() -> io::Resu
     assert_eq!(chats.verified_attachment(chat, id, 4)?.1, b"text");
     Ok(())
 }
+
+mod async_questions;

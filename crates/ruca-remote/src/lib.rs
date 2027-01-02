@@ -4106,6 +4106,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 ))
             }
             RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::AsyncQuestions {}) =>
+            {
+                Some((
+                    agent_chat::ASYNC_QUESTIONS,
+                    "Host has not shared asynchronous Codex questions",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::SkipAsyncQuestions { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::SKIP_ASYNC_QUESTIONS,
+                    "Host does not allow skipping asynchronous Codex questions",
+                ))
+            }
+            RuntimeRequest::Chat(request)
                 if matches!(
                     request.command,
                     agent_chat::Command::Questions {}

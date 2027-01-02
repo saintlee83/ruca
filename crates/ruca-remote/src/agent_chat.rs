@@ -18,6 +18,8 @@ pub const COMPLETIONS: &str = "ruca.agentChat.turnCompletions.v1";
 pub const AVAILABILITY: &str = "ruca.agentChat.availability.v1";
 pub const APPROVALS: &str = "ruca.agentChat.approvals.v1";
 pub const QUESTIONS: &str = "ruca.agentChat.questions.v1";
+pub const ASYNC_QUESTIONS: &str = "ruca.agentChat.asyncQuestions.v1";
+pub const SKIP_ASYNC_QUESTIONS: &str = "agent-session.skip-async-questions.v1";
 pub const CURRENT_REQUESTS: &str = "ruca.agentChat.currentRequests.v1";
 pub const OPERATIONS: &str = "ruca.agentChat.operations.v1";
 pub const EXCERPT: &str = "ruca.agentChat.continuationContext.v1";
@@ -168,6 +170,21 @@ fn message_version(input: &str) -> Result<String, &'static str> {
     }
 }
 
+/// The ID is a single opaque card key. An upstream message ID, turn
+/// number, CLI option or provider session is never a substitute.
+pub fn valid_async_item(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn async_item(id: &str) -> Result<String, &'static str> {
+    valid_async_item(id)
+        .then(|| id.to_owned())
+        .ok_or("Use the itemId from the current async-questions card")
+}
+
 crate::rpc_commands::rpc_commands! {
     /// Read live questions or approvals for an individually authorized chat.
     CurrentRequests => "agentSession.currentRequests" {
@@ -177,6 +194,12 @@ crate::rpc_commands::rpc_commands! {
     }
     /// List pending single-choice Claude questions on an opted-in turn.
     Questions => "ruca.agentSession.questions" {}
+    /// Review the current asynchronous Codex question card on an approved personal chat.
+    AsyncQuestions => "ruca.agentSession.asyncQuestions" {}
+    /// Dismiss the exact reviewed card and earlier questions without sending an answer.
+    SkipAsyncQuestions => "agentSession.skipAsyncQuestions" {
+        #[arg(long, value_parser = async_item)] item_id:String,
+    }
     /// Choose one displayed answer. Retry with the same UUID if confirmation is missing.
     RespondToQuestion => "agentSession.respondToQuestion" {
         #[arg(long)] turn_id:Uuid,
@@ -396,6 +419,47 @@ mod tests {
     struct Cli {
         #[command(flatten)]
         chat: Request,
+    }
+
+    #[test]
+    fn async_questions_cli_sends_only_the_chat_and_reviewed_item() {
+        let chat = Uuid::new_v4().to_string();
+        let item = "0a".repeat(32);
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(["chat", &chat].into_iter().chain(args.iter().copied()))
+                .map(|cli| cli.chat.into_rpc())
+        };
+        assert_eq!(
+            parse(&["async-questions"]).unwrap(),
+            (
+                "ruca.agentSession.asyncQuestions",
+                Some(json!({"sessionId":chat}))
+            )
+        );
+        assert_eq!(
+            parse(&["skip-async-questions", "--item-id", &item]).unwrap(),
+            (
+                "agentSession.skipAsyncQuestions",
+                Some(json!({"sessionId":chat,"itemId":item}))
+            )
+        );
+        for args in [
+            &["async-questions", "--item-id", &item][..],
+            &["skip-async-questions"],
+            &["skip-async-questions", "--item-id", "not-an-item"],
+            &[
+                "skip-async-questions",
+                "--item-id",
+                &item,
+                "--answer",
+                "yes",
+            ],
+            &["skip-async-questions", "--item-id", &item, "--all"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        assert!(!valid_async_item(&item.to_uppercase()));
+        assert!(!valid_async_item(&"a".repeat(65)));
     }
 
     #[test]

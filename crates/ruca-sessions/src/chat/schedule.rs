@@ -145,13 +145,14 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
     let ready = db
         .query_row(
-            "SELECT count(*)=56 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=60 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_look_sources','look_sources_removed','bot_skill_projects','skill_projects_removed',
               'owner_file_copies','item_copy_removed','schedule_copy_removed',
               'schedule_copy_reviews','schedule_copy_review_removed','schedule_copy_destinations',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
+              'chat_async_questions','chat_async_current','chat_async_turn_removed','chat_async_chat_removed',
               'chat_plans','chat_steers','chat_mcp_servers','chat_rewinds','chat_subagent_stops',
               'bot_tidy_ups','bot_tools','forget_chat_answers','chat_file_snapshots',
               'chat_extra_snapshots','chat_extra_snapshots_removed',
@@ -195,6 +196,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::subagents::stops::schema(&tx)?;
     super::subagents::dock::schema(&tx)?;
     super::mcp_servers::schema(&tx)?;
+    super::async_questions::schema(&tx)?;
     super::bots::settings::schema(&tx)?;
     super::bots::own_tools::schema(&tx)?;
     super::bots::own_skills::projects::schema(&tx)?;

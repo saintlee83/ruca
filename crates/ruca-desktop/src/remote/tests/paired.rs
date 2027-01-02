@@ -448,6 +448,8 @@ fn browser_decisions_between_windows() -> io::Result<()> {
     Ok(())
 }
 
+use crate::codex_question;
+
 #[test]
 #[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
 fn approved_chat_waits_for_a_new_turn_and_opens_only_its_selected_part() -> io::Result<()> {
@@ -475,6 +477,8 @@ fn approved_chat_waits_for_a_new_turn_and_opens_only_its_selected_part() -> io::
         cmd.arg("--share-agent-chat")
             .arg(id.to_string())
             .arg("--share-chat-mcp-status")
+            .arg(id.to_string())
+            .arg("--allow-skip-async-questions")
             .arg(id.to_string());
     })?;
     let mut client = remote_window();
@@ -531,6 +535,32 @@ fn approved_chat_waits_for_a_new_turn_and_opens_only_its_selected_part() -> io::
     wait(&mut client);
     client.get_by_label_contains("did not report server status");
     assert!(client.query_by_label("The approved reply").is_none());
+    let turn = u64::try_from(db.last_insert_rowid()).unwrap();
+    codex_question::seed(&chats, &db, id, turn, "Add the chart?", &["Yes", "No"])?;
+    for button in ["Back to turns", "Async questions…"] {
+        press(&mut client, button);
+        wait(&mut client);
+    }
+    client.get_by_label("Add the chart?");
+    press(&mut client, "Skip this card…");
+    let current = codex_question::seed(&chats, &db, id, turn, "Add the summary?", &[])?;
+    press(&mut client, "Confirm skip");
+    wait(&mut client);
+    assert_eq!(chats.async_questions(id)?, Some(current));
+    press(&mut client, "Refresh");
+    wait(&mut client);
+    client.get_by_label("Add the summary?");
+    assert!(client.query_by_label("Confirm skip").is_none());
+    press(&mut client, "Skip this card…");
+    press(&mut client, "Confirm skip");
+    wait(&mut client);
+    client.get_by_label_contains("No answer was sent");
+    assert_eq!(chats.async_questions(id)?, None);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM turns", [], |row| row.get::<_, u64>(0))
+            .map_err(io::Error::other)?,
+        1
+    );
     assert!(sessions.list()?.is_empty());
     Ok(())
 }

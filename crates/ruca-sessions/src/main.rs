@@ -172,6 +172,16 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Review the most recent nonblocking question in a personal Codex conversation.
+    AsyncQuestions {
+        id: Uuid,
+    },
+    /// Hide exactly the displayed nonblocking question without sending a message.
+    SkipAsyncQuestions {
+        id: Uuid,
+        #[arg(long)]
+        item_id: String,
+    },
     /// Search messages in the current context of one native conversation.
     Find {
         id: Uuid,
@@ -420,6 +430,13 @@ enum ChatAction {
 fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
+        ChatAction::AsyncQuestions { id } => {
+            println!("{}", serde_json::json!({"card":chats.async_questions(id)?}))
+        }
+        ChatAction::SkipAsyncQuestions { id, item_id } => println!(
+            "{}",
+            serde_json::json!({"ok":true,"changed":chats.skip_async_questions(id,&item_id)?})
+        ),
         ChatAction::Find { id, search } => println!("{:#}", chats.find_messages(id, &search)?),
         ChatAction::Import {
             file,

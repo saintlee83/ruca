@@ -251,6 +251,12 @@ remote chat "$CHAT" respond-to-question --turn-id "$TURN" --item-id "$ITEM" \
 
 Copy `turnId`, `itemId`, `revision` and the selected `optionId` from the same card. Claude must issue a root `AskUserQuestion` with one question and 2–4 choices. The card expires after 60 seconds. A matching successful tool result returns `status: confirmed`. On `question_unconfirmed`, retry with the same option and request UUID to check the original decision. A withdrawal, unrelated result or failed tool cannot confirm it. Free text, multiple selections, persistent tool approvals and asynchronous dismissal are outside this path.
 
+## Review an optional Codex question
+
+In an owner-selected personal chat, read the [latest nonblocking card](../crates/ruca-sessions/README.md#review-nonblocking-codex-questions). A separate [host grant](../crates/ruca-host/README.md#skip-a-displayed-asynchronous-codex-question) allows a runtime client to do the same. Check the turn number before skipping. If a newer card arrives or the context changes, review again. Blocking tools, permissions and ordinary messages never authorize a skip.
+
+Use the disposable app-server fixture with `cargo test -p ruca-sessions --test codex_asks asynchronous::`. It exercises receipt of the provider event, the stored question and the owner CLI without using a live account.
+
 ## Inspect MCP configuration
 
 The host owner can share metadata from a registered worktree's `.mcp.json`. Adding `--share-user-mcp-servers` includes the selected Ruca profile's `mcp-servers/.orca/bot-tools.json`. Add `--allow-mcp-paste-preview` only when the client may send configuration text to this host for preview.

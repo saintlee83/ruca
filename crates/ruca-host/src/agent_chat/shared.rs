@@ -150,6 +150,7 @@ impl Grants {
             row["stage"] = Value::Null;
             row["operationId"] = Value::Null;
             row["mcpStatus"] = json!(self.mcp_status.contains(&id));
+            row["canSkipAsyncQuestions"] = json!(self.async_questions.contains_key(&id));
         }
         Ok(row)
     }
@@ -165,6 +166,48 @@ mod tests {
     struct Args {
         #[command(flatten)]
         options: ChatOptions,
+    }
+
+    #[test]
+    fn async_questions_require_a_separately_shared_personal_codex_chat() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("profile");
+        let work = tmp.path().join("work");
+        std::fs::create_dir(&work)?;
+        let store = Store::new(home.clone());
+        store.add_as(&work, ProjectKind::Folder)?;
+        let chats = ruca_sessions::Store::at(&home)?.chats()?;
+        let codex = chats.create(&work, Provider::Codex)?.to_string();
+        let other = chats.create(&work, Provider::Codex)?.to_string();
+        let claude = chats.create(&work, Provider::Claude)?.to_string();
+        let shares = Shares(vec![]);
+        let open = |args: &[&str]| -> Result<Option<Grants>> {
+            let options =
+                Args::try_parse_from(std::iter::once("host").chain(args.iter().copied()))?.options;
+            Grants::open(&store, options, &[], &[], [&shares; 4])
+        };
+        let share = "--share-agent-chat";
+        let allow = "--allow-skip-async-questions";
+        assert!(open(&[allow, &codex]).is_err());
+        assert!(open(&[share, &codex, allow, &other]).is_err());
+        assert!(open(&[share, &claude, allow, &claude]).is_err());
+        assert!(open(&[share, &codex, allow, &codex, allow, &codex]).is_err());
+        let ordinary = open(&[share, &codex])?.unwrap();
+        let permitted = open(&[share, &codex, allow, &codex])?.unwrap();
+        for cap in [
+            ruca_remote::agent_chat::ASYNC_QUESTIONS,
+            ruca_remote::agent_chat::SKIP_ASYNC_QUESTIONS,
+        ] {
+            assert!(!ordinary.capabilities().contains(&json!(cap)));
+            assert!(permitted.capabilities().contains(&json!(cap)));
+        }
+        let db = rusqlite::Connection::open(home.join("sessions/chats.sqlite3"))?;
+        db.execute(
+            "INSERT INTO chat_imports(chat,format,source_id) VALUES(?,'codex','external')",
+            [&other],
+        )?;
+        assert!(open(&[share, &other, allow, &other]).is_err());
+        Ok(())
     }
 
     #[test]

@@ -43,6 +43,7 @@ impl Chat {
             Ok(true)
         });
         Some(read.unwrap_or_else(|e| {
+            self.async_questions = Default::default();
             self.queue_state = queue::State::default();
             self.error = Some(e.to_string());
             true
@@ -80,6 +81,7 @@ impl Chat {
             self.rail.release();
             self.outputs = Default::default();
             self.live = Default::default();
+            self.async_questions = Default::default();
             self.growing = Default::default();
             self.updated = None;
         }

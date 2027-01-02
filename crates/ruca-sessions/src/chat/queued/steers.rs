@@ -357,6 +357,7 @@ impl Chats {
         let Some(read) = read else {
             return Ok(false);
         };
+        let _ = crate::chat::async_questions::steered(&tx, session, id, &read.prompt);
         steps.push(Step {
             action: STEERED.to_owned(),
             target: read.prompt,

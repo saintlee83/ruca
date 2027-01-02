@@ -29,6 +29,7 @@ pub mod events;
 pub mod external;
 pub mod files;
 pub mod find;
+pub use find::async_questions;
 pub mod gates;
 mod gemini_acp;
 pub mod groups;
@@ -1170,9 +1171,7 @@ pub(super) fn run_turn_if_requested() -> bool {
         match &result {
             Ok(()) => {
                 // A completion reader skips a time that is long past, so each try takes a new one.
-                let sql = "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'";
-                let end = || chats.db.execute(sql, params![now(), sid.to_string()]);
-                crate::outlast(end)?;
+                crate::outlast(|| async_questions::complete(&chats.db, sid, now()))?;
                 live::forget(&chats.store.root, &sid.to_string());
             }
             Err(e) => {
@@ -1579,6 +1578,9 @@ impl Chats {
         } else {
             Box::new(events)
         };
+        let mut questions = served.as_ref().and_then(|((thread, _), _)| {
+            async_questions::Recorder::open(self, info.id, sid, thread).ok()
+        });
         let mut server = None;
         // With pictures it is a line already.
         let streamed = |prompt: String| match image_ids.is_empty() {
@@ -1603,7 +1605,7 @@ impl Chats {
                 options.reasoning_effort.as_deref(),
             );
             for frame in early {
-                if let Ok(Some(e)) = started.event(&frame) {
+                if let Ok(Some(e)) = started.event(&frame, None) {
                     mcp.observe(provider, &e);
                     if decided.observe(&mut taken, provider, &e, 0) {
                         steps::long::place(&mut taken, 0);
@@ -1697,10 +1699,12 @@ impl Chats {
                     continue;
                 }
                 let e = match &mut server {
-                    Some(server) => match server.event(&e)? {
-                        Some(e) => e,
-                        None => continue,
-                    },
+                    Some(server) => {
+                        match server.event(&e, questions.as_mut().map(|q| (self, q)))? {
+                            Some(e) => e,
+                            None => continue,
+                        }
+                    }
                     // A log can be JSON too.
                     None if !e["type"].is_string() => continue,
                     None => e,

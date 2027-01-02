@@ -1,5 +1,6 @@
 //! A shared conversation is read explicitly, one part of a finished turn at
 //! a time. Navigation state contains only identifiers and byte offsets.
+mod questions;
 mod read;
 pub(super) use read::fetch;
 
@@ -51,6 +52,8 @@ enum Page {
     Programs,
     Chat(Identity),
     Servers(Identity),
+    Questions(Identity),
+    Skip(Identity, String),
     Message(Message),
     Await(Identity, Arc<AtomicBool>),
 }
@@ -58,7 +61,11 @@ enum Page {
 impl Page {
     fn chat(&self) -> Option<&Identity> {
         match self {
-            Self::Chat(id) | Self::Servers(id) | Self::Await(id, _) => Some(id),
+            Self::Chat(id)
+            | Self::Servers(id)
+            | Self::Questions(id)
+            | Self::Skip(id, _)
+            | Self::Await(id, _) => Some(id),
             Self::Message(m) => Some(&m.chat),
             Self::List | Self::Programs => None,
         }
@@ -125,6 +132,7 @@ struct Conversation {
     turns: Vec<Turn>,
     earlier: bool,
     servers: bool,
+    questions: bool,
     completed: Option<(u64, &'static str)>,
 }
 
@@ -141,6 +149,8 @@ enum Body {
     Chat(Conversation),
     Servers(Option<(u64, &'static str)>, Option<Vec<&'static str>>),
     Text(Text),
+    Questions(Option<questions::Card>),
+    Skipped,
 }
 
 pub(super) struct View {
@@ -158,12 +168,14 @@ impl View {
 
 pub(super) struct Reader {
     request: Request,
+    confirming: Option<String>,
 }
 
 impl Reader {
     pub(super) fn new(request: &Request) -> Self {
         Self {
             request: request.clone(),
+            confirming: None,
         }
     }
     pub(super) fn received(&mut self, view: &View) {
@@ -181,12 +193,17 @@ impl Reader {
         }
     }
 
+    pub(super) fn skipping(&self) -> bool {
+        matches!(self.request.page, Page::Skip(..))
+    }
+
     pub(super) fn waiting(&self) -> Option<&'static str> {
         match &self.request.page {
             Page::Await(_, ready) if ready.load(Ordering::Acquire) => {
                 Some("Waiting for the next completion (up to 3 minutes)…")
             }
             Page::Await(..) => Some("Starting completion watch…"),
+            Page::Skip(..) => Some("Waiting for the host to confirm the skip…"),
             _ => None,
         }
     }
@@ -207,6 +224,8 @@ impl Reader {
             }
             let target = match &request.page {
                 Page::Await(id, _) => Page::Chat(id.clone()),
+                // Refresh always reads the latest card. Never resubmit a skip.
+                Page::Skip(id, _) => Page::Questions(id.clone()),
                 page => page.clone(),
             };
             if ui.button("Refresh").clicked() {
@@ -238,7 +257,7 @@ impl Reader {
         match (body, &request.page) {
             (Body::List(rows), Page::List) => {
                 ui.strong("Shared chats");
-                ui.weak("Read-only · Personal conversations selected by the host");
+                ui.weak("Personal conversations selected by the host");
                 if rows.is_empty() {
                     ui.label("No shared personal chats.");
                     return next;
@@ -289,6 +308,9 @@ impl Reader {
                         next = Some(
                             request.go(Page::Await(id.clone(), Arc::new(AtomicBool::new(false)))),
                         );
+                    }
+                    if chat.questions && ui.button("Async questions…").clicked() {
+                        next = Some(request.go(Page::Questions(id.clone())));
                     }
                     if chat.servers && ui.button("MCP report…").clicked() {
                         next = Some(request.go(Page::Servers(id.clone())));
@@ -379,6 +401,16 @@ impl Reader {
                         }
                     }
                 }
+            }
+            (Body::Questions(None), Page::Questions(_)) => {
+                ui.label("No async question is waiting in this chat.");
+            }
+            (Body::Questions(Some(card)), Page::Questions(id)) => {
+                next = next.or_else(|| card.show(ui, request, id, &mut self.confirming));
+            }
+            (Body::Skipped, Page::Skip(..)) => {
+                ui.label("Questions skipped through the reviewed card. No answer was sent.");
+                ui.weak("Refresh to check for a later question.");
             }
             (Body::Programs(programs), Page::Programs) => {
                 ui.strong("Shared chat programs");
