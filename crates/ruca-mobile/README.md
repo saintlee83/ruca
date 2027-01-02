@@ -15,6 +15,16 @@ The app registers both `ruca://pair` and existing `orca://pair` links. Android a
 
 Open **Saved hosts** to select, rename or forget a host, or pair another. The protected catalog holds up to 32 separate hosts. An existing single-host record is promoted on the next update. For hosts advertising ticket exchange, it records the pending replacement credential before sending the exchange RPC. A restart during pairing exposes **Finish pairing**, which retries the same exchange. Android encrypts the record using an Android Keystore AES-GCM key and an atomic file in the no-backup directory. iOS keeps the record in a non-synchronizing, when-unlocked, device-only Keychain item. The WebView receives display data and the pairing link being entered. The saved device and relay credentials stay in native storage. Pairing links opened by the system require an explicit tap on **Pair**.
 
+## Read a shared artifact
+
+Tap **Artifacts** on the selected host. The owner must [select an active public link for this phone](../ruca-host/README.md#select-existing-links-for-a-phone). An older host or a phone with no selection shows an unavailable message. An empty page means no active links were returned.
+
+Choose **Read preview** to see static text from the first 64 KiB of the selected HTML or Markdown revision. The phone shows a shortening notice when the text is incomplete. Use **Back to list** to return to the same page, **Next page** for more rows and **Artifacts** to refresh from the start. The phone checks access on every request. A changed revision requires a new selection.
+
+These are snapshots. Refresh to check for early withdrawals. The display drops expired rows using the phone clock and clears document content when the app leaves the foreground. The host enforces expiry on its own clock. The app does not save document text in the host catalog or load embedded resources. The public URL delivered to the paired client is a separate means of access. Ask the host owner to withdraw that link if it should no longer work.
+
+**Forget host…** names the selected host and its address. Confirm only that host. Switching or renaming it invalidates the earlier choice.
+
 ## Android
 
 Build with Rust 1.95, JDK 17 or 21, Android SDK 35, Build Tools 35.0.0 and NDK 27.2.12479018. The Gradle wrapper runs Cargo for ARM64 phones and x86-64 emulators. Android 8.0 or later is required.
@@ -46,6 +56,13 @@ On an Intel Mac, use `x86_64-apple-ios` for the simulator. Choose **ruca** and a
 
 ```sh
 cargo test --locked -p ruca-mobile -p ruca-remote -p ruca-host
+```
+
+The Ubuntu workspace check also loads the native library and exchanges a disposable invitation with a local host. To repeat this check on Linux or macOS, run the following commands from the repository root. To exercise page navigation and automatic expiry too, append `--browser /path/to/chromium` to the Python command. The browser uses a fresh temporary profile.
+
+```sh
+cargo build --locked -p ruca-mobile -p ruca-host -p ruca-cli
+python3 -B crates/ruca-mobile/tests/paired.py
 ```
 
 The host tests exercise mobile pairing, ticket replacement, reconnecting to a restarted host and revocation over real loopback WebSockets. Mobile tests check the private credential boundary, HTML escaping and recovery from an unreadable record. [Mobile build workflow](../../.github/workflows/mobile.yml)

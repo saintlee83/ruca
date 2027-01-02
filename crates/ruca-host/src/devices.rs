@@ -158,6 +158,15 @@ impl Devices {
         Ok(row.map(|(id, _)| id))
     }
 
+    /// Only a finished pairing can receive owner-selected artifact links.
+    pub(super) fn paired_phone(&self, id: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND ticket=0)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn still_authorized(&self, id: &str, token: &str) -> Result<bool> {
         Ok(self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND credential=?2)",

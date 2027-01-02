@@ -79,6 +79,7 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
     private var invitation: String?
     private var pageReady = false
     private var active = true
+    private var generation: UInt64 = 0
     private var web: WKWebView!
 
     override func loadView() {
@@ -97,7 +98,9 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
     }
 
     private func loadPage() {
+        generation &+= 1
         pageReady = false
+        web.isHidden = true
         if let html = orca_mobile_page() {
             defer { orca_mobile_release(html) }
             web.loadHTMLString(String(cString: html), baseURL: URL(string: "https://ruca.invalid/"))
@@ -118,6 +121,9 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
     }
 
     private func dispatch(_ action: String, value: String) {
+        guard active else { return }
+        generation &+= 1
+        let requestID = generation
         Self.worker.async { [weak self] in
             do {
                 var saved = (action == "reset-all" || action == "confirm-reset") ? "" : try Vault.read()
@@ -130,23 +136,25 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
                     guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], let view = reply["view"] as? String else { throw NSError(domain:"ruca", code: 2) }
                     if reply["erase"] as? Bool == true { try Vault.erase() }
                     if let update = reply["save"] as? String { try Vault.write(update); saved = update }
-                    guard let follow = reply["next"] as? String else { self?.display(view); break }
+                    guard let follow = reply["next"] as? String else { self?.display(view, requestID); break }
                     next = follow
                     input = ""
                 }
             } catch {
-                self?.display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-reset'>Clear saved hosts…</button>")
+                self?.display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-reset'>Clear saved hosts…</button>", requestID)
             }
         }
     }
 
-    private nonisolated func display(_ html: String) {
+    private nonisolated func display(_ html: String, _ requestID: UInt64) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.active, let web = self.web else { return }
+            guard let self, self.active, self.generation == requestID, let web = self.web else { return }
             let offered = self.invitation
             let arguments: [String: Any] = ["html": html, "link": offered ?? ""]
             web.callAsyncJavaScript("window.rucaView(html);return link ? window.rucaOffer(link) : false", arguments: arguments, in: nil, in: .page) { result in
-                if case .success(let filled) = result, filled as? Bool == true, self.invitation == offered { self.invitation = nil }
+                guard self.active, self.generation == requestID, case .success(let filled) = result else { return }
+                web.isHidden = false
+                if filled as? Bool == true, self.invitation == offered { self.invitation = nil }
             }
         }
     }
@@ -157,7 +165,7 @@ final class MobileScreen: UIViewController, WKScriptMessageHandler, WKNavigation
         if pageReady, active { dispatch("home", value: "") }
     }
 
-    func suspend() { active = false; web?.isHidden = true }
-    func resume() { active = true; web?.isHidden = false; if pageReady { dispatch("home", value: "") } }
-    func detach() { active = false; web?.configuration.userContentController.removeScriptMessageHandler(forName: "ruca"); web?.stopLoading() }
+    func suspend() { active = false; generation &+= 1; web?.isHidden = true }
+    func resume() { active = true; if pageReady { dispatch("home", value: "") } }
+    func detach() { active = false; generation &+= 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "ruca"); web?.stopLoading() }
 }

@@ -359,3 +359,67 @@ fn a_folder_gets_no_artifacts_of_another_one_that_had_its_path_and_number() {
     assert_eq!(slugs(&open()), [mine.slug]);
     assert_eq!(disk.stored(), 4);
 }
+
+#[test]
+fn final_delivery_rechecks_a_whole_page_after_slow_workspace_checks() -> io::Result<()> {
+    use ruca_artifacts::{LinkSelection, PublicOrigin};
+    let profile = tempfile::tempdir()?;
+    let a = tempfile::tempdir()?;
+    let b = tempfile::tempdir()?;
+    let first = Artifacts::at(profile.path(), a.path())?;
+    let second = Artifacts::at(profile.path(), b.path())?;
+    let epoch = uuid::Uuid::new_v4().to_string();
+    let other = uuid::Uuid::new_v4().to_string();
+    let origin = PublicOrigin::parse("https://share.example.invalid")?;
+    let alpha = first.publish("doc", &doc("original"))?;
+    let beta = second.publish("doc", &doc("second"))?;
+    let one = first.share(&alpha.slug, 1, &origin, 3600, &epoch)?;
+    let two = second.share(&beta.slug, 1, &origin, 3600, &other)?;
+    let page = [
+        LinkSelection {
+            folder: &first,
+            id: &alpha.slug,
+            registration: &epoch,
+            share_id: &one.share_id,
+        },
+        LinkSelection {
+            folder: &second,
+            id: &beta.slug,
+            registration: &other,
+            share_id: &two.share_id,
+        },
+    ];
+    let approved = Artifacts::confirm_links(&page)?;
+    assert_eq!(approved.len(), 2);
+    assert_eq!(approved[0].1.share_id, one.share_id);
+    assert_eq!(approved[1].1.share_id, two.share_id);
+    let chunk = first.read(&alpha.slug, 1, 0, MAX_CHUNK)?;
+    first.confirm_revisions([(chunk.slug.as_str(), chunk.revision)])?;
+    let start = first.publish("start", &doc("first on the page"))?;
+    let end = first.publish("end", &doc("last on the page"))?;
+    let revisions = [
+        (start.slug.as_str(), start.revision),
+        (chunk.slug.as_str(), chunk.revision),
+        (end.slug.as_str(), end.revision),
+    ];
+    first.confirm_revisions(revisions)?;
+    first.update(&alpha.slug, 1, &doc("new"))?;
+    assert_eq!(
+        first.confirm_revisions(revisions).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    first.confirm_revisions([revisions[0], revisions[2]])?;
+    assert!(
+        first
+            .confirm_revisions([(chunk.slug.as_str(), chunk.revision)])
+            .is_err()
+    );
+    assert_eq!(Artifacts::confirm_links(&page)?[0].0.revision, 2);
+    assert!(second.unshare(&beta.slug, 1, &two.share_id, &other)?);
+    assert!(Artifacts::confirm_links(&page).is_err());
+    assert!(Artifacts::confirm_links(&page[..1]).is_ok());
+    let new_link = second.share(&beta.slug, 1, &origin, 3600, &other)?;
+    assert_ne!(two.share_id, new_link.share_id);
+    assert!(Artifacts::confirm_links(&page).is_err());
+    Ok(())
+}

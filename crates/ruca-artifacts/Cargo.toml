@@ -9,6 +9,8 @@ publish.workspace = true
 base64 = "0.22"
 cap-fs-ext = "4"
 cap-std = "4"
+html5ever = "0.40"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rusqlite.workspace = true
 same-file = "1"
 serde.workspace = true

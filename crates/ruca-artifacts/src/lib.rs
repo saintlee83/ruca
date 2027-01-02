@@ -1,11 +1,12 @@
 //! Administrator-published local snapshots, scoped to the name and identity of one worktree.
 mod document;
+pub mod preview;
 mod publisher;
 pub use publisher::{Publication, PublicationAction, PublicationView};
 mod public;
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use document::read_document;
-pub use public::{PublicDocument, PublicLink, PublicOrigin};
+pub use public::{LinkSelection, PublicDocument, PublicLink, PublicOrigin};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
@@ -264,6 +265,9 @@ impl Artifacts {
         Ok((unknown, earlier))
     }
     fn reader(&self) -> io::Result<Option<Connection>> {
+        self.reader_with_timeout(Duration::from_secs(5))
+    }
+    fn reader_with_timeout(&self, wait: Duration) -> io::Result<Option<Connection>> {
         if !self.database.try_exists()? {
             return Ok(None);
         }
@@ -272,7 +276,7 @@ impl Artifacts {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(sql)?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(sql)?;
+        conn.busy_timeout(wait).map_err(sql)?;
         let ready = has_table(&conn, "artifacts")?;
         Ok(ready.then_some(conn))
     }
@@ -324,6 +328,37 @@ impl Artifacts {
         .optional()
         .map_err(sql)?
         .ok_or_else(missing)
+    }
+    /// Recheck published revisions after the host has finished its workspace
+    /// checks. Never queue behind a writer while holding the project catalog.
+    pub fn confirm_revisions<'a>(
+        &self,
+        expected: impl IntoIterator<Item = (&'a str, u64)>,
+    ) -> io::Result<()> {
+        let mut expected = expected.into_iter().peekable();
+        if expected.peek().is_none() {
+            return Ok(());
+        }
+        let mut db = self
+            .reader_with_timeout(Duration::ZERO)?
+            .ok_or_else(missing)?;
+        let tx = db.transaction().map_err(sql)?;
+        let mut query = tx
+            .prepare(
+                "SELECT revision FROM artifacts WHERE scope=?1 AND slug=?2 AND source IS NOT NULL",
+            )
+            .map_err(sql)?;
+        for (id, revision) in expected {
+            let found: u64 = query
+                .query_row(params![self.scope, slug(id)?], |r| r.get(0))
+                .optional()
+                .map_err(sql)?
+                .ok_or_else(missing)?;
+            if found != revision {
+                return Err(conflict());
+            }
+        }
+        Ok(())
     }
     pub fn show(&self, id: &str) -> io::Result<Metadata> {
         self.get(&self.reader()?.ok_or_else(missing)?, id)

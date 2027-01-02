@@ -70,6 +70,21 @@ jobs:
           report="$RUNNER_TEMP/paired-window-test.log"
           cargo test --locked --workspace --bin ruca-desktop -- --ignored --exact "$case_name" --color never | tee "$report"
           grep -Fxq "test $case_name ... ok" "$report"
+      - name: Test paired desktop and mobile readers
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          RUCA_HOME: ${{ runner.temp }}/paired-reader-test
+        shell: bash
+        run: |
+          cases=(
+            remote::tests::paired::shared_artifact_preview_is_inert_and_rechecks_publication
+          )
+          report="$RUNNER_TEMP/paired-reader-test.log"
+          cargo test --locked --workspace --bin ruca-desktop -- --ignored --exact "${cases[@]}" --test-threads=1 --color never | tee "$report"
+          for name in "${cases[@]}"; do
+            grep -Fxq "test $name ... ok" "$report"
+          done
+          python3 -B crates/ruca-mobile/tests/paired.py
       - name: Build Rust API documentation and the offline guide
         if: matrix.os == 'ubuntu-24.04'
         env:

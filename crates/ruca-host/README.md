@@ -1012,6 +1012,31 @@ Use `--share-references` at host startup to allow runtime clients to read manual
 
 Pass `--share-artifacts WORKTREE` for each active registered worktree whose published HTML and Markdown snapshots a paired runtime can read. The grant exposes `artifacts.list`, `artifacts.show` and `artifacts.readChunk`. A revoked document, stale revision, retired credential or inactive worktree prevents subsequent reads. The local administrator publishes, updates and revokes documents with `ruca artifact`. [Commands and access model](../ruca-artifacts/README.md)
 
+In the desktop **Remote runtime** window, choose **Worktrees**, then **Artifacts…** on the approved row. The host binds the grant to this directory and project registration. Removing and re-adding the same folder requires a fresh grant.
+
+### Select existing links for a phone
+
+Finish pairing first. Tap **Status** once to sign in with the new device credential. With the original host identity, find the device whose `ticket` is `false`. The artifact ID is the published `slug`. Only choose documents whose existing public links you intend to give this phone.
+
+```sh
+ruca-host devices --identity-file "$IDENTITY"
+ruca artifact --worktree "$WORKTREE" lookup --source-key "$SOURCE"
+ruca-host --identity-file "$IDENTITY" --listen "$SAME_ADDRESS" \
+  --share-mobile-artifact "$DEVICE_ID" "$WORKTREE" "$ARTIFACT_ID"
+```
+
+Restart with the same reachable address and any other required connection options. Repeat `--share-mobile-artifact` for up to 32 device and artifact pairs. The selection requires a current project registration and an existing, unexpired link. This command cannot create a public link or start a public listener. Desktop workspace access, mobile document access and publishing each have independent permissions.
+
+**A recipient can use the public URL independently.** Revoking a phone blocks later paired requests, including on an existing connection. To retire a URL the phone has received, also [withdraw that public link](../ruca-artifacts/README.md). Downloaded content can survive revocation. Updating the same link publishes the new revision to selected phones. A link issued after revocation or expiry requires a new host selection.
+
+The capability is `ruca.mobile-artifacts.v1`. Only a fully paired mobile credential may call the following methods.
+
+- `artifacts.mobileAvailability` accepts an empty object and returns whether this phone has a selection on the host. The selection can have zero active links.
+- `artifacts.mobileList` accepts `{}` or `{"cursor":"…"}`. A phone without a selection gets `status: "disabled"`. Otherwise `value.artifacts` contains up to eight entries ordered by UUID. Each has `shareUrl` and `artifact` metadata including `slug`, `shareId`, `revision` and `expiresAt`. Pass `value.nextCursor` until it is null. Refresh from the first page after a change.
+- `ruca.artifacts.mobilePreview` takes exactly `slug`, `revision` and `shareId` from the selected row. It checks the link before and after reading up to 64 KiB of UTF-8 source, then returns metadata, static text and `truncated`. The client renders the text with HTML escaping. It never opens the public URL.
+
+See [the mobile guide](../ruca-mobile/README.md#read-a-shared-artifact) for screen behavior.
+
 To select a port directly, use `--ssh ssh://user@hostname:2222` or save the same destination in `ruca environment add` or `edit`. Bracket IPv6 literals, for example `ssh://user@[::1]:2222`. OpenSSH loads the configured identity and requires a trusted host key for that host and port.
 
 ### Prepare the saved SSH login's Linux tools
