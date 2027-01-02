@@ -77,7 +77,45 @@ pub async fn follow_from(
     route: Route<'_>,
     terminal: uuid::Uuid,
     retries: u8,
+    after_byte: Option<u64>,
+    callback: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    follow_selected(offer, route, terminal, retries, after_byte, None, callback).await
+}
+
+/// Resolve the original pane and subscribe on that same authenticated
+/// connection. The host checks its pinned worker and journal on every page.
+pub async fn recover_from(
+    offer: Offer,
+    route: Route<'_>,
+    worktree_id: &str,
+    terminal: uuid::Uuid,
+    after_byte: Option<u64>,
+    callback: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    ensure!(
+        !worktree_id.is_empty() && !terminal.is_nil(),
+        "Choose the original worktree ID and terminal"
+    );
+    follow_selected(
+        offer,
+        route,
+        terminal,
+        0,
+        after_byte,
+        Some(worktree_id),
+        callback,
+    )
+    .await
+}
+
+async fn follow_selected(
+    offer: Offer,
+    route: Route<'_>,
+    terminal: uuid::Uuid,
+    retries: u8,
     mut after_byte: Option<u64>,
+    recovery: Option<&str>,
     mut callback: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
     ensure!(
@@ -100,7 +138,15 @@ pub async fn follow_from(
                     StreamEnd::Disconnected(e)
                 }
                 result => {
-                    stream(result?, terminal, attempt, &mut after_byte, &mut callback).await?
+                    stream(
+                        result?,
+                        terminal,
+                        attempt,
+                        &mut after_byte,
+                        recovery,
+                        &mut callback,
+                    )
+                    .await?
                 }
             },
             Route::Ssh(alias) => {
@@ -110,6 +156,7 @@ pub async fn follow_from(
                     terminal,
                     attempt,
                     &mut after_byte,
+                    recovery,
                     &mut callback,
                 )
                 .await?
@@ -122,6 +169,7 @@ pub async fn follow_from(
                     terminal,
                     attempt,
                     &mut after_byte,
+                    recovery,
                     &mut callback,
                 )
                 .await?
@@ -143,8 +191,17 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     terminal: uuid::Uuid,
     attempt: u8,
     after_byte: &mut Option<u64>,
+    recovery: Option<&str>,
     callback: &mut impl FnMut(Value) -> Result<()>,
 ) -> Result<StreamEnd> {
+    if let Some(worktree_id) = recovery {
+        let request = super::RuntimeRequest::TerminalRecoverPane {
+            worktree_id: worktree_id.to_owned(),
+            terminal,
+        };
+        let reply = timeout(WAIT, connection.request(request)).await??;
+        callback(recovered(&reply, worktree_id, terminal)?)?;
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let (method, params) = match *after_byte {
         Some(offset) => (
@@ -221,6 +278,34 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+fn recovered(reply: &Value, worktree: &str, terminal: uuid::Uuid) -> Result<Value> {
+    ensure!(
+        reply["ok"] == true && reply.get("streaming").is_none(),
+        "The host could not recover this pane. Check the original workspace, terminal and grant."
+    );
+    let pane = &reply["result"]["terminal"];
+    let id = terminal.to_string();
+    let live = match pane["state"].as_str() {
+        Some("running") => true,
+        Some("lost" | "exited" | "failed" | "stopped") => false,
+        _ => bail!("Unrecognized terminal state"),
+    };
+    ensure!(
+        ["handle", "incarnationId", "tabId", "leafId"]
+            .iter()
+            .all(|key| pane[*key] == id)
+            && pane["worktreeId"] == worktree
+            && pane["executionHostId"] == "local"
+            && pane["connected"] == live
+            && pane["writable"] == false
+            && pane
+                .get("ptyId")
+                .is_some_and(|pty| if live { *pty == id } else { pty.is_null() }),
+        "The host did not confirm the original read-only pane"
+    );
+    Ok(json!({"type":"pane","terminal":pane}))
+}
+
 fn verify_bytes(event: &Value, offset: u64) -> Result<u64> {
     ensure!(
         event["offset"].as_u64() == Some(offset),
@@ -251,6 +336,38 @@ fn verify_bytes(event: &Value, offset: u64) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_requires_the_confirmed_original_pane_before_subscribing() {
+        let id = uuid::Uuid::new_v4();
+        let worktree = "project::/work";
+        let mut reply = json!({"ok":true,"result":{"terminal":{
+            "handle":id,"tabId":id,"leafId":id,"incarnationId":id,
+            "executionHostId":"local","worktreeId":worktree,
+            "state":"running","connected":true,"ptyId":id,"writable":false
+        }}});
+        assert_eq!(recovered(&reply, worktree, id).unwrap()["type"], "pane");
+        for key in [
+            "handle",
+            "tabId",
+            "leafId",
+            "incarnationId",
+            "ptyId",
+            "worktreeId",
+            "executionHostId",
+        ] {
+            let mut other = reply.clone();
+            other["result"]["terminal"][key] = json!(uuid::Uuid::new_v4());
+            assert!(recovered(&other, worktree, id).is_err(), "{key}");
+        }
+        reply["result"]["terminal"]["state"] = json!("lost");
+        assert!(recovered(&reply, worktree, id).is_err());
+        reply["result"]["terminal"]["connected"] = json!(false);
+        reply["result"]["terminal"]["ptyId"] = Value::Null;
+        assert!(recovered(&reply, worktree, id).is_ok());
+        reply["result"]["terminal"]["writable"] = json!(true);
+        assert!(recovered(&reply, worktree, id).is_err());
+    }
 
     #[test]
     fn raw_pages_require_exact_offsets_lengths_and_valid_binary_data() {

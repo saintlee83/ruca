@@ -1,5 +1,7 @@
 //! Exercise the owner CLI with pinned loopback hosts and an isolated test provider.
 #![cfg(unix)]
+#[path = "federation/live.rs"]
+mod live;
 #[path = "federation/relay.rs"]
 mod relay;
 
@@ -24,9 +26,14 @@ set -eu
 label=$(tail -n 1)
 case "$label" in prompt-sentinel-418|other-sentinel-419) ;; *) exit 43 ;; esac
 printf '%s\n' "$label" >>admissions
+if test -f "preview-$label"; then cat "preview-$label"; fi
 touch "began-$label"
 ticks=0
 while test -e hold; do
+    if test -f "append-$label"; then
+        mv "append-$label" "reading-$label"
+        cat "reading-$label"
+    fi
     sleep 0.05
     ticks=$((ticks + 1))
     test "$ticks" -lt 1200 || exit 44
@@ -69,6 +76,8 @@ enum Permissions {
     Split,
     Questions,
     Replies,
+    Live,
+    LivePair,
 }
 
 struct Fixture {
@@ -148,10 +157,18 @@ impl Fixture {
     }
 
     fn serve(&mut self, grants: Permissions) -> Result<()> {
+        self.restart_worker_host(grants, false)
+    }
+
+    fn restart_worker_host(&mut self, grants: Permissions, new_identity: bool) -> Result<()> {
         let link = self.away.home.path().join("runtime.link");
         self.away._host.0.kill()?;
         self.away._host.0.wait()?;
         fs::remove_file(&link)?;
+        if new_identity {
+            let identity = self.away.home.path().join("host.db");
+            fs::rename(&identity, identity.with_extension("original"))?;
+        }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
         cmd.env("HOME", self.away.home.path())
             .env(
@@ -171,7 +188,19 @@ impl Fixture {
             .arg(self.run.to_string())
             .arg(self.task.to_string())
             .arg(&self.version);
-        if matches!(grants, Permissions::Questions | Permissions::Replies) {
+        if matches!(grants, Permissions::Live | Permissions::LivePair) {
+            cmd.arg("--share-peer-worker-live")
+                .arg(self.task.to_string());
+            if matches!(grants, Permissions::LivePair) {
+                cmd.arg("--allow-peer-worker")
+                    .arg("home")
+                    .arg(self.run.to_string())
+                    .arg(self.other.to_string())
+                    .arg(&self.version)
+                    .arg("--share-peer-worker-live")
+                    .arg(self.other.to_string());
+            }
+        } else if matches!(grants, Permissions::Questions | Permissions::Replies) {
             cmd.arg("--share-peer-worker-mail")
                 .arg(self.task.to_string());
             if matches!(grants, Permissions::Replies) {
@@ -194,7 +223,9 @@ impl Fixture {
             }
         }
         if matches!(grants, Permissions::AlsoLocal) {
-            cmd.arg("--start-run-task")
+            cmd.arg("--share-peer-worker-live")
+                .arg(self.task.to_string())
+                .arg("--start-run-task")
                 .arg(format!("{}:{}", self.run, self.task));
         }
         let mobile = self.away.home.path().join("worker-mobile.link");
@@ -600,6 +631,13 @@ async fn locally_started_workers_cannot_be_adopted_by_an_approved_peer() -> Resu
                 .contains(&capability),
             advertised
         );
+        assert_eq!(
+            status["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(ruca_remote::federation::LIVE)),
+            advertised
+        );
     }
     let show = ruca_remote::federation::Action::Show.method();
     let plain = json!({"dispatch":f.task});
@@ -617,6 +655,18 @@ async fn locally_started_workers_cannot_be_adopted_by_an_approved_peer() -> Resu
     f.began()?;
     let request = uuid();
     rejected(f.start(&request));
+    let read = ruca_remote::federation::Action::Read.method();
+    let session = local["worker"]["sessionId"].as_str().unwrap();
+    let direct = json!({"dispatch": f.task,"run": f.run,"session":session});
+    assert_eq!(
+        owner.call(read, direct.clone()).await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        mobile.call(read, direct).await?["error"]["code"],
+        "permission_denied"
+    );
+    rejected(live::read(&f, f.task, session, &[]));
     for action in ["show", "stop", "retain", "release", "read-output"] {
         rejected(f.op(action));
     }

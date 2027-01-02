@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const CAPABILITY: &str = "ruca.runs.peerWorker.v1";
+pub const LIVE: &str = "ruca.runs.peerWorkerLive.v1";
 pub const RELAY: &str = "ruca.runs.peerWorkerMail.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub enum Action {
     Start,
     Show,
     Fleet,
+    Read,
     Output,
     Retain,
     Release,
@@ -26,6 +28,7 @@ impl Action {
             Self::Start => "orchestration.federationAttachStart",
             Self::Show => "orchestration.federationShow",
             Self::Fleet => "orchestration.federationFleetSnapshot",
+            Self::Read => "orchestration.federationRead",
             Self::Output => "orchestration.federationReadOutput",
             Self::Retain => "orchestration.federationRetain",
             Self::Release => "orchestration.federationRelease",
@@ -61,6 +64,20 @@ pub enum Command {
     Fleet {
         #[arg(required=true,num_args=1..=16)]
         dispatches: Vec<Uuid>,
+    },
+    /// Read just the assistant text of this running worker, including provisional messages.
+    Read {
+        dispatch: Uuid,
+        #[arg(long)]
+        run: Uuid,
+        #[arg(long)]
+        session: Uuid,
+        /// Use nextCursor from the previous page. Omit to start over.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Maximum number of Unicode characters. Each page fits 60 KiB of escaped text.
+        #[arg(long, default_value_t = 61_440, value_parser=clap::value_parser!(u16).range(1..=61_440))]
+        limit: u16,
     },
     /// Read a UTF-8 page of one approved, completed answer.
     ReadOutput {
@@ -130,6 +147,7 @@ impl Command {
             Self::Start { .. } => Action::Start,
             Self::Show { .. } => Action::Show,
             Self::Fleet { .. } => Action::Fleet,
+            Self::Read { .. } => Action::Read,
             Self::ReadOutput { .. } => Action::Output,
             Self::Retain { .. } => Action::Retain,
             Self::Release { .. } => Action::Release,
@@ -150,6 +168,37 @@ mod tests {
     struct Cli {
         #[command(subcommand)]
         command: Command,
+    }
+
+    #[test]
+    fn live_read_requires_a_run_and_session_and_has_no_transcript_selector() {
+        let task = Uuid::new_v4().to_string();
+        let run = Uuid::new_v4().to_string();
+        let session = Uuid::new_v4().to_string();
+        let args = [
+            "federation",
+            "read",
+            &task,
+            "--run",
+            &run,
+            "--session",
+            &session,
+        ];
+        let cmd = Cli::try_parse_from(args).unwrap().command;
+        assert_eq!(cmd.action().method(), "orchestration.federationRead");
+        assert!(!cmd.action().is_relay());
+        assert!(Cli::try_parse_from(&args[..5]).is_err());
+        for extra in [
+            ["--offset", "0"],
+            ["--limit", "0"],
+            ["--limit", "61441"],
+            ["--source", "terminal"],
+        ] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
+        let mut value = serde_json::to_value(cmd).unwrap();
+        value["chat"] = serde_json::json!(Uuid::new_v4());
+        assert!(serde_json::from_value::<Command>(value).is_err());
     }
 
     #[test]

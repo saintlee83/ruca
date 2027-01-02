@@ -15,6 +15,7 @@ use super::{
     timing::{THOUGHT, wordless},
 };
 use crate::Uuid;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -297,14 +298,14 @@ impl Reader {
     /// Reads what was added since. Tells whether that changed anything. A turn without the file, one
     /// it cannot read and one of a Ruca that writes it otherwise have nothing live.
     pub fn read(&mut self) -> bool {
-        self.more().unwrap_or_else(|_| {
-            (self.first, self.at) = (vec![], 0);
-            std::mem::take(&mut self.live) != Live::default()
-        })
+        self.more().unwrap_or_else(|_| self.forget_preview())
     }
 
     fn more(&mut self) -> io::Result<bool> {
-        let mut file = File::open(&self.path)?;
+        self.read_file(File::open(&self.path)?, None)
+    }
+
+    fn read_file(&mut self, mut file: File, expected: Option<Uuid>) -> io::Result<bool> {
         let mut first = Vec::new();
         (&mut file).take(64).read_to_end(&mut first)?;
         let first = first.split_inclusive(|byte| *byte == b'\n').next();
@@ -312,24 +313,97 @@ impl Reader {
         if !first.starts_with(FORM) || !first.ends_with(b"\n") {
             return Err(super::invalid("Nothing is written there"));
         }
+        if let Some(session) = expected {
+            let mark = &first[FORM.len()..first.len() - 1];
+            if mark.len() == 32 && mark.iter().all(u8::is_ascii_hexdigit) {
+                // Older workers did not include the session in their header.
+                return Ok(self.forget_preview());
+            }
+            let prefix = format!("{}.", URL_SAFE_NO_PAD.encode(session.as_bytes()));
+            if mark.len() != prefix.len() + 22 || !mark.starts_with(prefix.as_bytes()) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        let mut changed = false;
         if first != self.first {
+            if expected.is_some() {
+                changed = self.forget_preview();
+            }
             (self.first, self.at) = (first.to_owned(), first.len() as u64);
         }
         file.seek(SeekFrom::Start(self.at))?;
         let mut added = Vec::new();
-        file.read_to_end(&mut added)?;
+        if expected.is_some() {
+            const LIMIT: u64 = 16 * 1024 * 1024;
+            if file.metadata()?.len() < self.at {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            file.take(LIMIT + 1).read_to_end(&mut added)?;
+            if added.len() as u64 > LIMIT {
+                return Err(io::Error::other("Live turn exceeds the read limit"));
+            }
+        } else {
+            file.read_to_end(&mut added)?;
+        }
         // A worker that died can have left half a line.
         let whole = added.iter().rposition(|byte| *byte == b'\n');
         let added = &added[..whole.map_or(0, |at| at + 1)];
         self.at += added.len() as u64;
         let lines = added.split(|byte| *byte == b'\n');
         let ops = lines.filter_map(|line| serde_json::from_slice(line).ok());
-        let mut changed = false;
-        for op in ops {
+        for mut op in ops {
+            if expected.is_some() {
+                // A peer reader retains assistant text only.
+                match &mut op {
+                    Op::Thought(_) | Op::Printed { .. } => continue,
+                    Op::All(all) => {
+                        all.thought = None;
+                        all.printed.clear();
+                    }
+                    _ => {}
+                }
+            }
             self.live.apply(&op);
             changed = true;
         }
         Ok(changed)
+    }
+}
+
+/// The desktop treats the whole first line as an opaque file revision. Include
+/// the session ID so another worker's live file cannot supply a peer's reply.
+/// Two unpadded UUIDs plus framing still fit the 64-byte header read.
+fn header(path: &Path) -> Vec<u8> {
+    let revision = Uuid::new_v4();
+    let session = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str()?.parse::<Uuid>().ok());
+    let mark = match session {
+        Some(id) => format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(id.as_bytes()),
+            URL_SAFE_NO_PAD.encode(revision.as_bytes())
+        ),
+        None => revision.simple().to_string(),
+    };
+    [FORM, mark.as_bytes(), b"\n"].concat()
+}
+
+impl Reader {
+    fn forget_preview(&mut self) -> bool {
+        (self.first, self.at) = (vec![], 0);
+        std::mem::take(&mut self.live) != Live::default()
+    }
+
+    /// Verify each file before reusing an earlier prefix. The writer appends
+    /// complete operations or publishes a new file with a different header.
+    pub(super) fn read_peer(&mut self, turn: Uuid) -> io::Result<bool> {
+        let file = match crate::private::ownership_file(&self.path, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(self.forget_preview()),
+            file => file?,
+        };
+        self.read_file(file, Some(turn))
     }
 }
 
@@ -441,7 +515,7 @@ fn begin(path: &Path, live: &Live) -> io::Result<(File, u64)> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&next)?;
-    let mut text = [FORM, format!("{}\n", Uuid::new_v4().simple()).as_bytes()].concat();
+    let mut text = header(path);
     line(&mut text, &Op::All(live.clone()))?;
     file.write_all(&text)?;
     fs::rename(&next, path)?;

@@ -1,4 +1,5 @@
 //! Updates for host-selected installations. RPC arguments select a provider, never a program or arguments.
+mod availability;
 mod policy;
 mod process;
 mod providers;

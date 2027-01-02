@@ -1,5 +1,8 @@
 //! The owner's diagnostic grant applies to one terminal and one registered
 //! workspace. It grants no transcript, input, launch or process capabilities.
+mod pane;
+pub(crate) use pane::Panes;
+
 use super::{DENIED, Fault, INVALID, Store, UNAVAILABLE, Uuid};
 use crate::worktree_ps::Grant;
 use anyhow::{Result, ensure};

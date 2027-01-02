@@ -1,4 +1,5 @@
 //! Observe changes to explicitly granted data. Dropping the socket also cancels the subscription.
+mod agents;
 use super::{Connection, Offer, Query, check_reply, send_rpc, terminal_follow::Route, text};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use uuid::Uuid;
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Stop after this many updates, counting the initial snapshot.
+    /// Count snapshots and events. The completion watch's ready line does not count.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     pub count: Option<u32>,
     #[command(subcommand)]
@@ -25,6 +26,10 @@ pub enum Topic {
     Chat { session: Uuid },
     /// Watch state changes across shared native chats, without message content.
     Status,
+    /// Watch future verdicts for one native chat or all currently shared native chats.
+    Completions { session: Option<Uuid> },
+    /// Watch the approved native chat launchers on the host's PATH.
+    Availability,
     /// Watch the newest 25 dispatched workers of one run.
     Workers {
         #[arg(long)]
@@ -79,7 +84,26 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     options: Options,
     mut output: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
+    let feed = agents::Feed::of(&options.topic)?;
     let (method, stop, params, cap) = match options.topic {
+        Topic::Completions { session } => {
+            let mut params = json!({"ready":true});
+            if let Some(id) = session {
+                params["sessionId"] = json!(id);
+            }
+            (
+                "agentSession.subscribeTurnCompletions",
+                "agentSession.unsubscribe",
+                params,
+                super::agent_chat::COMPLETIONS,
+            )
+        }
+        Topic::Availability => (
+            "agentSession.subscribeAvailability",
+            "agentSession.unsubscribe",
+            json!({}),
+            super::agent_chat::AVAILABILITY,
+        ),
         Topic::Accounts => (
             "accounts.subscribe",
             "accounts.unsubscribe",
@@ -123,6 +147,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     let signal = tokio::signal::ctrl_c();
     tokio::pin!(signal);
     let mut revision = 0u64;
+    let mut delivered = 0u64;
     let mut token = None;
     loop {
         let encrypted = tokio::select! {
@@ -134,19 +159,36 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
         check_reply(&reply, &request).map_err(anyhow::Error::msg)?;
-        ensure!(reply["ok"] == true, "{}", reply["error"]);
+        if feed.is_some() {
+            ensure!(
+                reply["ok"] == true && reply["streaming"] == true,
+                "Agent watch ended. Check the selected host and its grants."
+            );
+        } else {
+            ensure!(reply["ok"] == true, "{}", reply["error"]);
+        }
         let event = reply["result"].take();
         let current = event["subscriptionId"]
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
             .context("Missing subscription ID")?;
         ensure!(
-            token.get_or_insert(current) == &current && event["revision"] == revision,
+            !current.is_nil()
+                && token.get_or_insert(current) == &current
+                && event["revision"] == revision,
             "The observation cursor changed unexpectedly"
         );
+        if let Some(feed) = &feed {
+            feed.validate(&event, revision)?;
+        }
+        let ready = matches!(feed, Some(agents::Feed::Completions(_))) && revision == 0;
         output(event)?;
         revision += 1;
-        if options.count.is_some_and(|n| u64::from(n) == revision) {
+        if ready {
+            continue;
+        }
+        delivered += 1;
+        if options.count.is_some_and(|n| u64::from(n) == delivered) {
             break;
         }
     }
@@ -162,7 +204,9 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
                 ensure!(
-                    reply["result"]["unsubscribed"] == true,
+                    reply["ok"] == true
+                        && reply["streaming"] != true
+                        && reply["result"]["unsubscribed"] == true,
                     "Host did not close the subscription"
                 );
                 return Ok::<(), anyhow::Error>(());

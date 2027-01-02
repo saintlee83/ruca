@@ -1,6 +1,9 @@
 //! A read-only check of one interactive terminal and its retained text.
 //! The saved desktop tab is only a placement hint. The launch directory,
 //! registration and original journal identify the terminal being inspected.
+mod pane;
+pub use pane::Pane;
+
 use crate::{
     JOURNAL_LIMIT, Session, State, Uuid, control, db_err, invalid, plain_transcript, private,
 };
@@ -451,6 +454,47 @@ mod tests {
         fn target(&self) -> io::Result<Target> {
             Target::capture(&self.store, &self.project, &self.cwd, self.id)
         }
+    }
+
+    #[test]
+    fn pane_never_attaches_to_an_unproven_or_replacement_worker() -> io::Result<()> {
+        let f = Fixture::new()?;
+        f.db.execute_batch(
+            "UPDATE session SET state='running'; INSERT INTO output VALUES(3,x'616263')",
+        )
+        .map_err(db_err)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .open(f.dir.join("owner.lock"))?;
+        lock.try_lock().map_err(io::Error::other)?;
+        // A locked file alone suffices for legacy diagnostics, not reattachment.
+        assert_eq!(f.inspect()?["status"], "live");
+        assert!(f.target()?.into_pane(&f.store).is_err());
+        lock.unlock()?;
+        let pane = f.target()?.into_pane(&f.store)?;
+        let (state, history) = pane.describe(&f.store)?.unwrap();
+        assert_eq!(state, State::Lost);
+        assert_eq!(history["endByte"], 3);
+        lock.try_lock().map_err(io::Error::other)?;
+        assert!(pane.describe(&f.store).is_err());
+        lock.unlock()?;
+        assert_eq!(f.inspect()?["status"], "lost");
+        Ok(())
+    }
+
+    #[test]
+    fn pane_rechecks_launch_identity_after_reading_each_page() -> io::Result<()> {
+        let f = Fixture::new()?;
+        let pane = f.target()?.into_pane(&f.store)?;
+        let result = pane.read(&f.store, |_, state| {
+            assert_eq!(state, State::Exited);
+            f.db.execute("UPDATE session SET created=created+1", [])
+                .unwrap();
+            "do not publish"
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        Ok(())
     }
 
     #[test]

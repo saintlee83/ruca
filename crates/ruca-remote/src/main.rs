@@ -1885,7 +1885,7 @@ enum Action {
     /// Request local review of a new browser tab. Stay connected for the decision.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Browser(ruca_remote::browser::Options),
-    /// Print JSON changes to shared accounts, chats, workers or approvals.
+    /// Watch shared chats, turn completions, agent availability, accounts, workers or approvals.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Watch(ruca_remote::watch::Options),
     /// Follow up to four shared terminals over one encrypted binary connection.
@@ -1957,6 +1957,20 @@ enum Action {
     TerminalRecovery {
         worktree: String,
         terminal: uuid::Uuid,
+    },
+    /// Reconnect to an approved PTY or identify its retained history. Never rerun its command.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalRecoverPane {
+        /// Exact worktreeId from the original terminal-show result.
+        worktree_id: String,
+        /// Original terminal handle (UUID).
+        terminal: uuid::Uuid,
+        /// Print the pane status, then follow read-only screen events on this connection.
+        #[arg(long)]
+        follow: bool,
+        /// Resume at the last nextOffset, receiving base64 bytes instead of screen events.
+        #[arg(long, requires="follow", value_parser=clap::value_parser!(u64).range(..=i64::MAX as u64))]
+        after_byte: Option<u64>,
     },
     /// Preview sleep. Repeat with --approval to apply, or add --cancel to discard the preview.
     WorktreeSleep {
@@ -4406,6 +4420,40 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::TerminalRecovery { worktree, terminal } => {
             RuntimeRequest::TerminalRecovery { worktree, terminal }
         }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::TerminalRecoverPane {
+            worktree_id,
+            terminal,
+            follow,
+            after_byte,
+        } => {
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Pane recovery requires a runtime pairing"
+            );
+            if follow {
+                use std::io::Write;
+                let mut output = io::stdout().lock();
+                ruca_remote::terminal_follow::recover_from(
+                    runtime_offer()?,
+                    route(),
+                    &worktree_id,
+                    terminal,
+                    after_byte,
+                    |event| {
+                        writeln!(output, "{event}")?;
+                        output.flush()?;
+                        Ok(())
+                    },
+                )
+                .await?;
+                return Ok(true);
+            }
+            RuntimeRequest::TerminalRecoverPane {
+                worktree_id,
+                terminal,
+            }
+        }
         Action::WorktreeSleep {
             worktree,
             approval,
@@ -4994,6 +5042,38 @@ fn on_cli_stack(check: fn()) {
         .unwrap()
         .join()
         .unwrap()
+}
+
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+#[test]
+fn terminal_recover_pane_cli_only_accepts_read_options() {
+    on_cli_stack(|| {
+        let args = [
+            "ruca-remote",
+            "terminal-recover-pane",
+            "repo::/work",
+            "11111111-1111-4111-8111-111111111111",
+        ];
+        let cli =
+            Cli::try_parse_from(args.into_iter().chain(["--follow", "--after-byte", "7"])).unwrap();
+        assert!(matches!(
+            cli.query,
+            Action::TerminalRecoverPane {
+                follow: true,
+                after_byte: Some(7),
+                ..
+            }
+        ));
+        for extra in [
+            &["--after-byte", "1"][..],
+            &["--follow", "--after-byte", "18446744073709551615"],
+            &["--restart"],
+            &["--command", "echo"],
+            &["--input", "text"],
+        ] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra.iter().copied())).is_err());
+        }
+    });
 }
 
 #[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]

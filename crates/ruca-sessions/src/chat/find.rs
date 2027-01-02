@@ -2,6 +2,7 @@
 //! columns enter the scanner. No attachment, approval, step or queued draft is
 //! read. Find returns positions and counts. Separate reads on the same
 //! target locate queued operations and prepare a visible-text excerpt.
+pub mod completions;
 mod excerpt;
 mod operations;
 #[cfg(test)]

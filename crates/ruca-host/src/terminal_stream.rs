@@ -124,6 +124,8 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Streams {
     slots: Vec<Slot>,
+    // At most the 32 selections approved at startup, for this connection only.
+    recovered: std::collections::BTreeSet<String>,
 }
 
 pub(super) async fn emit(
@@ -140,6 +142,10 @@ pub(super) async fn emit(
 }
 
 impl Streams {
+    pub(super) fn recovered(&mut self, handle: String) {
+        self.recovered.insert(handle);
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.slots.is_empty()
     }
@@ -305,15 +311,26 @@ impl Streams {
                 i += 1;
                 continue;
             }
-            let params =
-                json!({"terminal":slot.terminal,"position":slot.position,"cleared":slot.cleared});
-            let method = if slot.byte_stream {
-                "terminal.subscribeBytes"
-            } else {
-                "terminal.subscribe"
-            };
+            let terminal = slot.terminal.clone();
+            let recovered = self.recovered.contains(&terminal);
+            let (bytes, position, cleared) = (slot.byte_stream, slot.position, slot.cleared);
             let worker = Arc::clone(host);
             let result = tokio::task::spawn_blocking(move || {
+                if recovered {
+                    return worker.terminal_panes.page(
+                        &worker.store,
+                        &terminal,
+                        bytes,
+                        position,
+                        cleared,
+                    );
+                }
+                let method = if bytes {
+                    "terminal.subscribeBytes"
+                } else {
+                    "terminal.subscribe"
+                };
+                let params = json!({"terminal":terminal,"position":position,"cleared":cleared});
                 terminals::query(
                     &worker.terminals,
                     &worker.terminal_controls,
@@ -322,10 +339,17 @@ impl Streams {
                     &params,
                     "",
                 )
+                .map(Some)
             })
             .await?;
             match result {
-                Ok(mut result) => {
+                Ok(None) => {
+                    // The original worker is still committing the final PTY
+                    // output. Retry this slot without advancing its cursor.
+                    i += 1;
+                    continue;
+                }
+                Ok(Some(mut result)) => {
                     let pos = result["position"].as_u64().expect("local journal position");
                     if let Some(token) = &slot.token
                         && !slot.acknowledged
