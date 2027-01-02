@@ -1,5 +1,6 @@
 //! Persist the pending profile in the platform keystore before calling `finish`.
 //! This keeps the same replacement token across a timeout or interrupted exchange.
+pub(super) mod artifacts;
 use super::{Connection, Offer, Query};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,16 @@ impl MobileProfile {
             offer.endpoint[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
         ))
     }
+    /// Identify a local selection without putting a pairing credential in the view.
+    pub fn selection_id(&self, label: &str) -> Result<String> {
+        let offer = Offer::read_for(self.code.as_bytes(), "mobile")?;
+        Ok(ruca_relay_client::hash(&serde_json::to_vec(&(
+            offer.pinned_host_key(),
+            offer.paired_device_id,
+            label,
+        ))?))
+    }
+
     pub fn uses_relay(&self) -> bool {
         self.relay.is_some()
     }
@@ -237,34 +248,37 @@ impl MobileProfile {
         }
         exchange
     }
-    pub async fn inspect(&self, query: Query) -> Result<Value> {
+    async fn connection(&self) -> Result<Connection> {
         ensure!(!self.pending(), "Finish mobile pairing first");
         let offer = Offer::read_for(self.code.as_bytes(), "mobile")?;
+        let conn = if let Some(c) = &self.relay {
+            let version = c
+                .version
+                .filter(|v| *v > 0)
+                .context("Missing paired relay version")?;
+            let (mut conn, _) = super::relay::open(offer, Some((&c.token, Some(version)))).await?;
+            let req = uuid::Uuid::new_v4().to_string();
+            let confirmed = conn
+                .call(
+                    "pairing.getEndpoints",
+                    Some(json!({"resumeConfirmReqId":req})),
+                )
+                .await?;
+            ensure!(
+                confirmed["ok"] == true
+                    && confirmed["result"]["resumeConfirmation"]["reqId"] == req,
+                "Relay resume confirmation failed"
+            );
+            conn
+        } else {
+            Connection::open(offer, false).await?
+        };
+        Ok(conn)
+    }
+
+    pub async fn inspect(&self, query: Query) -> Result<Value> {
         timeout(Duration::from_secs(15), async {
-            let mut conn = if let Some(c) = &self.relay {
-                let version = c
-                    .version
-                    .filter(|v| *v > 0)
-                    .context("Missing paired relay version")?;
-                let (mut conn, _) =
-                    super::relay::open(offer, Some((&c.token, Some(version)))).await?;
-                let req = uuid::Uuid::new_v4().to_string();
-                let confirmed = conn
-                    .call(
-                        "pairing.getEndpoints",
-                        Some(json!({"resumeConfirmReqId":req})),
-                    )
-                    .await?;
-                ensure!(
-                    confirmed["ok"] == true
-                        && confirmed["result"]["resumeConfirmation"]["reqId"] == req,
-                    "Relay resume confirmation failed"
-                );
-                conn
-            } else {
-                Connection::open(offer, false).await?
-            };
-            conn.call(query.method(), None).await
+            self.connection().await?.call(query.method(), None).await
         })
         .await
         .context("Mobile request timed out")?

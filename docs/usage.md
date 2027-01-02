@@ -1396,6 +1396,12 @@ The next turn starts with a new skill, also in groups and automations, but not i
 
 In **Artifacts**, use the row menu or right-click to view details, copy source or an ID, open a read-only browser tab, or delete a reviewed version. Switch between **Preview** and **Source** in the details drawer. HTML and Markdown previews show text and formatting without running scripts or loading external resources. Previews stop at 512 KiB or 2,048 blocks. Use paged source or copy the original for a longer artifact. Bulk deletion applies to the selected visible revisions. If the list cannot be read again, the page says why and keeps showing what it read before. Artifacts belong to the folder of the workspace, not to its path. If you put another folder in its place, delete them first: Ruca can no longer list them, or some disks take the new folder for the old one, and it shows them.
 
+### Read a shared artifact
+
+In **Remote runtime → Worktrees**, choose **Artifacts…** beside the workspace. Pick **Preview** to read text from a published HTML or Markdown document of up to 512 KiB. Use **Previous** and **Next** for longer text. **Back to artifacts** returns to the document list. The view checks access and the revision again about every 30 seconds. If the host no longer confirms the selection, refresh the list. These previews never run a script or open a linked resource.
+
+The owner grants desktop access with `--share-artifacts WORKTREE`. A phone needs [its own selection](../crates/ruca-host/README.md#select-existing-links-for-a-phone). On Android or iOS choose **Artifacts → Read preview**. The text comes from the first 64 KiB. Refresh **Artifacts** to check for withdrawn links.
+
 ## Remote hosts and mobile
 
 See [Run and recover backend work](backend-operations.md) for reviewed task plans, worker and peer replies, queue recovery, activity marks and read-only storage scans. The guide lists the host grants needed for each command.

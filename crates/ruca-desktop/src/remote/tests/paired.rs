@@ -24,7 +24,13 @@ impl Drop for Host {
     }
 }
 
-fn host(folder: &Path, profile: &Path, workspace: &Path, link: &Path) -> io::Result<Host> {
+fn host(
+    folder: &Path,
+    profile: &Path,
+    workspace: &Path,
+    link: &Path,
+    grant: &str,
+) -> io::Result<Host> {
     // Run the host from this build only. A missing binary is a test
     // failure, even if an installation is available on the system.
     let exe = std::env::current_exe()?;
@@ -51,7 +57,7 @@ fn host(folder: &Path, profile: &Path, workspace: &Path, link: &Path) -> io::Res
             .arg(folder.join("host.db"))
             .arg("--pairing-file")
             .arg(link)
-            .arg("--allow-browser-review")
+            .arg(grant)
             .arg(workspace)
             .spawn()?,
     );
@@ -98,6 +104,52 @@ fn until<T>(
 
 #[test]
 #[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
+fn shared_artifact_preview_is_inert_and_rechecks_publication() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().canonicalize()?;
+    let mut owner = crate::tests::window(&folder)?;
+    let store = owner.state().store.clone();
+    let profile = store.profile_dir();
+    let path = owner.state().workspace.clone().unwrap();
+    let published = ruca_artifacts::Artifacts::at(profile, &path)?;
+    let row = published.publish("fixture", &ruca_artifacts::Document {
+        filename: "report.html",
+        title: Some("Workspace report"),
+        mime: "text/html",
+        content: "<script>ignored()</script><a href='https://example.invalid'>Published text</a>",
+    })?;
+    let link = folder.join("artifacts.link");
+    let _server = host(&folder, profile, &path, &link, "--share-artifacts")?;
+    let mut client = remote_window();
+    client.state_mut().destination(link, None);
+    client.run_steps(4);
+    let mut read = |client: &mut Window, label: &str| {
+        press(client, label);
+        until(client, &mut owner, label, |client, _| {
+            client.state().pending.is_none()
+        });
+        client.run_steps(4);
+    };
+    read(&mut client, "Worktrees");
+    read(&mut client, "Artifacts…");
+    client.get_by_label("Workspace report");
+    read(&mut client, "Preview");
+    client.get_by_label("Published text");
+    for absent in ["ignored()", "example.invalid", "local-only"] {
+        assert!(client.query_by_label_contains(absent).is_none());
+    }
+    read(&mut client, "Back to artifacts");
+    published.unpublish(&row.slug, row.revision)?;
+    read(&mut client, "Preview");
+    assert!(matches!(&client.state().reply, Some(Err(_))));
+    assert!(client.query_by_label("Published text").is_none());
+    read(&mut client, "Refresh list");
+    client.get_by_label("No shared artifacts on this page.");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
 fn browser_decisions_between_windows() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let folder = temp.path().canonicalize()?;
@@ -112,7 +164,7 @@ fn browser_decisions_between_windows() -> io::Result<()> {
     let path = owner.state().workspace.clone().unwrap();
     let tabs = owner.state().benches[&path].list.len();
     let link = folder.join("access.link");
-    let _server = host(&folder, profile, &path, &link)?;
+    let _server = host(&folder, profile, &path, &link, "--allow-browser-review")?;
 
     let mut client = remote_window();
     client.state_mut().destination(link, None);

@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     private AtomicFile store;
     private volatile boolean closed;
     private boolean pageReady, paused;
+    private long generation;
     private String invitation;
 
     @Override public void onCreate(Bundle state) {
@@ -45,6 +46,7 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         store = new AtomicFile(new File(getNoBackupFilesDir(), "paired-host"));
         web = new WebView(this);
+        web.setVisibility(View.INVISIBLE);
         web.setSaveEnabled(false);
         web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         web.getSettings().setJavaScriptEnabled(true);
@@ -86,6 +88,8 @@ public final class MainActivity extends Activity {
     }
 
     private void dispatch(String action, String value) {
+        if (paused || closed) return;
+        long requestID = ++generation;
         WORK.execute(() -> {
             if (closed) return;
             try {
@@ -100,25 +104,28 @@ public final class MainActivity extends Activity {
                         writeProfile(saved);
                     }
                     if (!reply.has("next") || closed) {
-                        display(reply.getString("view"));
+                        display(reply.getString("view"), requestID);
                         return;
                     }
                     next = reply.getString("next");
                     input = "";
                 }
             } catch (Exception ex) {
-                display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-reset'>Clear saved hosts…</button>");
+                display("<h1>Protected storage unavailable</h1><p>Unlock the phone and retry.</p><button data-action='home'>Retry</button><button data-action='confirm-reset'>Clear saved hosts…</button>", requestID);
             }
         });
     }
 
-    private void display(String html) {
+    private void display(String html, long requestID) {
         runOnUiThread(() -> {
-            if (closed || paused) return;
+            if (closed || paused || generation != requestID) return;
             String offered = invitation;
-            String script = "window.rucaView(" + JSONObject.quote(html) + ");";
+            String script = "window.rucaView(" + JSONObject.quote(html) + ");false;";
             if (offered != null) script += "window.rucaOffer(" + JSONObject.quote(offered) + ")";
             web.evaluateJavascript(script, result -> {
+                if (closed || paused || generation != requestID) return;
+                if (!"true".equals(result) && !"false".equals(result)) return;
+                web.setVisibility(View.VISIBLE);
                 if ("true".equals(result) && offered != null && offered.equals(invitation)) invitation = null;
             });
         });
@@ -167,7 +174,7 @@ public final class MainActivity extends Activity {
         if (!java.util.Arrays.equals(record, store.readFully())) throw new java.io.IOException("Credential was not committed");
     }
 
-    @Override protected void onPause() { paused = true; web.onPause(); super.onPause(); }
+    @Override protected void onPause() { paused = true; generation++; web.setVisibility(View.INVISIBLE); web.onPause(); super.onPause(); }
     @Override protected void onResume() {
         super.onResume(); paused = false; web.onResume();
         if (pageReady) dispatch("home", "");

@@ -1,6 +1,6 @@
 //! Only projected display fields leave the background thread. An in-flight
 //! request belongs to one destination and the form that submitted it.
-use super::{egui, summary};
+use super::{artifacts, egui, summary};
 use ruca_remote::{
     Offer, Query, Report, RuntimeRequest, agent_accounts, bots, browser, display_reply, plugins,
     terminal_follow::Route,
@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 
 pub(super) enum Action {
     Catalog(Query),
+    Artifacts(artifacts::Request),
     Accounts,
     Tidy(Uuid),
     Panel {
@@ -30,7 +31,8 @@ pub(super) enum Action {
 }
 
 pub(super) enum Display {
-    Catalog(Query, Report),
+    Catalog(Query, Report, Option<String>),
+    Artifacts(Box<artifacts::View>, artifacts::Checked),
     Accounts(summary::Accounts),
     Tidy(summary::Tidy),
     Panel(ruca_plugins::panels::Panel),
@@ -79,7 +81,15 @@ async fn execute(
     match action {
         Action::Catalog(kind) => {
             let data = query(offer, kind.into()).await?;
-            display_reply(kind, &data).map(|report| Display::Catalog(kind, report))
+            let runtime = artifacts::runtime(&data).map(str::to_owned);
+            display_reply(kind, &data).map(|report| Display::Catalog(kind, report, runtime))
+        }
+        Action::Artifacts(request) => {
+            let read = artifacts::fetch(request, |operation| query(offer.clone(), operation));
+            let (view, checked) = tokio::time::timeout(std::time::Duration::from_secs(60), read)
+                .await
+                .map_err(|_| "Reading the shared artifact timed out. Refresh the list.")??;
+            Ok(Display::Artifacts(Box::new(view), checked))
         }
         Action::Accounts => {
             let data = query(
@@ -186,17 +196,24 @@ pub(super) fn start(
                 return Err("Request cancelled.");
             }
             let (offer, key) = bound_link(&path, pin.as_deref(), &action)?;
+            let reading_artifacts = matches!(action, Action::Artifacts(_));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|_| "Could not initialize the connection.")?;
-            rt.block_on(async {
+            let display = rt.block_on(async {
                 tokio::select! {
                     biased;
                     _=tx.closed()=>Err("Request cancelled."),
-                    result=execute(offer,&ssh,action,progress,&ctx)=>result.map(|report| (key,report)),
+                    result=execute(offer,&ssh,action,progress,&ctx)=>result,
                 }
-            })
+            })?;
+            if reading_artifacts
+                && !Offer::read_file(&path).is_ok_and(|current| current.pinned_host_key() == key)
+            {
+                return Err("The access link changed. Choose the host again.");
+            }
+            Ok((key, display))
         };
         let answer = run();
         if tx.send(answer).is_ok() {
@@ -236,6 +253,7 @@ mod tests {
         write(2)?;
         for action in [
             tab,
+            Action::Artifacts(artifacts::Request::first("/work", "fixture")),
             Action::Tidy(Uuid::new_v4()),
             Action::Accounts,
             Action::Panel {

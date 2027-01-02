@@ -1513,6 +1513,9 @@ mod port_page;
 #[path = "paired/ports.rs"]
 mod ports;
 
+#[path = "paired/mobile_artifacts.rs"]
+mod mobile_artifacts;
+
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 

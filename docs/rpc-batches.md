@@ -1,6 +1,6 @@
 # RPC progress by implementation batch
 
-The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **696 (51.1%)** and has **667** without a matching route.
+The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **698 (51.2%)** and has **665** without a matching route.
 
 Each upstream method belongs to one batch. An existing route can still have a smaller scope, a different request shape or additional operator approval requirements. See the [implementation plan](backend-plan.md) for tested outcomes.
 
@@ -11,9 +11,9 @@ Change compares the same upstream catalog at the start of this work (Ruca `e9815
 | Scope | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- |
 | Headless | 606 | 931 | 325 | 65.1% | +81 |
-| Shared | 90 | 414 | 324 | 21.7% | +19 |
+| Shared | 92 | 414 | 322 | 22.2% | +21 |
 | App | 0 | 18 | 18 | 0.0% | +0 |
-| **Total** | 696 | 1363 | 667 | 51.1% | +100 |
+| **Total** | 698 | 1363 | 665 | 51.2% | +102 |
 
 The headless scope covers tasks usable without a GUI. Shared methods coordinate client displays, devices or session state. App methods manage windows and UI actions. Names retained from the earlier catalog keep their [workflow scope](remaining-features.md). The generator assigns a planning scope to each new name and checks for omissions or duplicates. New names still need a separate workflow review.
 
@@ -29,19 +29,19 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | 6 | Hosting services and connectors | 174 | 220 | 46 | 79.1% | +2 |
 | 7 | Host management, pairing and updates | 47 | 82 | 35 | 57.3% | +6 |
 | 8 | Accounts, skills, plugins and MCP | 39 | 134 | 95 | 29.1% | +6 |
-| 9 | Mobile clients and sharing | 12 | 37 | 25 | 32.4% | +0 |
+| 9 | Mobile clients and sharing | 14 | 37 | 23 | 37.8% | +2 |
 | 10 | Desktop windows, layout and settings | 5 | 55 | 50 | 9.1% | +0 |
 | 11 | Browser integration | 2 | 141 | 139 | 1.4% | +2 |
 | 12 | Computer, emulator and speech | 0 | 47 | 47 | 0.0% | +0 |
-|  | **Total** | 696 | 1363 | 667 | 51.1% | +100 |
+|  | **Total** | 698 | 1363 | 665 | 51.2% | +102 |
 
 ## Comparison with the earlier reference
 
-Orca added 209 names and removed 5. Ruca routes 50 of the additions and retains 4 routes removed from Orca. Both rows below use the same current Rust sources.
+Orca added 209 names and removed 5. Ruca routes 52 of the additions and retains 4 routes removed from Orca. Both rows below use the same current Rust sources.
 
 | Catalog | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| `d0c61eb25f5b` | 696 | 1363 | 667 | 51.1% |
+| `d0c61eb25f5b` | 698 | 1363 | 665 | 51.2% |
 | `5340578cddee` | 650 | 1159 | 509 | 56.1% |
 
 The [workflow audit](remaining-features.md) classifies the earlier catalog `5340578cddee`. The following scope counts use that catalog.
@@ -118,7 +118,6 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 
 ### 9. Mobile clients and sharing
 
-- **artifacts** (2) — `mobileAvailability`, `mobileList`
 - **botShare** (2) — `provisionPhone`, `revokePhone`
 - **mobileRelay** (4) — `hosts.list`, `hosts.unwatchRows`, `hosts.worktrees`, `projectSections`
 - **mobileWeb** (5) — `bundle.brotliRange`, `bundle.chunk`, `bundle.localeCatalog`, `bundle.manifest`, `bundle.range`

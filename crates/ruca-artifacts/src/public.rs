@@ -80,7 +80,48 @@ fn link(r: &rusqlite::Row<'_>) -> rusqlite::Result<PublicLink> {
     })
 }
 
+/// An owner-selected publication. All identifiers must still match when
+/// preparing the response, even if the workspace scan took a long time.
+pub struct LinkSelection<'a> {
+    pub folder: &'a Artifacts,
+    pub id: &'a str,
+    pub registration: &'a str,
+    pub share_id: &'a str,
+}
+
 impl Artifacts {
+    /// A single read-only snapshot across all selected folders in one profile.
+    /// Fail the whole page on a withdrawal. The caller holds the project
+    /// registrations, so do not wait on a contended database.
+    pub fn confirm_links(
+        selections: &[LinkSelection<'_>],
+    ) -> io::Result<Vec<(super::Metadata, PublicLink)>> {
+        let Some(first) = selections.first() else {
+            return Ok(Vec::new());
+        };
+        let mut db = first
+            .folder
+            .reader_with_timeout(std::time::Duration::ZERO)?
+            .ok_or_else(super::missing)?;
+        let tx = db.transaction().map_err(sql)?;
+        selections
+            .iter()
+            .map(|s| {
+                if s.folder.database != first.folder.database {
+                    return Err(conflict());
+                }
+                let id = slug(s.id)?;
+                let link = s
+                    .folder
+                    .shared_link_id_in(&tx, id, s.registration)?
+                    .filter(|link| link.share_id == s.share_id)
+                    .ok_or_else(super::missing)?;
+                let meta = s.folder.get(&tx, id)?;
+                Ok((meta, link))
+            })
+            .collect()
+    }
+
     /// The long-lived HTTP server keeps the original directory open to detect path substitution.
     pub fn directory_is_current(&self, path: &Path) -> io::Result<bool> {
         Ok(std::fs::canonicalize(path)? == self.worktree
@@ -191,6 +232,25 @@ impl Artifacts {
         .optional()
         .map_err(sql)
     }
+    /// Read the current version and its unexpired publication from the same
+    /// database snapshot. This never creates a sharing link.
+    pub fn linked_revision(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> io::Result<Option<(super::Metadata, PublicLink)>> {
+        let id = slug(id)?;
+        let Some(mut db) = self.link_reader()? else {
+            return Ok(None);
+        };
+        let tx = db.transaction().map_err(sql)?;
+        let Some(link) = self.shared_link_id_in(&tx, id, registration)? else {
+            return Ok(None);
+        };
+        let metadata = self.get(&tx, id)?;
+        Ok(Some((metadata, link)))
+    }
+
     pub fn unshare(
         &self,
         id: &str,

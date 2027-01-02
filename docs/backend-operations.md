@@ -305,6 +305,12 @@ The storage scan uses allocated blocks on Unix and logical lengths on Windows. I
 
 Staged binary uploads use a private file bound to the current connection. With `--upload-files WORKTREE`, the new-file path checks ordered chunks, the final size and the digest before exclusive publication. An existing destination is never replaced by this path. The attachment stream uses separate chat-specific grants, bounded binary frames and a separate final commit.
 
+## Check paired document access
+
+A desktop needs an approved worktree. A [phone needs its own approval](../crates/ruca-host/README.md#select-existing-links-for-a-phone) for a link that already exists. Use the same identity and address after restart. Verify that an unselected phone sees no list and that a runtime credential cannot call the mobile methods.
+
+Open **Artifacts** on the selected phone and check the title, revision and expiry. Updating the document should reject an old preview request. Revoking the link removes it from later list reads. Reissuing a link for the same document requires a new selection. Removing a phone cannot invalidate previously delivered public URLs. Revoke those separately where necessary.
+
 ## Git recovery and naming
 
 Use the original branch and full commit IDs. Keep the pairing file, identity database and worker outside any shared writable worktree.

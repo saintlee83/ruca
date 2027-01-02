@@ -6,15 +6,59 @@
 :root{color-scheme:light dark;--bg:#fff;--fg:#0a0a0a;--sub:#696969;--line:#e5e5e5;--active:#171717;--on:#fafafa;--soft:#f5f5f5;--error:#a32929}
 @media(prefers-color-scheme:dark){:root{--bg:#0a0a0a;--fg:#f0f0f0;--sub:#acacac;--line:#343434;--active:#f0f0f0;--on:#171717;--soft:#262626;--error:#ffaaaa}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}main{width:min(100%,44rem);margin:auto;padding:26px 20px 40px}header{font-size:15px;font-weight:650;padding-bottom:16px;border-bottom:1px solid var(--line)}h1{font-size:25px;line-height:1.2;margin:26px 0 16px}h2{font-size:17px;margin:20px 0 8px}p{color:var(--sub)}button,input{font:inherit}button{color:var(--fg);background:var(--soft);border:1px solid var(--line);padding:9px 14px;min-height:44px;border-radius:8px}button:active{opacity:.7}button.primary,button[aria-current]{background:var(--active);color:var(--on);border-color:var(--active)}input{display:block;width:100%;padding:11px;margin:6px 0 14px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px}button:focus-visible,input:focus-visible{outline:2px solid var(--fg);outline-offset:2px}nav,footer,.actions{display:flex;gap:8px;flex-wrap:wrap}footer{margin-top:28px}.quiet{border:0;background:transparent;color:var(--sub)}.error{color:var(--error)}dl{margin:0}dl div,li{padding:9px 0;border-bottom:1px solid var(--line)}dt,small{color:var(--sub);font-size:13px}dd{margin:0}ul{list-style:none;padding:0}small,code{display:block}code{font-size:13px;word-break:break-word}dd,strong{overflow-wrap:anywhere}
+main{padding-top:18px}header{padding-bottom:11px}
+.selected{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;margin:18px 0 9px;font-size:21px;overflow-wrap:anywhere}
+.selected small{font-weight:400;line-height:1.5}
+nav{gap:0;border-bottom:1px solid var(--line);margin-inline:-4px}
+nav button,nav button[aria-current]{background:transparent;color:var(--sub);font-size:14px;min-width:44px;padding:9px 5px;border:0;border-bottom:2px solid transparent;border-radius:0;flex:1 0 auto}
+nav button[aria-current]{border-bottom-color:var(--active);color:var(--fg);font-weight:650}
+footer{margin-top:20px;border-top:1px solid var(--line);padding-top:10px;justify-content:space-between}
+footer button{background:transparent;border-color:transparent;padding-inline:2px;color:var(--sub);font-size:14px}
+.artifacts h2{font-size:21px;line-height:1.35;margin:24px 0 8px}.artifacts h3{margin:0;font-size:17px}
+.artifacts{overflow-wrap:anywhere}.artifacts li{padding:16px 0}.artifacts time{font-variant-numeric:tabular-nums}
+.artifacts small{margin-top:3px}.artifacts .type{display:inline-block;font-weight:600;font-size:12px;color:var(--sub);background:var(--soft);padding:3px 7px;border-radius:5px;margin:5px 0}
+.artifacts button{margin-top:12px}.artifacts [data-action=artifact-preview]{background:var(--active);color:var(--on)}
+.artifacts>button:first-child{border:0;background:none;color:var(--sub);font-size:14px;padding-inline:0;margin-top:8px}
+.artifacts>button:first-child::before{content:"‹ ";font-size:18px}
+.artifacts article h2{margin-top:10px}
+.artifacts .preview{white-space:pre-wrap;line-height:1.65;padding:15px 0;border-block:1px solid var(--line)}
+.artifacts .notice,.artifacts .hint{font-size:13px;margin:14px 0}
+.artifacts .actions:empty{display:none}
+@media(max-width:390px){main{padding-inline:16px}nav button,nav button[aria-current]{font-size:13px}}
+@media(max-width:340px){main{padding-inline:12px}nav button,nav button[aria-current]{padding-inline:3px}}
 </style></head><body><main><header>ruca</header><div id="view" aria-live="polite"></div></main>
 <script nonce="ruca">
 (()=>{let busy=false;const view=document.getElementById('view');
-const send=(action,value='')=>{if(busy)return;busy=true;view.setAttribute('aria-busy','true');
+let expiry;
+const clearArtifacts=()=>{clearTimeout(expiry);view.querySelector('.artifacts')?.remove()};
+const expire=()=>{
+  clearTimeout(expiry);
+  let wake=Infinity;
+  const now=Date.now();
+  view.querySelectorAll('.artifacts [data-expires]').forEach(item=>{
+    const deadline=Date.parse(item.dataset.expires);
+    if(!Number.isFinite(deadline)||deadline<=now){
+      item.removeAttribute('data-expires');
+      item.textContent='Link expired. Tap Artifacts to refresh.';
+    }else wake=Math.min(wake,deadline);
+  });
+  if(Number.isFinite(wake))expiry=setTimeout(expire,Math.min(wake-now,2147483647));
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearArtifacts();else expire()});
+const send=(action,value='')=>{if(busy)return;busy=true;clearArtifacts();view.setAttribute('aria-busy','true');
 view.querySelectorAll('button,input').forEach(e=>e.disabled=true);
 const bridge=window.rucaNative;
 if(bridge){bridge.send(action,value)}else{window.webkit.messageHandlers.ruca.postMessage({action,value})}};
 window.rucaOffer=(link)=>{const field=document.getElementById('link');if(!field){if(!view.querySelector('.incoming')){const p=document.createElement('p');p.className='incoming';p.textContent='A new pairing link is waiting. ';const b=document.createElement('button');b.dataset.action='add-host';b.textContent='Add host';p.append(b);view.append(p)}return false}field.value=link;field.focus();return true};
-window.rucaView=(html)=>{busy=false;view.removeAttribute('aria-busy');view.innerHTML=html};
+window.rucaView=(html)=>{
+  busy=false;view.removeAttribute('aria-busy');view.innerHTML=html;
+  view.querySelectorAll('.artifacts time').forEach(t=>{
+    const date=new Date(t.textContent);
+    if(Number.isFinite(date.getTime())){t.dateTime=t.textContent;t.textContent=date.toLocaleString()}
+  });
+  expire();
+  window.scrollTo(0,0);
+};
 view.addEventListener('submit',e=>{e.preventDefault();const form=e.target;if(form.dataset.action==='rename-host'){send('rename-host',document.getElementById('host-name').value);return}const field=document.getElementById('link');const link=field.value;field.value='';send('pair',link)});
 view.addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(b)send(b.dataset.action,b.dataset.value||'')});
 send('home')})();

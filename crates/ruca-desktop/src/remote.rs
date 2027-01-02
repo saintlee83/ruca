@@ -1,5 +1,6 @@
 //! Read-only inspections and locally confirmed browser proposals to a paired host.
 //! No connection or reply is retained after the window closes.
+mod artifacts;
 mod form;
 mod inspect;
 mod summary;
@@ -12,6 +13,11 @@ use ruca_sessions::Uuid;
 use std::{path::PathBuf, sync::atomic::Ordering};
 use tokio::sync::oneshot;
 
+enum RowChoice {
+    Tab(Form),
+    Artifacts(artifacts::Request),
+}
+
 #[derive(Default)]
 pub struct Remote {
     pub open: bool,
@@ -22,6 +28,7 @@ pub struct Remote {
     environments: Vec<(String, ruca_workspace::Environment)>,
     pending: Option<Pending>,
     reply: Option<Reply>,
+    artifacts: Option<artifacts::Reader>,
     form: Form,
     fields: Uuid,
     route_field: Uuid,
@@ -38,6 +45,7 @@ impl Remote {
 
     fn choose(&mut self, form: Form) {
         self.form = form;
+        self.artifacts = None;
         self.return_to_top = true;
         self.editing_connection = false;
         // A different host or action must not inherit text, focus or undo history.
@@ -67,7 +75,10 @@ impl Remote {
         if self.pending.is_some() {
             return;
         }
-        if matches!(
+        if let Action::Artifacts(request) = &action {
+            self.choose(Form::None);
+            self.artifacts = Some(artifacts::Reader::new(request));
+        } else if matches!(
             action,
             Action::Catalog(_) | Action::Accounts | Action::Propose { .. }
         ) {
@@ -101,6 +112,9 @@ impl Remote {
             return;
         };
         let value = match pending.receiver.try_recv() {
+            Ok(Ok((key, _))) if self.host_key.as_ref().is_some_and(|pin| *pin != key) => {
+                Err("The selected host changed. Check the connection again.")
+            }
             Ok(Ok((key, display))) => {
                 self.host_key = Some(key);
                 Ok(display)
@@ -110,6 +124,11 @@ impl Remote {
             Err(oneshot::error::TryRecvError::Empty) => return,
         };
         self.return_to_top = true;
+        if let Some(reader) = &mut self.artifacts
+            && let Ok(Display::Artifacts(_, checked)) = &value
+        {
+            reader.received(*checked);
+        }
         self.reply = Some(value);
         self.pending = None;
     }
@@ -119,6 +138,15 @@ impl Remote {
             return;
         }
         self.poll();
+        if let Some(reader) = &mut self.artifacts
+            && let Some(Ok(Display::Artifacts(content, _))) = &self.reply
+            && let (Some(path), Some(key)) = (self.file.as_deref(), self.host_key.as_deref())
+            && let Err(error) = reader.check(ctx, path, &self.ssh, key, content)
+        {
+            reader.stop_checking();
+            self.reply = Some(Err(error));
+            self.return_to_top = true;
+        }
         let mut open = true;
         // The toolkit sizes the contents separately from the title and window frame.
         let room = (ctx.screen_rect().size() - egui::vec2(54., 108.)).max(egui::vec2(210., 88.));
@@ -244,7 +272,11 @@ impl Remote {
         }
         let busy = self.pending.is_some();
         let short = ui.available_width() < 480. || ui.clip_rect().height() < 380.;
-        let detail = short && (busy || self.reply.is_some() || !matches!(self.form, Form::None));
+        let detail = short
+            && (busy
+                || self.reply.is_some()
+                || self.artifacts.is_some()
+                || !matches!(self.form, Form::None));
         let has_form = !matches!(self.form, Form::None);
         if self.host_key.is_some() || detail {
             ui.horizontal_wrapped(|ui| {
@@ -336,6 +368,14 @@ impl Remote {
                 }
             }
         }
+        if let Some(reader) = &mut self.artifacts {
+            if self.pending.is_none()
+                && let Some(action) = reader.show(ui, self.reply.as_ref())
+            {
+                self.request(action, ui.ctx());
+            }
+            return;
+        }
         match &self.reply {
             Some(Err(error)) => {
                 ui.colored_label(ui.visuals().error_fg_color, *error);
@@ -351,18 +391,28 @@ impl Remote {
                 ui.separator();
                 ui.label(*status);
             }
-            Some(Ok(Display::Catalog(kind, report))) => {
+            Some(Ok(Display::Catalog(kind, report, runtime))) => {
                 let worktrees =
                     matches!(kind, Query::Worktrees) && self.host_key.is_some() && !busy;
-                if let Some(form) = Self::report(ui, report, worktrees) {
-                    self.choose(form);
+                match Self::report(ui, report, worktrees, runtime.as_deref()) {
+                    Some(RowChoice::Tab(form)) => self.choose(form),
+                    Some(RowChoice::Artifacts(request)) => {
+                        self.request(Action::Artifacts(request), ui.ctx())
+                    }
+                    None => (),
                 }
             }
+            Some(Ok(Display::Artifacts(..))) => (),
             None => (),
         }
     }
 
-    fn report(ui: &mut egui::Ui, report: &Report, worktrees: bool) -> Option<Form> {
+    fn report(
+        ui: &mut egui::Ui,
+        report: &Report,
+        worktrees: bool,
+        runtime: Option<&str>,
+    ) -> Option<RowChoice> {
         ui.separator();
         let mut selected = None;
         match report {
@@ -404,8 +454,19 @@ impl Remote {
                         ui.weak("Full path unavailable");
                     } else {
                         ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
-                        if worktrees && ui.button("Request tab here…").clicked() {
-                            selected = Some(Form::for_worktree(path));
+                        if worktrees {
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(runtime) = runtime
+                                    && ui.button("Artifacts…").clicked()
+                                {
+                                    selected = Some(RowChoice::Artifacts(
+                                        artifacts::Request::first(path, runtime),
+                                    ));
+                                }
+                                if ui.button("Request tab here…").clicked() {
+                                    selected = Some(RowChoice::Tab(Form::for_worktree(path)));
+                                }
+                            });
                         }
                     }
                     ui.separator();

@@ -343,6 +343,9 @@ struct Args {
     /// Share locally published artifact snapshots in this active, registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_artifacts: Vec<PathBuf>,
+    /// Share one active public artifact link and static preview with this paired phone.
+    #[arg(long, num_args=3, value_names=["DEVICE_ID","WORKTREE","ARTIFACT_ID"], action=clap::ArgAction::Append, requires="identity_file")]
+    share_mobile_artifact: Vec<String>,
     /// Allow a desktop to publish the supplied source key at this owner-selected public origin.
     #[arg(long, num_args=4, value_names=["WORKTREE","SOURCE_KEY","ORIGIN","TTL_SECONDS"], action=clap::ArgAction::Append)]
     manage_artifact: Vec<String>,
@@ -715,7 +718,8 @@ struct Host {
     share_references: bool,
     share_reference_origins: bool,
     files: shares::Shares,
-    artifacts: shares::Shares,
+    artifacts: artifacts::Grants,
+    phone_artifacts: artifacts::mobile::Grants,
     artifact_publishers: artifacts::publish::Grants,
     binary_files: shares::Shares,
     binary_protected: Vec<same_file::Handle>,
@@ -3314,6 +3318,26 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.diagnostics.diagnose(&worker.store, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "artifacts.mobileAvailability"
+                        | "artifacts.mobileList"
+                        | "ruca.artifacts.mobilePreview"
+                ) {
+                    let id = caller.as_deref().ok_or(shares::DENIED)?;
+                    if !worker
+                        .devices
+                        .lock()
+                        .unwrap()
+                        .paired_phone(id)
+                        .map_err(|_| shares::DENIED)?
+                    {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .phone_artifacts
+                        .dispatch(&worker.store, id, &method, &params);
+                }
                 if method.starts_with("artifacts.") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3325,10 +3349,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             &params,
                         );
                     }
-                    if worker.artifacts.is_empty() {
-                        return Err(shares::DENIED);
-                    }
-                    return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
+                    return worker.artifacts.dispatch(&worker.store, &method, &params);
                 }
                 if mcp_servers::handles(&method) {
                     if caller.is_some() {
@@ -3752,7 +3773,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     });
                     if let Some(id) = caller {
                         result["pairedDeviceId"] = json!(id);
-                        result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
+                        result["capabilities"] =
+                            json!(["pairing.ticket-exchange.v1", ruca_remote::MOBILE_ARTIFACTS]);
                     }
                     if let Some(updates) = &worker.agent_updates
                         && result["deviceScope"] == "runtime"
@@ -4618,6 +4640,26 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             })
             .await?
         };
+        // The device may have been revoked while reading a folder or parsing a document.
+        if answer.is_ok()
+            && let Some(phone) = &device
+            && matches!(
+                request["method"].as_str(),
+                Some(
+                    "artifacts.mobileAvailability"
+                        | "artifacts.mobileList"
+                        | "ruca.artifacts.mobilePreview"
+                )
+            )
+        {
+            ensure!(
+                host.devices
+                    .lock()
+                    .unwrap()
+                    .still_authorized(phone, &token)?,
+                "Credential has been retired"
+            );
+        }
         let mut reply = rpc_reply(&host.id, id, answer);
         if reply["error"]["code"] == git_inspection::BRANCH_EXISTS.0
             && request["method"] == "git.createBranch"
@@ -4863,7 +4905,9 @@ async fn serve_with_token(
         args.allow_label_ssh_target,
     )?;
     let files = shares::Shares::open(&store, &args.share_files)?;
-    let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
+    let artifacts = artifacts::Grants::open(&store, &args.share_artifacts)?;
+    let phone_artifacts =
+        artifacts::mobile::Grants::open(&store, &devices, &args.share_mobile_artifact)?;
     let artifact_publishers = artifacts::publish::Grants::open(&store, &args.manage_artifact)?;
     let git_links = git_inspection::Grants::open(&store, &args.repository.share_git_links)?;
     let mut git = git_inspection::Grants::open(&store, &args.repository.share_git)?;
@@ -5731,6 +5775,7 @@ async fn serve_with_token(
         binary_files,
         binary_protected,
         artifacts,
+        phone_artifacts,
         artifact_publishers,
         search_grants,
         file_links,

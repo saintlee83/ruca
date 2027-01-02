@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod paired;
 
 use super::*;
@@ -141,6 +141,7 @@ fn catalog(kind: Query, value: serde_json::Value) -> Reply {
     Ok(Display::Catalog(
         kind,
         ruca_remote::display_reply(kind, &data)?,
+        Some("fixture".into()),
     ))
 }
 
@@ -180,6 +181,7 @@ fn a_project_row_or_an_incomplete_path_cannot_start_a_tab_request() {
     ));
     h.run_steps(4);
     h.get_by_label("/work");
+    assert!(h.query_by_label("Artifacts…").is_none());
     assert!(h.query_by_label("Request tab here…").is_none());
     h.state_mut().reply = Some(catalog(
         Query::Worktrees,
@@ -187,6 +189,7 @@ fn a_project_row_or_an_incomplete_path_cannot_start_a_tab_request() {
     ));
     h.run_steps(4);
     h.get_by_label("Full path unavailable");
+    assert!(h.query_by_label("Artifacts…").is_none());
     assert!(h.query_by_label("Request tab here…").is_none());
     assert!(h.query_by_label("/workspace").is_none());
     assert!(h.state().pending.is_none());

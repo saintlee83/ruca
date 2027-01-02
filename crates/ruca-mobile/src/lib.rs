@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char};
 use std::fmt::Write as _;
 
+mod artifacts;
+
 #[cfg(target_os = "android")]
 mod android;
 
@@ -38,6 +40,16 @@ fn render(
     report: Option<Report>,
     error: Option<&str>,
 ) -> Response {
+    render_page(profile, query, report, error, None)
+}
+
+fn render_page(
+    profile: Option<&MobileProfile>,
+    query: &str,
+    report: Option<Report>,
+    error: Option<&str>,
+    document_view: Option<(&str, &str)>,
+) -> Response {
     let mut html = String::new();
     if let Some(error) = error {
         let _ = write!(
@@ -46,12 +58,7 @@ fn render(
             escape(error)
         );
     }
-    if query == "confirm-forget" {
-        html.push_str("<h1>Forget this host?</h1><p>This removes this host’s access credential from this phone.</p><div class=\"actions\">");
-        html += &button("home", "Keep host");
-        html += &button("forget", "Forget host");
-        html.push_str("</div>");
-    } else if let Some(profile) = profile {
+    if let Some(profile) = profile {
         let route = if profile.uses_relay() {
             "Via relay"
         } else {
@@ -61,15 +68,22 @@ fn render(
             let _ = write!(html, "<h1>Finish pairing</h1><p>{route}</p>");
             html += &button("finish", "Finish pairing");
         } else {
-            let _ = write!(
-                html,
-                "<h1>Remote host</h1><p>{route}</p><nav aria-label=\"Host information\">"
-            );
+            if let Some((name, _)) = document_view {
+                let _ = write!(
+                    html,
+                    r#"<h1 class="selected"><bdi>{}</bdi><small>{route}</small></h1>"#,
+                    escape(name)
+                );
+            } else {
+                let _ = write!(html, "<h1>Remote host</h1><p>{route}</p>");
+            }
+            html.push_str(r#"<nav aria-label="Host information">"#);
             for (id, name) in [
                 ("status", "Status"),
                 ("projects", "Projects"),
                 ("worktrees", "Worktrees"),
                 ("activity", "Activity"),
+                ("artifacts", "Artifacts"),
             ] {
                 let active = if query == id {
                     r#" aria-current="page""#
@@ -82,6 +96,9 @@ fn render(
                 );
             }
             html.push_str("</nav>");
+            if let Some((_, body)) = document_view {
+                html.push_str(body);
+            }
             match report {
                 Some(Report::Status(rows)) => {
                     html.push_str("<h2>Runtime status</h2><dl>");
@@ -187,6 +204,30 @@ impl Hosts {
             hosts: vec![SavedHost { name, profile }],
         })
     }
+    fn forget_selection(&self) -> Option<String> {
+        let host = self.hosts.get(self.selected)?;
+        host.profile.selection_id(&host.name).ok()
+    }
+
+    fn confirm_forget(&self) -> Response {
+        let Some(host) = self.hosts.get(self.selected) else {
+            return self.list(Some("Select a host first."));
+        };
+        let (Some(key), Ok((_, address))) = (self.forget_selection(), host.profile.host_info())
+        else {
+            return self.list(Some("Select the host again."));
+        };
+        let mut r = render(None, "home", None, None);
+        r.view = format!(
+            r#"<h1>Forget <bdi>{}</bdi>?</h1><p><bdi>{}</bdi></p><p>This removes the saved pairing from this phone. It leaves the host and its publications in place.</p><div class="actions">{}<button type="button" data-action="forget" data-value="{}">Forget host</button></div>"#,
+            escape(&host.name),
+            escape(&address),
+            button("home", "Keep host"),
+            escape(&key)
+        );
+        r
+    }
+
     fn current(&self) -> Option<&MobileProfile> {
         self.hosts.get(self.selected).map(|h| &h.profile)
     }
@@ -278,11 +319,12 @@ async fn dispatch(action: &str, value: &str, saved: &str) -> Response {
             }
             return catalog.list(Some("Select a host first."));
         }
-        "confirm-forget" => return render(catalog.current(), action, None, None),
+        "confirm-forget" => return catalog.confirm_forget(),
         "forget" => {
-            if !catalog.hosts.is_empty() {
-                catalog.hosts.remove(catalog.selected);
+            if catalog.forget_selection().as_deref() != Some(value) {
+                return catalog.list(Some("Select and confirm the host to forget."));
             }
+            catalog.hosts.remove(catalog.selected);
             if catalog.hosts.is_empty() {
                 return Response {
                     erase: true,
@@ -357,6 +399,9 @@ async fn dispatch(action: &str, value: &str, saved: &str) -> Response {
                 Some("Pairing did not finish. Check the network and host, then retry."),
             ),
         };
+    }
+    if !profile.pending() && matches!(action, "artifacts" | "artifact-page" | "artifact-preview") {
+        return artifacts::read(action, value, &catalog.hosts[catalog.selected]).await;
     }
     let query = match action {
         "status" => Query::Status,
@@ -516,13 +561,31 @@ mod tests {
         );
         assert!(!rename["view"].as_str().unwrap().contains(second));
         let select = invoke("select-host", "0", rename["save"].as_str().unwrap());
-        let remove = invoke("forget", "", select["save"].as_str().unwrap());
+        let selected = select["save"].as_str().unwrap();
+        let key = Hosts::read(selected).unwrap().forget_selection().unwrap();
+        let prompt = invoke("confirm-forget", "", selected);
+        assert!(prompt["view"].as_str().unwrap().contains("127.0.0.1:41301"));
+        assert!(prompt["view"].as_str().unwrap().contains(&key));
+        assert!(!prompt["view"].as_str().unwrap().contains(first));
+        assert!(invoke("forget", "", selected)["save"].is_null());
+        let remove = invoke("forget", &key, selected);
         assert_eq!(remove["erase"], false);
         let remaining = Hosts::read(remove["save"].as_str().unwrap()).unwrap();
         assert_eq!(remaining.hosts.len(), 1);
         assert_eq!(remaining.hosts[0].name, "Phone <test>");
+        let last = remove["save"].as_str().unwrap();
+        let stale = invoke("forget", &key, last);
+        assert!(stale["save"].is_null());
+        assert_eq!(stale["erase"], false);
+        let prompt = invoke("confirm-forget", "", last);
+        assert!(
+            prompt["view"]
+                .as_str()
+                .unwrap()
+                .contains("Phone &lt;test&gt;")
+        );
         assert_eq!(
-            invoke("forget", "", remove["save"].as_str().unwrap())["erase"],
+            invoke("forget", &remaining.forget_selection().unwrap(), last)["erase"],
             true
         );
     }
