@@ -113,6 +113,7 @@ impl Follow {
         let mut screen = wire::Screen::default();
         let mut seen = false;
         let mut ended = false;
+        let mut unsupported = false;
         let mut accept = |event: Value| -> Result<()> {
             match event["type"].as_str() {
                 Some("pane") if status.is_none() => {
@@ -121,19 +122,15 @@ impl Follow {
                 Some("end") if seen => ended = true,
                 Some("scrollback" | "data") => {
                     let original = status.ok_or(CHANGED)?;
-                    let (text, clipped) = screen.update(&event)?;
+                    if !seen && event["type"] == "scrollback" && event.get("nextOffset").is_none() {
+                        unsupported = true;
+                        return Err(CHANGED);
+                    }
+                    let previous = tx.borrow().clone().transpose()?;
+                    let (text, clipped, position) = screen.update(&event)?;
                     if !seen {
                         self.same_link()?;
                     }
-                    let previous = tx.borrow().clone().transpose()?;
-                    let phase = if previous
-                        .as_ref()
-                        .is_some_and(|f| f.phase == Phase::Finalizing)
-                    {
-                        Phase::Finalizing
-                    } else {
-                        Phase::Current
-                    };
                     let (status, checked) =
                         previous.map_or((original, started), |frame| (frame.status, frame.checked));
                     checked.remaining()?;
@@ -144,8 +141,8 @@ impl Follow {
                             checked,
                             text,
                             clipped,
-                            phase,
-                            received: Instant::now(),
+                            phase: status.delivery(position)?,
+                            position,
                         }),
                     );
                     seen = true;
@@ -166,6 +163,9 @@ impl Follow {
             },
         )
         .await;
+        if unsupported {
+            return Err("Update the host to follow terminal screen changes.");
+        }
         result.map_err(|_| if seen { UNAVAILABLE } else { DENIED })?;
         if !ended {
             return Err(UNAVAILABLE);
@@ -202,6 +202,24 @@ impl Follow {
     }
 }
 
+impl Observation {
+    pub(super) fn delivery(self, position: u64) -> Result<Phase> {
+        if position < self.end {
+            return Ok(Phase::Waiting);
+        }
+        if self.state == State::Running {
+            // Output can arrive while an independent access probe is in flight.
+            return Ok(Phase::Current);
+        }
+        if position != self.end {
+            return Err(CHANGED);
+        }
+        // Confirm the stream ended at exactly this position before presenting
+        // the saved history, even for a terminal that had already exited.
+        Ok(Phase::Finalizing)
+    }
+}
+
 impl Frame {
     pub(super) fn confirm(
         mut self,
@@ -213,29 +231,18 @@ impl Frame {
         if !self.status.accepts(now) || ended && now.state == State::Running {
             return Err(CHANGED);
         }
-        // Only scrollback or data can satisfy an earlier gap. Neither an
-        // end marker nor a new connection proves the screen progressed.
-        if self.phase == Phase::Waiting {
+        // A permission check provides a target, never proof of delivery.
+        // A partial chunk, resize or another successful probe cannot erase
+        // the previous target before the stream actually reaches it.
+        if self.position < self.status.end || ended && self.position < now.end {
             return Err(STALLED);
         }
-        if !ended && self.status.state == State::Running {
-            // Use the previous query's start, not its arrival: a concurrent
-            // screen can already include bytes observed by the next query.
-            if now.end > self.status.end && self.received < self.checked.0 {
-                self.phase = Phase::Waiting;
-            }
-            if now.state != State::Running {
-                // Do not extend the deadline before the stream's final end.
-                if self.phase != Phase::Waiting {
-                    self.phase = Phase::Finalizing;
-                }
-                return Ok(self);
-            }
-        } else {
-            self.phase = Phase::Current;
-        }
+        let phase = now.delivery(self.position)?;
+        self.phase = if ended { Phase::Current } else { phase };
         self.status = now;
-        self.checked = checked;
+        if ended || now.state == State::Running {
+            self.checked = checked;
+        }
         Ok(self)
     }
 }

@@ -53,6 +53,8 @@ fn recover_the_original_screen_without_input_replay_or_reusing_a_replacement_jou
         echo before-clear
         while test ! -f continue; do sleep 0.05; done
         echo visible-after-clear
+        while test ! -f resized; do sleep 0.05; done
+        printf '\033[2J\033[1;1Hresize:\033[1;90HZ\r\n'
         while test ! -f finish; do sleep 0.05; done
         echo final-output
     "#;
@@ -113,6 +115,21 @@ fn recover_the_original_screen_without_input_replay_or_reusing_a_replacement_jou
         h.query_by_label_contains("visible-after-clear").is_some()
     });
     assert!(h.query_by_label_contains("before-clear").is_none());
+    // The owner narrows the PTY while the shell is quiet. Absolute
+    // cursor positioning must then stop at the new right edge.
+    let cols = if owner.0.screen()?.cols == 32 { 40 } else { 32 };
+    owner.0.resize(20, cols)?;
+    wait(&mut h, "owner size", |_| {
+        owner
+            .0
+            .screen()
+            .is_ok_and(|s| (s.rows, s.cols) == (20, cols))
+    });
+    fs::write(cwd.join("resized"), "")?;
+    let marker = format!("resize:{}Z", " ".repeat(usize::from(cols) - 8));
+    wait(&mut h, "resized terminal output", |h| {
+        h.query_by_label_contains(marker.as_str()).is_some()
+    });
     fs::write(cwd.join("finish"), "")?;
     wait(&mut h, "history", |h| {
         h.query_by_label("Saved history · Read only").is_some()

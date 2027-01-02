@@ -288,6 +288,7 @@ pub struct Session {
     has_keyboard: bool,
     has_clear: bool,
     has_pictures: bool,
+    has_resize_epoch: bool,
 }
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
@@ -745,7 +746,7 @@ impl Store {
                 CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), cwd BLOB NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT, stop INTEGER NOT NULL DEFAULT 0,
                      rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
                      reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER, desktop_workspace BLOB,
-                     clear_requests INTEGER, cleared_at INTEGER, picture_cell TEXT);
+                     clear_requests INTEGER, cleared_at INTEGER, picture_cell TEXT, resize_epoch INTEGER);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
                 CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
@@ -976,9 +977,13 @@ impl Session {
             && db
                 .column_exists(None, "session", "picture_cell")
                 .map_err(db_err)?;
+        let has_resize_epoch = db
+            .column_exists(None, "session", "resize_epoch")
+            .map_err(db_err)?;
         Ok(Session {
             has_clear,
             has_pictures,
+            has_resize_epoch,
             has_keyboard,
             has_mode_reset,
             worker: None,

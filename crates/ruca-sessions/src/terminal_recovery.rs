@@ -2,7 +2,9 @@
 //! The saved desktop tab is only a placement hint. The launch directory,
 //! registration and original journal identify the terminal being inspected.
 mod pane;
+mod screen;
 pub use pane::Pane;
+pub use screen::{ScreenChange, ScreenCursor};
 
 use crate::{
     JOURNAL_LIMIT, Session, State, Uuid, control, db_err, invalid, plain_transcript, private,

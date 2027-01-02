@@ -1,6 +1,7 @@
 //! Accept metadata for one worktree. Only a recovery receipt can authorize
 //! the screen. Neither the command line nor the list preview is displayed.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{collections::BTreeSet, num::NonZeroU16};
 
 const CHUNK: usize = 32 * 1024;
@@ -166,11 +167,17 @@ impl Observation {
 #[derive(Default)]
 pub(super) struct Screen {
     parser: Option<ruca_terminal::Parser>,
+    position: Option<u64>,
     clipped: bool,
 }
 
 impl Screen {
-    pub(super) fn update(&mut self, event: &Value) -> Result<(Arc<str>, bool)> {
+    pub(super) fn update(&mut self, event: &Value) -> Result<(Arc<str>, bool, u64)> {
+        // A resize or clear can replace the screen at the same offset.
+        let next = event["nextOffset"]
+            .as_u64()
+            .filter(|n| *n <= i64::MAX as u64 && self.position.is_none_or(|p| *n >= p))
+            .ok_or(CHANGED)?;
         match event["type"].as_str() {
             Some("scrollback") => {
                 let size = |name: &str, max| {
@@ -209,22 +216,34 @@ impl Screen {
                         parser.process(text.as_bytes());
                     }
                 }
-                // A clear or retention gap starts a completely new screen.
+                // The serialized screen cannot contain the pending bytes
+                // of an incomplete UTF-8 character. Restore just that parser
+                // state without displaying text from before a clear.
+                if let Some(prefix) = event.get("utf8Prefix") {
+                    let encoded = prefix.as_str().filter(|s| s.len() == 4).ok_or(CHANGED)?;
+                    let bytes = STANDARD.decode(encoded).map_err(|_| CHANGED)?;
+                    if bytes.len() as u64 > next
+                        || !std::str::from_utf8(&bytes)
+                            .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+                    {
+                        return Err(CHANGED);
+                    }
+                    parser.process(&bytes);
+                }
                 self.parser = Some(parser);
             }
             Some("data") => {
-                let parser = self.parser.as_mut().ok_or(CHANGED)?;
-                let chunk = event["chunk"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 3 * CHUNK)
-                    .ok_or(CHANGED)?;
-                parser.process(chunk.as_bytes());
+                let after = self.position.ok_or(CHANGED)?;
+                let (_, bytes) =
+                    ruca_remote::terminal_follow::decode_page(event, after).map_err(|_| CHANGED)?;
+                self.parser.as_mut().ok_or(CHANGED)?.process(&bytes);
             }
             _ => return Err(CHANGED),
         }
         let screen = self.parser.as_ref().ok_or(CHANGED)?.screen();
         let text = plain(&screen.contents());
         let cut = text.ceil_char_boundary(text.len().saturating_sub(SCREEN));
-        Ok((Arc::from(&text[cut..]), self.clipped || cut > 0))
+        self.position = Some(next);
+        Ok((Arc::from(&text[cut..]), self.clipped || cut > 0, next))
     }
 }

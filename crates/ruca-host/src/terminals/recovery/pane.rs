@@ -3,7 +3,10 @@
 use super::{DENIED, Fault, Grant, Grants, INVALID, Path, Result, Selection, Store, Uuid, Value};
 use crate::{shares::Shares, terminal_stream};
 use anyhow::{Context, ensure};
-use ruca_sessions::{State, terminal_recovery::Pane};
+use ruca_sessions::{
+    State,
+    terminal_recovery::{Pane, ScreenCursor},
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -131,8 +134,15 @@ impl Panes {
         bytes: bool,
         position: Option<u64>,
         cleared: u64,
+        screen: Option<&mut ScreenCursor>,
     ) -> Result<Option<Value>, Fault> {
         self.read(store, handle, |_, pane| {
+            if let Some(cursor) = screen {
+                return Ok(pane
+                    .screen_page(store, cursor, terminal_stream::PAGE)
+                    .map_err(fault)?
+                    .map(terminal_stream::recovered_page));
+            }
             pane.read(store, |session, state| {
                 if bytes {
                     terminal_stream::byte_page(session, &state, position.ok_or(INVALID)?)

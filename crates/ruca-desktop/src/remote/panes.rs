@@ -130,7 +130,8 @@ struct Frame {
     text: Arc<str>,
     clipped: bool,
     phase: Phase,
-    received: Instant,
+    // Next journal byte actually rendered, independent of access probes.
+    position: u64,
     checked: Checked,
 }
 
@@ -219,7 +220,7 @@ impl Reader {
     }
 
     fn screen(&mut self, ui: &mut egui::Ui, frame: &Frame) -> bool {
-        let live = frame.status.state == State::Running;
+        let live = frame.status.state == State::Running || frame.phase != Phase::Current;
         ui.horizontal_wrapped(|ui| {
             if frame.phase == Phase::Waiting {
                 ui.strong("Waiting for terminal output · Read only");

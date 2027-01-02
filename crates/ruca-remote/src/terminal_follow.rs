@@ -114,7 +114,8 @@ pub async fn recover_from(
 }
 
 /// Pin a screen follow to the runtime that issued the terminal list. This
-/// variant never requests bytes that predate a clear or attempts a replay.
+/// variant requests byte positions and fresh screens on resize. It never
+/// requests bytes that predate a clear or attempts a replay.
 pub async fn recover_screen(
     offer: Offer,
     route: Route<'_>,
@@ -310,6 +311,10 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             "terminal.subscribeBytes",
             json!({"terminal":terminal,"afterByte":offset}),
         ),
+        None if recovery.is_some_and(|pin| pin.runtime.is_some()) => (
+            "terminal.subscribe",
+            json!({"terminal":terminal,"capabilities":{"recoveryScreen":1}}),
+        ),
         None => ("terminal.subscribe", json!({"terminal":terminal})),
     };
     let request = rpc_request(&id, method, &connection.token, Some(params));
@@ -359,7 +364,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
         let next_offset = if let Some(offset) = *after_byte {
             match (started, kind) {
                 (false, "cursor") if result["offset"].as_u64() == Some(offset) => None,
-                (true, "bytes") => Some(verify_bytes(&result, offset)?),
+                (true, "bytes") => Some(decode_page(&result, offset)?.0),
                 (true, "end") => None,
                 _ => bail!("Unexpected event or cursor in terminal byte stream"),
             }
@@ -412,7 +417,9 @@ fn recovered(reply: &Value, worktree: &str, terminal: uuid::Uuid) -> Result<Valu
     Ok(json!({"type":"pane","terminal":pane}))
 }
 
-fn verify_bytes(event: &Value, offset: u64) -> Result<u64> {
+/// Check a byte stream or negotiated screen delta against its exact
+/// journal position. Return the next offset and the original PTY bytes.
+pub fn decode_page(event: &Value, offset: u64) -> Result<(u64, Vec<u8>)> {
     ensure!(
         event["offset"].as_u64() == Some(offset),
         "Non-contiguous terminal byte stream"
@@ -436,7 +443,7 @@ fn verify_bytes(event: &Value, offset: u64) -> Result<u64> {
         event["nextOffset"].as_u64() == Some(next),
         "Terminal byte count mismatch"
     );
-    Ok(next)
+    Ok((next, data))
 }
 
 #[cfg(test)]
@@ -533,12 +540,12 @@ mod tests {
     fn raw_pages_require_exact_offsets_lengths_and_valid_binary_data() {
         let mut event =
             json!({"offset":7, "nextOffset":10,"base64":STANDARD.encode([0u8,0xff,0xfe])});
-        assert_eq!(verify_bytes(&event, 7).unwrap(), 10);
-        assert!(verify_bytes(&event, 8).is_err());
+        assert_eq!(decode_page(&event, 7).unwrap(), (10, vec![0, 0xff, 0xfe]));
+        assert!(decode_page(&event, 8).is_err());
         event["nextOffset"] = 11.into();
-        assert!(verify_bytes(&event, 7).is_err());
+        assert!(decode_page(&event, 7).is_err());
         event["base64"] = json!("????");
-        assert!(verify_bytes(&event, 7).is_err());
+        assert!(decode_page(&event, 7).is_err());
     }
 
     #[test]

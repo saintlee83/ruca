@@ -118,38 +118,132 @@ fn an_ended_or_lost_pane_can_never_become_a_new_process_or_rewind_its_journal() 
     }
 }
 
+fn data(after: u64, value: &[u8]) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    json!({"type":"data","offset":after,"nextOffset":after+value.len() as u64,"base64":STANDARD.encode(value)})
+}
+
+fn snapshot(next: u64, width: u16, text: &str) -> Value {
+    json!({"type":"scrollback","nextOffset":next,"rows":20,"cols":width,"lines":[],
+        "truncated":false,"serialized":text})
+}
+
 #[test]
 fn cleared_screens_replace_every_cell_and_terminal_commands_never_become_labels() {
     let mut screen = wire::Screen::default();
-    let data = |value: &str| json!({"type":"data","chunk":value});
-    let mut snapshot = json!({"type":"scrollback","rows":20,"cols":80,"lines":["old"],
-        "truncated":false,"serialized":"\u{1b}[31mprevious\u{1b}[0m\r\n"});
-    assert!(screen.update(&data("before receipt")).is_err());
-    let (first, _) = screen.update(&snapshot).unwrap();
+    let mut initial = snapshot(42, 80, "\u{1b}[31mprevious\u{1b}[0m\r\n");
+    initial["lines"] = json!(["old"]);
+    assert!(screen.update(&data(0, b"before receipt")).is_err());
+    let (first, _, pos) = screen.update(&initial).unwrap();
     assert!(first.contains("previous") && !first.contains("old"));
-    screen.update(&data("\u{1b}]8;;https://")).unwrap();
-    let (text, _) = screen
+    let (_, _, pos) = screen.update(&data(pos, b"\x1b]8;;https://")).unwrap();
+    let (text, _, pos) = screen
         .update(&data(
-            "ignored.invalid\u{7}한글🙂\u{1b}]8;;\u{7}\u{1b}]52;c;c2VjcmV0\u{7}\u{202e}",
+            pos,
+            "ignored.invalid\u{7}한글🙂\u{1b}]8;;\u{7}\u{1b}]52;c;c2VjcmV0\u{7}\u{202e}".as_bytes(),
         ))
         .unwrap();
     assert!(text.contains("한글🙂"));
     for hidden in ["ignored.invalid", "c2VjcmV0", "\u{202e}", "\u{1b}"] {
         assert!(!text.contains(hidden));
     }
-    snapshot["serialized"] = json!("");
-    snapshot["lines"] = json!([]);
-    assert_eq!(screen.update(&snapshot).unwrap().0.as_ref(), "");
-    let replacement = screen.update(&data("fresh")).unwrap();
-    assert_eq!(&*replacement.0, "fresh");
-    snapshot["rows"] = json!(201);
-    assert!(screen.update(&snapshot).is_err());
-    assert!(screen.update(&data(&"x".repeat(3 * 32768 + 1))).is_err());
-    let mut wide = json!({"type":"scrollback","rows":200,"cols":400,"lines":[],"truncated":true});
-    wide["serialized"] = json!("x".repeat(32 * 1024));
-    screen.update(&wide).unwrap();
-    let (bounded, clipped) = screen.update(&data(&"x".repeat(32 * 1024))).unwrap();
+    assert_eq!(
+        screen.update(&snapshot(pos, 80, "")).unwrap().0.as_ref(),
+        ""
+    );
+    let (text, _, pos) = screen.update(&data(pos, b"fresh")).unwrap();
+    assert_eq!(&*text, "fresh");
+    let mut invalid = snapshot(pos, 80, "");
+    invalid["rows"] = json!(201);
+    assert!(screen.update(&invalid).is_err());
+    assert!(screen.update(&data(pos, &vec![b'x'; 32769])).is_err());
+    let mut wide = snapshot(pos + 32768, 400, &"x".repeat(32 * 1024));
+    wide["rows"] = json!(200);
+    wide["truncated"] = json!(true);
+    let (_, _, pos) = screen.update(&wide).unwrap();
+    let (bounded, clipped, _) = screen.update(&data(pos, &vec![b'x'; 32768])).unwrap();
     assert!(clipped && bounded.len() <= 32 * 1024);
+}
+
+#[test]
+fn a_resized_snapshot_changes_cursor_placement_even_without_output() {
+    let mut screen = wire::Screen::default();
+    for (width, expected) in [(4, "A  B"), (12, "A      B")] {
+        let event = snapshot(17, width, "\u{1b}[1;1HA\u{1b}[1;8HB");
+        let (text, _, position) = screen.update(&event).unwrap();
+        assert_eq!(position, 17);
+        assert_eq!(text.as_ref(), expected);
+    }
+    assert_eq!(
+        screen.update(&data(17, b"C")).unwrap().0.as_ref(),
+        "A      BC"
+    );
+}
+
+#[test]
+fn an_incomplete_character_survives_a_quiet_resize_with_exact_byte_positions() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    for ch in ["한", "🙂"] {
+        let bytes = ch.as_bytes();
+        for at in 1..bytes.len() {
+            let mut screen = wire::Screen::default();
+            screen.update(&snapshot(0, 80, "")).unwrap();
+            let (text, _, pos) = screen.update(&data(0, &bytes[..at])).unwrap();
+            assert_eq!(pos, at as u64);
+            assert!(text.is_empty());
+            let mut resized = snapshot(pos, 32, "");
+            resized["utf8Prefix"] = json!(STANDARD.encode(&bytes[..at]));
+            let (text, _, same) = screen.update(&resized).unwrap();
+            assert!(text.is_empty() && same == pos);
+            let (text, _, end) = screen.update(&data(same, &bytes[at..])).unwrap();
+            assert_eq!(text.as_ref(), ch);
+            assert_eq!(end, bytes.len() as u64);
+
+            // A host may omit the serialized state to meet a frame budget.
+            // Its line fallback contains only complete characters.
+            let mut fallback = wire::Screen::default();
+            resized.as_object_mut().unwrap().remove("serialized");
+            resized["lines"] = json!(["앞"]);
+            resized["nextOffset"] = json!(pos + 3);
+            let (before, _, through) = fallback.update(&resized).unwrap();
+            assert_eq!(&*before, "앞");
+            let (after, _, _) = fallback.update(&data(through, &bytes[at..])).unwrap();
+            assert_eq!(&*after, format!("앞{ch}"));
+        }
+    }
+}
+
+#[test]
+fn screen_positions_follow_original_bytes_through_replacements_and_gaps() {
+    let mut screen = wire::Screen::default();
+    let sample = data(8, &[0xff]);
+    assert!(screen.update(&sample).is_err());
+    assert!(screen.update(&json!({"type":"scrollback"})).is_err());
+    screen.update(&snapshot(8, 80, "")).unwrap();
+    for (field, value) in [
+        ("offset", json!(7)),
+        ("offset", json!(9)),
+        ("nextOffset", json!(8)),
+        ("nextOffset", json!(7)),
+        ("nextOffset", json!(12)),
+        ("nextOffset", Value::Null),
+        ("base64", json!("YWI=")),
+        ("base64", json!("!!!!")),
+        ("base64", json!("")),
+    ] {
+        let mut bad = sample.clone();
+        bad[field] = value;
+        assert!(screen.update(&bad).is_err());
+    }
+    for prefix in ["YQ==", "AQID", "!!!!", "YWFhYQ=="] {
+        let mut bad = snapshot(8, 80, "");
+        bad["utf8Prefix"] = json!(prefix);
+        assert!(screen.update(&bad).is_err());
+    }
+    assert_eq!(screen.update(&sample).unwrap().2, 9);
+    assert_eq!(screen.update(&snapshot(90, 80, "")).unwrap().2, 90);
+    assert!(screen.update(&snapshot(7, 80, "")).is_err());
+    assert!(screen.update(&snapshot(u64::MAX, 80, "")).is_err());
 }
 
 fn watching(h: &mut Window, state: State) -> watch::Sender<Update> {
@@ -167,7 +261,7 @@ fn watching(h: &mut Window, state: State) -> watch::Sender<Update> {
         text: Arc::from("visible output"),
         clipped: false,
         phase: Phase::Current,
-        received: Instant::now(),
+        position: 10,
         checked: Checked::now(),
     })));
     let app = h.state_mut();
@@ -247,7 +341,6 @@ fn a_permission_reply_cannot_keep_stalled_output_live() {
     let mut h = remote_window();
     let tx = watching(&mut h, State::Running);
     let mut frame = tx.borrow().as_ref().unwrap().as_ref().unwrap().clone();
-    frame.received = frame.checked.0 - Duration::from_secs(1);
     let quiet = frame.status;
     // No output and no traffic on a quiet PTY are both normal.
     for _ in 0..3 {
@@ -266,7 +359,7 @@ fn a_permission_reply_cannot_keep_stalled_output_live() {
     // following one and a delayed stream may catch up before then.
     let caught_up = Frame {
         phase: Phase::Current,
-        received: Instant::now(),
+        position: 30,
         ..waiting.clone()
     };
     let additional = Observation { end: 29, ..growth };
@@ -296,4 +389,53 @@ fn a_permission_reply_cannot_keep_stalled_output_live() {
     h.get_by_label(STALLED);
     h.get_by_label("Retry");
     assert!(tx.is_closed() && h.query_by_label("visible output").is_none());
+}
+
+#[test]
+fn partial_output_before_or_during_a_probe_does_not_cover_later_bytes() {
+    let mut h = remote_window();
+    let tx = watching(&mut h, State::Running);
+    let mut frame = tx.borrow().as_ref().unwrap().as_ref().unwrap().clone();
+    let advertised = Observation {
+        end: 30,
+        ..frame.status
+    };
+    // Data arrived since the last check, but only some of the bytes the
+    // next probe sees. Another successful probe must not renew that screen.
+    frame.position = 20;
+    let mut pending = frame.confirm(advertised, Checked::now(), false).unwrap();
+    assert!(pending.phase == Phase::Waiting);
+    assert!(matches!(
+        pending.clone().confirm(advertised, Checked::now(), false),
+        Err(STALLED)
+    ));
+    for position in [20, 25, 29] {
+        pending.position = position;
+        pending.phase = pending.status.delivery(position).unwrap();
+        assert!(pending.phase == Phase::Waiting);
+        assert!(matches!(
+            pending.clone().confirm(advertised, Checked::now(), false),
+            Err(STALLED)
+        ));
+    }
+    pending.position = 30;
+    pending.phase = pending.status.delivery(30).unwrap();
+    let current = pending.confirm(advertised, Checked::now(), false).unwrap();
+    assert!(current.phase == Phase::Current);
+    // The final probe must account for output written between the last
+    // receipt and the end, even if that probe is the first to see it.
+    let mut exited = Observation {
+        state: State::Exited,
+        ..advertised
+    };
+    exited.end = 31;
+    assert!(matches!(
+        current.clone().confirm(exited, Checked::now(), true),
+        Err(STALLED)
+    ));
+    exited.end = 30;
+    let draining = current.confirm(exited, Checked::now(), false).unwrap();
+    assert!(draining.phase == Phase::Finalizing);
+    let saved = draining.confirm(exited, Checked::now(), true).unwrap();
+    assert!(saved.status == exited && saved.phase == Phase::Current);
 }
