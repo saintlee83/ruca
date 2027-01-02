@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[path = "observations/accounts.rs"]
 mod accounts;
+#[path = "observations/agents.rs"]
+mod agents;
 
 #[tokio::test]
 async fn status_and_chat_subscriptions_are_scoped_coalesced_and_end_after_revocation() -> Result<()>

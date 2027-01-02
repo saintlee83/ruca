@@ -1,7 +1,8 @@
-//! One scoped, coalesced state subscription per socket. Read grants are
-//! checked again at every sample and the output queue holds one update.
+//! One scoped subscription per socket. State snapshots can coalesce.
+//! Turn completions keep each verdict and recheck it before delivery.
 use crate::{
     Host,
+    agent_chat::TurnNotice,
     shares::{DENIED, Fault, INVALID},
 };
 use serde_json::{Value, json};
@@ -17,6 +18,8 @@ pub(super) fn handles(method: &str) -> bool {
         method,
         "agentSession.subscribe"
             | "agentSession.subscribeStatus"
+            | "agentSession.subscribeTurnCompletions"
+            | "agentSession.subscribeAvailability"
             | "agentSession.unsubscribe"
             | "accounts.subscribe"
             | "accounts.unsubscribe"
@@ -27,12 +30,22 @@ pub(super) fn handles(method: &str) -> bool {
     )
 }
 
+// A different request on this socket can stall the writer. Keep the
+// original worker identity until the socket has actually selected the event.
+pub(super) enum Notice {
+    Snapshot(Value),
+    Turn(TurnNotice),
+    Availability,
+}
+
 struct Stream {
     request: String,
     subscription: Uuid,
     stop: &'static str,
     chat: Option<Uuid>,
-    receiver: mpsc::Receiver<Reply>,
+    revision: u64,
+    last_availability: Option<Value>,
+    receiver: mpsc::Receiver<Result<Notice, Fault>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Stream {
@@ -81,6 +94,7 @@ impl Connection {
             return Err(("subscription_busy", "End the current observation first"));
         }
         let mut chat = None;
+        let mut turns = None;
         let stop = match method {
             "agentSession.subscribe" => {
                 if fields.len() != 1 {
@@ -95,6 +109,26 @@ impl Connection {
                 "agentSession.unsubscribe"
             }
             "agentSession.subscribeStatus" if fields.is_empty() => "agentSession.unsubscribe",
+            "agentSession.subscribeTurnCompletions" => {
+                let watch = host
+                    .agent_chats
+                    .as_ref()
+                    .ok_or(DENIED)?
+                    .completions(&params)?;
+                chat = watch.selected;
+                turns = Some(watch);
+                "agentSession.unsubscribe"
+            }
+            "agentSession.subscribeAvailability" if fields.is_empty() => {
+                if !host
+                    .agent_updates
+                    .as_ref()
+                    .is_some_and(|s| s.shares_availability())
+                {
+                    return Err(DENIED);
+                }
+                "agentSession.unsubscribe"
+            }
             "accounts.subscribe" if fields.is_empty() => {
                 if !host
                     .agent_chats
@@ -109,7 +143,9 @@ impl Connection {
             "orchestration.workerApprovalsSubscribe" => "orchestration.workerApprovalsUnsubscribe",
             _ => return Err(INVALID),
         };
-        if (method.starts_with("agentSession.") && host.agent_chats.is_none())
+        if (method.starts_with("agentSession.")
+            && method != "agentSession.subscribeAvailability"
+            && host.agent_chats.is_none())
             || (method.starts_with("orchestration.") && host.runs.is_none())
         {
             return Err(DENIED);
@@ -119,8 +155,18 @@ impl Connection {
         let host = host.clone();
         let method = method.to_owned();
         let task = tokio::spawn(async move {
+            if let Some(watch) = turns {
+                completion_feed(host, tx, watch).await;
+                return;
+            }
+            if method == "agentSession.subscribeAvailability" {
+                // Sample once the writer is ready, then coalesce identical snapshots.
+                while tx.send(Ok(Notice::Availability)).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                }
+                return;
+            }
             let mut old = None;
-            let mut version = 0u64;
             loop {
                 let worker = host.clone();
                 let p = params.clone();
@@ -136,12 +182,13 @@ impl Connection {
                     Ok(data) => data,
                 };
                 if old.as_ref() != Some(&next) {
-                    let event = json!({"type":if old.is_none(){"snapshot"}else{"update"},"subscriptionId":subscription,"revision":version,"data":next});
+                    let event = Notice::Snapshot(json!({
+                       "type":if old.is_none(){"snapshot"}else{"update"},"data":next
+                    }));
                     if tx.send(Ok(event)).await.is_err() {
                         break;
                     }
                     old = Some(next);
-                    version += 1;
                 }
                 tokio::time::sleep(Duration::from_millis(750)).await;
             }
@@ -151,19 +198,111 @@ impl Connection {
             subscription,
             stop,
             chat,
+            revision: 0,
+            last_availability: None,
             receiver,
             task,
         });
         Ok(None)
     }
-    pub(super) async fn next(&mut self) -> (String, Reply) {
+    // Only receive here. An extra await after dequeue in a select branch
+    // could consume a verdict and then lose it to an unrelated RPC.
+    pub(super) async fn next(&mut self) -> (String, Result<Notice, Fault>) {
         let stream = self.0.as_mut().expect("active observation");
         let result = stream.receiver.recv().await.unwrap_or(Err(STOPPED));
-        let id = stream.request.clone();
-        if result.is_err() {
-            self.0 = None;
+        (stream.request.clone(), result)
+    }
+
+    pub(super) async fn deliver(
+        &mut self,
+        host: &Arc<Host>,
+        notice: Result<Notice, Fault>,
+    ) -> Result<Option<Value>, Fault> {
+        let availability = matches!(&notice, Ok(Notice::Availability));
+        let checked = match notice {
+            Err(fault) => Err(fault),
+            Ok(Notice::Snapshot(data)) => Ok(data),
+            Ok(Notice::Turn(TurnNotice::Ready)) => Ok(json!({"type":"ready"})),
+            Ok(Notice::Turn(TurnNotice::Finished(edge))) => {
+                let worker = host.clone();
+                tokio::task::spawn_blocking(move || {
+                    worker
+                        .agent_chats
+                        .as_ref()
+                        .ok_or(DENIED)?
+                        .completion(&worker.store, edge)
+                })
+                .await
+                .unwrap_or(Err(STOPPED))
+            }
+            Ok(Notice::Availability) => {
+                let worker = host.clone();
+                tokio::task::spawn_blocking(move || {
+                    worker.agent_updates.as_ref().ok_or(DENIED)?.availability()
+                })
+                .await
+                .unwrap_or(Err(STOPPED))
+            }
+        };
+        let mut data = match checked {
+            Err(fault) => {
+                self.0 = None;
+                return Err(fault);
+            }
+            Ok(data) => data,
+        };
+        let stream = self.0.as_mut().expect("active observation");
+        if availability {
+            if stream.last_availability.as_ref() == Some(&data) {
+                return Ok(None);
+            }
+            stream.last_availability = Some(data.clone());
         }
-        (id, result)
+        data["subscriptionId"] = json!(stream.subscription);
+        data["revision"] = json!(stream.revision);
+        stream.revision += 1;
+        Ok(Some(data))
+    }
+}
+
+async fn completion_feed(
+    host: Arc<Host>,
+    tx: mpsc::Sender<Result<Notice, Fault>>,
+    mut watch: crate::agent_chat::Completions,
+) {
+    loop {
+        let Ok(slot) = tx.reserve().await else { return };
+        let worker = host.clone();
+        let sample = tokio::task::spawn_blocking(move || {
+            let result = worker
+                .agent_chats
+                .as_ref()
+                .ok_or(DENIED)
+                .and_then(|grants| watch.next(grants, &worker.store));
+            (watch, result)
+        })
+        .await;
+        let result;
+        (watch, result) = match sample {
+            Ok(answer) => answer,
+            Err(_) => {
+                slot.send(Err(STOPPED));
+                return;
+            }
+        };
+        match result {
+            Err(error) => {
+                slot.send(Err(error));
+                return;
+            }
+            Ok(None) => {
+                drop(slot);
+                tokio::time::sleep(Duration::from_millis(750)).await;
+            }
+            Ok(Some(event)) => {
+                slot.send(Ok(Notice::Turn(event)));
+            }
+        }
     }
 }
 
@@ -215,6 +354,8 @@ mod tests {
             subscription: Uuid::new_v4(),
             stop: "accounts.unsubscribe",
             chat: None,
+            revision: 0,
+            last_availability: None,
             receiver,
             task,
         }));

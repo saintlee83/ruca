@@ -125,6 +125,32 @@ If the worker host restarts after a launch, use the original version and grant t
 
 Omit `--share-peer-worker-output` to withhold the completed answer. Follow the byte offset in `next` while `more` is true. Omit `--manage-peer-worker` to withhold retention, release and `peer_worker stop "$TASK"`. Owner keep-open protection still applies. Release preserves the original result. Reusing a different launch ID for the same dispatch is refused.
 
+## Read a running worker’s reply
+
+On the worker host, grant live answer access to exactly the reviewed task. The initiating host can see provisional assistant text that the provider might revise. A worker can stream the entire answer before it exits, even without the completed-answer grant. Only share it with a trusted operator.
+
+```sh
+ruca-host --identity-file "$AWAY_DB" --pairing-file "$AWAY_LINK" \
+  --share-runs "$WORKTREE" --run-session-worker "$WORKER" \
+  --allow-peer-worker home "$RUN" "$TASK" "$VERSION" \
+  --share-peer-worker-live "$TASK"
+```
+
+On the initiating host, use the [peer_worker function](#start-an-approved-worker-on-a-peer-host) above. Start the reviewed task once. For an existing dispatch, use `show` to recover its `sessionId`. Put that value in `$SESSION` and wait for `state` to be `running`.
+
+```sh
+peer_worker show "$TASK"
+peer_worker read "$TASK" --run "$RUN" --session "$SESSION" --limit 256
+# Set CURSOR to nextCursor from the previous page.
+peer_worker read "$TASK" --run "$RUN" --session "$SESSION" --cursor "$CURSOR"
+```
+
+Each page includes `text`, its UTF-8 byte `offset`, and an opaque `nextCursor`. The limit is 1–61,440 Unicode characters, default 61,440. A page can end earlier to fit 60 KiB of JSON-escaped text. Read another page immediately while `more` is true. At the current end, keep the cursor and use it again later. An empty page means no new text yet. Some providers only publish whole messages. If the worker publishes a message during the read and asks you to retry, repeat the same page. If earlier text changes, discard the assembled preview and read again without `--cursor`.
+
+After reconnecting, use the same saved hosts, original grant, run, dispatch and session. A host restart can resume a still-running worker under its original persistent identity. Workers launched before the host recorded that identity cannot share live text. Revoking the grant, abandoning the dispatch or ending the worker blocks further reads, even with a saved cursor. To read the completed answer use the separate `--share-peer-worker-output` grant and `read-output`.
+
+Ruca reads the structured assistant reply. The operation does not return a raw terminal stream, the saved prompt, reasoning, tool records or worker mail. An assistant may quote sensitive information in its answer.
+
 ## Relay worker questions between hosts
 
 To exchange [run mailbox questions](#ask-a-worker-question-and-inspect-its-output), add the mail grant to the worker host's launch command. Reply permission is optional. This example gives the home permission to retrieve, acknowledge and answer questions from one dispatch. It keeps the completed provider output and worker controls private.
@@ -261,6 +287,7 @@ remote agent-activity --worktree "$WORKTREE" orchestration
 `marks --epoch EPOCH --since-revision REV` can return a delta for the previous revision. Honor a reset by replacing the client snapshot. `mark --patch JSON` applies a validated batch atomically. Unknown panes or stale turn identities invalidate the update.
 
 - `--inspect-terminal-recovery WORKTREE TERMINAL` permits `remote terminal-recovery WORKTREE TERMINAL`. The owner command is `ruca-session terminal-recovery --worktree WORKTREE TERMINAL`. The result describes recoverable ranges and liveness without disclosing output or replaying commands.
+- For [read-only pane recovery](../crates/ruca-host/README.md#reconnect-to-an-approved-terminal-pane), select a terminal with `--allow-terminal-recovery WORKTREE TERMINAL` in a worktree already shared for terminal output. Use `remote terminal-recover-pane "$WORKTREE_ID" "$TERMINAL" --follow` with the original `worktreeId` from `terminal-show`. Check the first event's `terminal.connected` before treating output as live. A lost worker can supply only the saved recording.
 - `--sleep-worktree WORKTREE` with one or more `--sleep-worktree-chat CHAT` grants permits a preview of idle personal chats. Run `remote worktree-sleep WORKTREE --mark-chats-asleep`, review the exact selection, then repeat with `--approval UUID` to apply or add `--cancel` to discard. An approval belongs to that running host. Use `ruca-session chat sleeping` and `ruca-session chat wake CHAT` to restore visibility. Wake retains history.
 - `--share-host-diagnostics --diagnose-workspace WORKTREE` enables `remote agent-models codex --worktree-id ID` for an installed, enabled local agent. The host returns built-in model options, including supported Codex effort levels. This does not query a live provider account. Prefix a folder ID with `folder:`.
 

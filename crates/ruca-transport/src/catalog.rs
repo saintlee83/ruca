@@ -248,6 +248,7 @@ pub const APPROVED_COMMIT_ACTION: &str = "ruca.git.commitAction.v1";
 pub const GIT_SEQUENCE: &str = "ruca.git.sequence.v1";
 pub const WORKTREE_SLEEP: &str = "ruca.worktree.sleep.v1";
 pub const TERMINAL_RECOVERY: &str = "ruca.terminal.recovery.v1";
+pub const RECOVER_TERMINAL_PANE: &str = "ruca.terminal.recoverPane.v1";
 pub const APPROVED_TERMINAL_SET_STOP: &str = "ruca.terminal.stopSet.v1";
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 

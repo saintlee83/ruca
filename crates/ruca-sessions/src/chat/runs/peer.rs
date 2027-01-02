@@ -1,6 +1,8 @@
 //! A home host can start one already planned worker. Its authority is bound
 //! to the original registration, approved inputs and durable dispatch row.
+mod live;
 pub mod relay;
+pub use live::{LivePage, LiveReader};
 
 use super::{
     Connection, OptionalExtension, Path, Runs, Uuid, Worker, coordinator, db_err, invalid, io,
@@ -27,6 +29,9 @@ fn install(db: &Connection) -> io::Result<()> {
         "CREATE TABLE IF NOT EXISTS run_peer_workers(
           task TEXT PRIMARY KEY, run TEXT NOT NULL, scope BLOB NOT NULL, request TEXT NOT NULL UNIQUE,
           session TEXT NOT NULL UNIQUE, chat TEXT NOT NULL UNIQUE, turn INTEGER NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS run_peer_launch_hosts(
+          session TEXT PRIMARY KEY, host BLOB NOT NULL
         );"
     ).map_err(db_err)
 }
@@ -81,7 +86,13 @@ impl Approval {
         Ok(worker)
     }
 
-    pub fn start(&self, runs: &Runs<'_>, request: Uuid, worker: &Path) -> io::Result<Value> {
+    pub fn start(
+        &self,
+        runs: &Runs<'_>,
+        request: Uuid,
+        worker: &Path,
+        host: &[u8; 32],
+    ) -> io::Result<Value> {
         if request.is_nil() {
             return Err(invalid("Choose a nonzero request ID"));
         }
@@ -133,6 +144,13 @@ impl Approval {
             if n != 1 {
                 return Err(denied());
             }
+            // Only the host that launched the process may share provisional text.
+            // Replaying an old reservation cannot add or change this binding.
+            tx.execute(
+                "INSERT INTO run_peer_launch_hosts(session,host) VALUES(?,?)",
+                params![sid.to_string(), host.as_slice()],
+            )
+            .map_err(db_err)?;
             tx.execute(
                 "INSERT INTO run_coordinator_inputs(session,run,fingerprint) VALUES(?,?,?)",
                 params![sid.to_string(), self.run.to_string(), input],

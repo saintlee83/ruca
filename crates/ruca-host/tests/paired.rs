@@ -1559,6 +1559,9 @@ mod run_worker;
 #[cfg(unix)]
 #[path = "paired/terminal_mux.rs"]
 mod terminal_mux;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "paired/terminal_pane.rs"]
+mod terminal_pane;
 #[path = "paired/terminal_recovery.rs"]
 mod terminal_recovery;
 #[cfg(unix)]

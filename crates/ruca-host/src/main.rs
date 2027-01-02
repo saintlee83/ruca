@@ -448,6 +448,9 @@ struct Args {
     /// Share recovery status for one terminal, without its command or output.
     #[arg(long,num_args=2,value_names=["WORKTREE","TERMINAL_UUID"],action=clap::ArgAction::Append)]
     inspect_terminal_recovery: Vec<String>,
+    /// Reattach read-only to one previously shared terminal. Never restart its command.
+    #[arg(long,num_args=2,value_names=["WORKTREE","TERMINAL_UUID"],action=clap::ArgAction::Append)]
+    allow_terminal_recovery: Vec<String>,
     /// Permit runtime clients to start the fixed program in this one registered worktree.
     #[arg(long, value_name = "WORKTREE", requires = "terminal_program")]
     start_terminal: Option<PathBuf>,
@@ -772,6 +775,7 @@ struct Host {
     terminal_stop_set: Option<terminals::stop_set::Grant>,
     workspace_sleep: Option<terminals::sleep::Grant>,
     terminal_recovery: terminals::recovery::Grants,
+    terminal_panes: terminals::recovery::Panes,
     terminal_start: Option<terminals::launch::Grant>,
     persistent_identity: bool,
     devices: Mutex<Devices>,
@@ -1214,8 +1218,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 continue;
             }
             (id,event)=observation.next(), if observation.active()=>{
-                match event{
-                    Ok(data)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,data).await?,
+                match observation.deliver(&host,event).await {
+                    Ok(None) => continue,
+                    Ok(Some(data))=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,data).await?,
                     Err(fault)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,Err(fault)))).await??,
                 }
                 continue;
@@ -1899,6 +1904,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     Err(fault) => Err(fault),
                 }
             }
+        } else if method == "terminal.recoverPane" {
+            if caller.is_some() || !host.terminal_panes.enabled() {
+                Err(shares::DENIED)
+            } else {
+                let result = tokio::task::spawn_blocking(move || {
+                    worker.terminal_panes.recover(&worker.store, params)
+                })
+                .await?;
+                result.map(|(handle, reply)| {
+                    streams.recovered(handle);
+                    reply
+                })
+            }
         } else if method == "terminal.wait" {
             if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
             {
@@ -1976,6 +1994,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "orchestration.federationAck"
                         | "orchestration.federationShow"
                         | "orchestration.federationFleetSnapshot"
+                        | "orchestration.federationRead"
                         | "orchestration.federationReadOutput"
                         | "orchestration.federationStop"
                         | "orchestration.federationRetain"
@@ -3740,6 +3759,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     {
                         let caps = result["capabilities"].as_array_mut().unwrap();
                         caps.push(json!("agent-cli-update.v1"));
+                        if updates.shares_availability() {
+                            caps.push(json!(ruca_remote::agent_chat::AVAILABILITY));
+                        }
                         caps.extend(updates.policy_capabilities());
                     }
                     #[cfg(unix)]
@@ -4521,6 +4543,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.terminal_recovery.enabled() {
                             caps.push(json!(ruca_transport::catalog::TERMINAL_RECOVERY));
+                        }
+                        if worker.terminal_panes.enabled() {
+                            caps.push(json!(ruca_transport::catalog::RECOVER_TERMINAL_PANE));
                         }
                     }
                     if worker.terminal_stop_set.is_some() && result["deviceScope"] == "runtime" {
@@ -5445,6 +5470,12 @@ async fn serve_with_token(
         terminals::stop_set::Grant::open(&store, args.sessions.stop_terminal_set)?;
     let terminal_recovery =
         terminals::recovery::Grants::open(&store, &args.inspect_terminal_recovery, credentials)?;
+    let terminal_panes = terminals::recovery::Panes::open(
+        &store,
+        &args.allow_terminal_recovery,
+        credentials,
+        [&terminals, &terminal_controls],
+    )?;
     let workspace_sleep = terminals::sleep::Grant::open(
         &store,
         args.sessions.sleep_worktree,
@@ -5760,6 +5791,7 @@ async fn serve_with_token(
         terminal_stops,
         terminal_stop_set,
         terminal_recovery,
+        terminal_panes,
         workspace_sleep,
         terminal_start,
         cleanup,

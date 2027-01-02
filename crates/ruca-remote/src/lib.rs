@@ -1245,6 +1245,10 @@ pub enum RuntimeRequest {
         worktree: String,
         terminal: uuid::Uuid,
     },
+    TerminalRecoverPane {
+        worktree_id: String,
+        terminal: uuid::Uuid,
+    },
     WorktreeSleep {
         worktree: String,
         action: SleepAction,
@@ -3322,6 +3326,17 @@ impl RuntimeRequest {
                 "ruca.terminal.recoveryStatus",
                 Some(serde_json::json!({"worktree":worktree, "terminal":terminal})),
             ),
+            Self::TerminalRecoverPane {
+                worktree_id,
+                terminal,
+            } => (
+                "terminal.recoverPane",
+                Some(serde_json::json!({
+                    "paneKey":format!("{terminal}:{terminal}"),
+                    "worktreeId":worktree_id,
+                    "expectedTerminal":terminal
+                })),
+            ),
             Self::WorktreeSleep {
                 worktree,
                 action,
@@ -3890,6 +3905,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::FolderShow(_) => {
                 Some((FOLDER_SHOW, "Host does not share folder records by ID"))
             }
+            RuntimeRequest::PeerWorker(federation::Action::Read, _) => Some((
+                federation::LIVE,
+                "Host does not share live peer worker answers",
+            )),
             RuntimeRequest::PeerWorker(action, _) if action.is_relay() => {
                 Some((federation::RELAY, "Host does not share peer worker mail"))
             }
@@ -4329,6 +4348,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalRecovery { .. } => Some((
                 ruca_transport::catalog::TERMINAL_RECOVERY,
                 "Host did not share a terminal recovery status",
+            )),
+            RuntimeRequest::TerminalRecoverPane { .. } => Some((
+                ruca_transport::catalog::RECOVER_TERMINAL_PANE,
+                "Host did not approve any terminal panes for recovery",
             )),
             RuntimeRequest::WorktreeSleep { .. } => Some((
                 ruca_transport::catalog::WORKTREE_SLEEP,

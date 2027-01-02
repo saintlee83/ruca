@@ -61,9 +61,9 @@ pub(super) fn open<T: serde::de::DeserializeOwned>(
     open_bounded(key, domain, envelope, 16_384)
 }
 
-/// Only the owner-side relay reader accepts a larger page of signed replies.
+/// Only the owner-side worker mail and live readers accept larger reply pages.
 /// Incoming control requests retain the ordinary per-envelope limit.
-pub(super) fn open_relay<T: serde::de::DeserializeOwned>(
+pub(super) fn open_page<T: serde::de::DeserializeOwned>(
     key: &KeyPair,
     domain: &[u8],
     envelope: &PeerEnvelope,

@@ -339,6 +339,41 @@ Under a terminal read or control grant, `terminal.resolveIdentity` returns the s
 
 The list, show and read commands use `terminal.list`, `terminal.show` and `terminal.read`. The stream tail includes the current partial line. Cursor reads page completed lines and return the next numeric cursor as a string. Screen reads render the saved VT state. Read replies cap lines at 2,000, tail views at 32 KiB and cursor pages at 256 KiB. The host reports history loss when journal retention overtakes a cursor. Sessions created by older workers can still show their retained output. For older journals that already discarded history, the host returns a null cursor and declines absolute cursor requests. Session IDs outside shared worktrees and unknown IDs produce the same denial. The fork exposes one logical pane per persisted PTY. The `writable` field indicates whether the current runtime credential can control that live pane.
 
+### Reconnect to an approved terminal pane
+
+Choose an existing interactive terminal UUID from `ruca-session list`. Start the host with a terminal output grant and a separate selection for recovery. The output grant exposes the terminals in the whole worktree. Add it only if that level of sharing is appropriate. The recovery selection can be repeated for up to 32 distinct terminals.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-terminals "$WORKTREE" \
+  --allow-terminal-recovery "$WORKTREE" "$TERMINAL"
+```
+
+On the paired desktop, use the same runtime link and the original terminal UUID. Save the exact `result.terminal.worktreeId` from `terminal-show` as `WORKTREE_ID`. This ID includes the registered project identity and the workspace path. A path alone is insufficient.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-show "$TERMINAL"
+ruca-remote --pairing-file "$LINK" terminal-recover-pane "$WORKTREE_ID" "$TERMINAL"
+ruca-remote --pairing-file "$LINK" terminal-recover-pane "$WORKTREE_ID" "$TERMINAL" --follow
+```
+
+The second command reports the original pane's state and retained byte range without returning terminal text. With `--follow`, the first JSON event has type `pane`. Check `terminal.connected` and `terminal.state` before displaying the following events.
+
+- When `connected` is true, the host verified the running worker and PTY. Replace the previous display with the `scrollback` snapshot, then append `data` until `end`.
+- When `connected` is false, `ptyId` is null. A state of `exited`, `stopped`, `failed` or `lost` means only retained output is available. A lost owner cannot confirm whether the original command completed. Check its effects locally before deciding what to do next.
+
+To continue a byte recording after a disconnect, use the last fully consumed `nextOffset` with the same worktree ID and terminal. The stream sends a `cursor`, base64 `bytes` and a final `end`. A `cursor_expired` error means the host has already discarded earlier output. Start a fresh screen view or explicitly choose the retained `history.firstByte` and record the gap. For `cursor_ahead`, check the saved offset and terminal identity.
+
+The desktop command `terminal.clear` clears the display without erasing retained raw bytes. If byte zero is still available, `--after-byte 0` can reveal output from before the clear. Review the sensitivity of the entire recording before sharing terminal output.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-recover-pane "$WORKTREE_ID" "$TERMINAL" \
+  --follow --after-byte "$NEXT_OFFSET"
+```
+
+The client calls `terminal.recoverPane` with `paneKey` (`tabId:leafId`), `worktreeId` and `expectedTerminal`. Ruca uses the session UUID for the tab, leaf, handle and incarnation. The client subscribes on the same connection. Each page checks the approved registration, original workspace, session journal and worker lifetime. If a check fails, inspect the original terminal on the host. A new host needs its own selection. Use `--environment NAME` for a saved connection or add `--ssh HOST` or `--wsl DISTRO` to a loopback pairing.
+
+Recovery never creates a PTY, replays a command, sends input or changes the terminal size. An existing `--control-terminals` grant also satisfies the output requirement and keeps its independent input permissions. `--inspect-terminal-recovery` alone provides diagnostics only. Mobile invitations, structured workers, unverified live processes, replacement sessions and expired external SSH leases cannot be used to create or adopt a pane.
+
 ## Control an existing terminal
 
 A host started with `--stop-terminals WORKTREE` allows a paired desktop runtime to stop one known interactive PTY in that registered worktree. Start and list terminals with the existing local tools. Stop requests compare the PTY UUID and the identity of its launch directory, wait for the worker to exit, and retain its transcript. The default requires the selected PTY to be the only live interactive PTY there. An older running session without a recorded directory identity prevents a singleton check. Use `--target-only` to leave other PTYs running. Read, input, resize and mobile grants do not grant stop access.
@@ -2326,6 +2361,25 @@ an existing worker's original saved task text or answer, grant
 with `answer`. The same UTF-8 chunk rules apply. Answer-only permissions do
 not grant access to the saved prompt.
 
+### Live answers between paired hosts
+
+Add `--share-peer-worker-live TASK` to the worker host's
+`--allow-peer-worker home RUN TASK VERSION` grant. Use the initiating
+host's persistent identity and the worker session ID returned by `start` or `show`.
+
+```sh
+ruca-host --identity-file "$HOME_DB" federation --environment away \
+  read "$TASK" --run "$RUN" --session "$SESSION" --limit 256
+```
+
+The `orchestration.federationRead` operation returns the running worker’s
+structured assistant text, including provisional messages that may change.
+It exposes no raw PTY, saved prompt, tool records or mailbox. Use
+`--cursor` with the previous `nextCursor` to continue. A completed answer
+requires `--share-peer-worker-output TASK` and `read-output`. See
+[reading and reconnecting](../../docs/backend-operations.md#read-a-running-workers-reply)
+for limits, corrections and the original host identity requirement.
+
 ### Worker mail between paired hosts
 
 The [worker launch guide](../../docs/backend-operations.md#start-an-approved-worker-on-a-peer-host)
@@ -2941,7 +2995,7 @@ ruca-remote --pairing-file "$LINK" watch workers --worktree "$WORKTREE" "$RUN"
 ruca-remote --pairing-file "$LINK" watch --count 2 approvals --worktree "$WORKTREE" "$BOT"
 ```
 
-A watch prints an initial JSON line and one line each time the sampled state
+A state watch prints an initial JSON line and one line each time the sampled state
 changes. Use Ctrl+C or `--count` to end it. The count includes the initial
 snapshot. Each socket holds one watch. The host samples every 750 ms and
 rechecks the original grants. Intermediate states may be coalesced. This
@@ -2963,6 +3017,68 @@ For older worker pages use `run --worktree PATH dock RUN --before SEQUENCE`.
 Use `acknowledge RUN TASK --settlement VALUE` with the exact returned settlement
 and a planning grant. Pass `--unread` to undo an acknowledgement. Reading
 `dock-result` requires the output grant. `dock-stop` needs the stop grant.
+
+### Watch future chat completions
+
+Share an existing native conversation with a runtime client. This grant also
+permits the usual chat history reads. Choose only a chat you intend to share.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-agent-chat "$CHAT"
+ruca-remote --pairing-file "$LINK" watch --count 1 completions "$CHAT"
+ruca-remote --pairing-file "$LINK" watch completions
+```
+
+The first line, `ready`, marks the start of observation. The next line for a
+finished turn gives its chat ID, turn number as a string, opaque workspace
+ID, recorded outcome and completion time in milliseconds. The command with
+`--count 1` stops after one completion. Use Ctrl+C to stop earlier.
+Omit the chat ID to follow the currently shared native conversations on
+this connection. Controlled chats and already opened creation slots can
+qualify. Imported, bot, group, automation and worker conversations do not.
+Approval or question access alone gives no completion access.
+
+`agentSession.subscribeTurnCompletions` with `{}` sends only new
+`completion` events. Ruca's optional `sessionId` restricts the stream to
+one chat. The CLI also sets `ready: true` for the opening receipt.
+Prompt events are unsupported. Omit `includePrompts` or set it to false.
+The host tracks unfinished turns across samples, including turns already
+running at the initial read. It sends separate `success`, `failure` or
+`cancellation` events even if several arrive together. A missing finish
+time or an unexplained interruption yields no event. Prompts, answers,
+error details and provider session IDs stay on the host.
+
+The host ends the feed if a grant or chat identity changes or if more than
+256 turn rows need checking in one sample. Starting a new watch establishes
+a new baseline. Completions while disconnected are not replayed. Use
+`chat "$CHAT" history` to check what you missed.
+
+### Watch approved chat programs
+
+Use an existing CLI installation grant. The read grant also permits
+separate release and version checks, so review that permission before
+sharing it. The watch itself never starts a program or contacts a service.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-agent-cli "codex=$CODEX_EXECUTABLE"
+ruca-remote --pairing-file "$LINK" watch availability
+```
+
+Use an absolute executable path. `agentSession.subscribeAvailability`
+accepts `{}`. Each `availability` frame replaces the previous snapshot
+and lists only host-approved Codex, Claude, Copilot and OpenCode launchers
+(`opencode` or `opencode2`). `available` means the host's chat launcher
+search finds the approved executable. The watch does not verify version
+compatibility, sign-in or service health. An absent program has
+`chatProgram: "missing"`. An unverified selection or an update in progress
+reports `unknown`. Replacing a pinned installation ends the observation.
+Reselect it on the host before sharing a replacement.
+
+Both watches require a runtime pairing, have separate capabilities and use
+the same one-watch limit as the other observations. Each line carries a
+`subscriptionId` and a zero-based `revision`. To stop, send
+`agentSession.unsubscribe` with that `subscriptionId` on the same
+connection or close the socket. A new connection needs a new subscription.
 
 ### Inspect the program that started a PTY
 

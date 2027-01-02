@@ -1,6 +1,8 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
 mod accounts;
+mod completions;
+pub(super) use completions::{Completions, TurnNotice};
 mod delivery;
 mod find;
 mod questions;
@@ -423,6 +425,9 @@ impl Grants {
         if self.has_chats() {
             caps.push(json!(CAPABILITY));
             caps.push(json!(ruca_remote::agent_chat::CONTEXT));
+        }
+        if self.has_completions() {
+            caps.push(json!(ruca_remote::agent_chat::COMPLETIONS));
         }
         if !self.searches.is_empty() || !self.slots.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::EXCERPT));

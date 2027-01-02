@@ -63,6 +63,17 @@ async fn approved_terminal_reports_only_metadata_and_keeps_the_owner_untouched()
         .arg(id.to_string());
     let _host = start_command(command, &home, "127.0.0.1:0", &link, Some(&invite), &[])?;
     let mut peer = Peer::open(&link).await?;
+    assert_eq!(
+        peer.call(
+            "terminal.recoverPane",
+            json!({
+                "worktreeId":format!("{}::{}", project.runtime_id(), project.path.display()),
+                "paneKey":format!("{id}:{id}"), "expectedTerminal":id
+            })
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
     let params = json!({"worktree":cwd,"terminal":id});
     let mobile = ruca_transport::offer::ParsedOffer::read_for(fs::File::open(invite)?, "mobile")?;
     let mut mobile = Peer::authenticate(mobile, false).await?;

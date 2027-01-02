@@ -603,3 +603,53 @@ fn a_step_shows_live_words_only_while_it_is_at_work() {
     assert!(live.thinking(&[ran]).is_none());
     assert_eq!(live.thinking(&[]).unwrap().detail.as_deref(), Some("Hm"));
 }
+
+#[test]
+fn peer_reply_only_reads_assistant_text_of_the_original_session() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(root.path())?;
+    let first = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let path = |id: Uuid| store.root.join(id.to_string()).join(FILE);
+    for id in [first, other] {
+        crate::private::directory(path(id).parent().unwrap())?;
+    }
+    let mut peer = Reader::new(&store, first);
+    assert!(!peer.read_peer(first)?);
+    let live = Live {
+        messages: vec![("part".into(), "preview".into())],
+        printed: vec![("tool".into(), "private output".into())],
+        thought: Some(Thought {
+            words: "private notes".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    drop(begin(&path(first), &live)?);
+    let mut desktop = Reader::new(&store, first);
+    assert!(desktop.read());
+    assert_eq!(desktop.live(), &live);
+    assert!(peer.read_peer(first)?);
+    assert_eq!(peer.live().reply("").as_deref(), Some("preview"));
+    assert!(peer.live().thought.is_none() && peer.live().printed.is_empty());
+    assert!(!peer.read_peer(first)?);
+    assert!(peer.live().reply("already committed").is_none());
+    fs::rename(path(first), path(other))?;
+    let mut other_reader = Reader::new(&store, other);
+    assert!(other_reader.read_peer(other).is_err());
+    assert!(peer.read_peer(first)? && peer.live().is_empty());
+    // A legacy file cannot attest its session.
+    let legacy = format!(
+        "ruca-live-1 {}\n{}\n",
+        Uuid::new_v4().simple(),
+        serde_json::to_string(&Op::All(live))?
+    );
+    fs::write(path(other), legacy)?;
+    assert!(!other_reader.read_peer(other)?);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(path(other), path(first))?;
+        assert!(peer.read_peer(first).is_err());
+    }
+    Ok(())
+}

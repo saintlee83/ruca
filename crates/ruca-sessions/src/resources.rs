@@ -167,7 +167,7 @@ fn collect(roots: &[Root], boundaries: &HashSet<(u32, u64)>) -> io::Result<Trees
 }
 
 // The per-session store is immutable with respect to these identities after startup.
-fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
+pub(crate) fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
     let known:bool=session.db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='resource_root' AND type='table')",
         [],|r|r.get(0)).map_err(db_err)?;
