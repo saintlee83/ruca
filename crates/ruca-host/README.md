@@ -2552,6 +2552,65 @@ queue and history before resubmitting. Moving prompts invalidates the
 revisions of all displaced rows. Use `cancel TURN` with the observed turn
 number so a late cancellation cannot interrupt the following message.
 
+### Review a personal chat without opening a terminal
+
+Choose a conversation you already intend to share. The existing
+`--share-agent-chat` grant also allows ordinary history and queue reads.
+The optional second flag below shares anonymous status reports from the
+latest turn of that same personal Claude or Codex chat.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-agent-chat "$CHAT" \
+  --share-chat-mcp-status "$CHAT"
+ruca-remote --pairing-file "$LINK" chat-list
+ruca-remote --pairing-file "$LINK" chat "$CHAT" handoff-status
+ruca-remote --pairing-file "$LINK" chat "$CHAT" read-turn "$TURN" answer --version "$VERSION"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" read-turn "$TURN" answer --version "$VERSION" \
+  --content-version "$CONTENT_VERSION" --offset "$NEXT"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" mcp-status
+```
+
+`chat-list` (`ruca.agentSession.sharedChats`) returns at most 128 approved
+personal conversations. Each row includes a chat UUID, opaque workspace ID,
+provider, creation time, saved title when available, and latest recorded turn
+and state. The list omits message previews, private paths, provider session
+IDs and terminal rows. A shared or controlled conversation or a previously
+opened creation slot can qualify. Imported, bot, group, automation and
+worker chats and question-only or approval-only grants do not qualify.
+
+`agentSession.handoffStatus` identifies the owner of the saved conversation.
+`owner: "native"` and `phase: "idle"` mean Ruca holds the record and there is
+no transfer in progress. Check `latest.state` for the recorded worker state.
+These reads leave interrupted turns and pending messages untouched.
+
+The status also lists up to eight original turns after the latest context
+clear, oldest first. `more` indicates earlier turns. Pass the selected
+`turn` and `version` to `read-turn` (`ruca.agentSession.readTurn`). Choose
+`prompt` or `answer` only when that field is true. A turn stopped by the
+owner is shown as canceled. An unexplained interruption stays interrupted.
+
+Only settled message parts up to 1 MiB are offered. The first read masks
+recognized credentials across the selected part before splitting it into
+pages of up to 4 KiB of UTF-8. Keep the returned `contentVersion` as
+`$CONTENT_VERSION`. While `page.more` is true, use `page.next` as `$NEXT`.
+The offset counts bytes of the displayed text. Supply both versions on
+subsequent pages, including when revisiting offset zero. A change to the
+original part invalidates its content version even when the masked text
+looks identical. Refresh status and select the message again if it changed.
+The text can still contain sensitive material. Tool steps, diagnostics,
+attachment bytes and queued prompts are excluded.
+
+The `mcpStatus` flag indicates whether the owner also granted
+`--share-chat-mcp-status` for this shared or controlled chat.
+`agentSession.mcp` accepts only `operation: {"action":"status"}`. It reads
+the saved report, with `runtimeChecked: false`. No report (`reported: false`)
+differs from a report listing no servers. The labels `Server 1`, `Server 2`
+and so on identify rows only within this report. `used: true` means Codex
+reported a tool call without confirming connection health. Server names,
+addresses, credentials, tool lists, counts and failure details stay on the
+host. Sign-in, reconnect, toggle and tool calls are unavailable. The
+[configuration grants](#read-only-mcp-configuration) remain separate.
+
 ### Recover a lost send reply and review the current conversation
 
 On an individually shared or controlled native chat, `send-recorded` checks

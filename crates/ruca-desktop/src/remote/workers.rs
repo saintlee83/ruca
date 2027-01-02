@@ -6,10 +6,9 @@ pub(super) use read::fetch;
 use super::{Action, Display, Reply, egui};
 use ruca_remote::{Query, orchestration::Part};
 use ruca_sessions::Uuid;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 const PAGE: usize = 8;
-const EXPIRE: Duration = Duration::from_secs(50);
 const CHANGED: &str = "The worker or host changed. Select the worktree again.";
 const INVALID: &str = "The host returned an invalid worker response.";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -116,15 +115,7 @@ pub(super) struct View {
 
 impl View {
     pub(super) fn current(&self, ctx: &egui::Context) -> bool {
-        let Ok(wall) = self.checked.1.elapsed() else {
-            return false;
-        };
-        let age = wall.max(self.checked.0.elapsed());
-        if age >= EXPIRE {
-            return false;
-        }
-        ctx.request_repaint_after(EXPIRE - age);
-        true
+        super::current_snapshot(self.checked, ctx)
     }
 }
 

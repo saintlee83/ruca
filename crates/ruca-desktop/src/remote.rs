@@ -1,6 +1,7 @@
 //! Read-only inspections and locally confirmed browser proposals to a paired host.
 //! No connection or reply is retained after the window closes.
 mod artifacts;
+mod chats;
 mod form;
 mod inspect;
 mod panes;
@@ -14,6 +15,27 @@ use ruca_remote::{Query, Report};
 use ruca_sessions::Uuid;
 use std::{path::PathBuf, sync::atomic::Ordering};
 use tokio::sync::oneshot;
+
+// A worker or chat response can sit in the channel through suspension.
+// Start its lifetime before I/O and expire on either clock.
+fn current_snapshot(
+    checked: (std::time::Instant, std::time::SystemTime),
+    ctx: &egui::Context,
+) -> bool {
+    const EXPIRE: std::time::Duration = std::time::Duration::from_secs(50);
+    let Ok(wall) = checked.1.elapsed() else {
+        return false;
+    };
+    let Some(since) = std::time::Instant::now().checked_duration_since(checked.0) else {
+        return false;
+    };
+    let age = wall.max(since);
+    if age >= EXPIRE {
+        return false;
+    }
+    ctx.request_repaint_after(EXPIRE - age);
+    true
+}
 
 enum RowChoice {
     Tab(Form),
@@ -33,6 +55,7 @@ pub struct Remote {
     artifacts: Option<artifacts::Reader>,
     panes: Option<panes::Reader>,
     workers: Option<workers::Reader>,
+    chats: Option<chats::Reader>,
     form: Form,
     fields: Uuid,
     route_field: Uuid,
@@ -52,6 +75,7 @@ impl Remote {
         self.artifacts = None;
         self.panes = None;
         self.workers = None;
+        self.chats = None;
         self.return_to_top = true;
         self.editing_connection = false;
         // A different host or action must not inherit text, focus or undo history.
@@ -88,6 +112,7 @@ impl Remote {
             Action::Artifacts(request) => self.artifacts = Some(artifacts::Reader::new(request)),
             Action::Panes(request) => self.panes = Some(panes::Reader::new(request)),
             Action::Workers(request) => self.workers = Some(workers::Reader::new(request)),
+            Action::Chats(request) => self.chats = Some(chats::Reader::new(request)),
             _ => (),
         }
         if let Some(path) = self.file.as_deref() {
@@ -140,6 +165,11 @@ impl Remote {
         {
             reader.received(view);
         }
+        if let Some(reader) = &mut self.chats
+            && let Ok(Display::Chats(view)) = &value
+        {
+            reader.received(view);
+        }
         self.reply = Some(value);
         self.pending = None;
     }
@@ -149,9 +179,11 @@ impl Remote {
             return;
         }
         self.poll();
-        if let Some(Ok(Display::Workers(view))) = &self.reply
-            && !view.current(ctx)
-        {
+        if match &self.reply {
+            Some(Ok(Display::Workers(view))) => !view.current(ctx),
+            Some(Ok(Display::Chats(view))) => !view.current(ctx),
+            _ => false,
+        } {
             self.reply = Some(Err("This snapshot expired. Refresh to check access again."));
             self.return_to_top = true;
         }
@@ -251,6 +283,9 @@ impl Remote {
                         self.request(Action::Catalog(query), ui.ctx());
                     }
                 }
+                if self.host_key.is_some() && ui.button("Chats").clicked() {
+                    self.request(Action::Chats(Box::new(chats::Request::list())), ui.ctx());
+                }
                 if ui.button("Accounts").clicked() {
                     self.request(Action::Accounts, ui.ctx());
                 }
@@ -295,6 +330,7 @@ impl Remote {
                 || self.artifacts.is_some()
                 || self.panes.is_some()
                 || self.workers.is_some()
+                || self.chats.is_some()
                 || !matches!(self.form, Form::None));
         let has_form = !matches!(self.form, Form::None);
         if self.host_key.is_some() || detail {
@@ -364,7 +400,11 @@ impl Remote {
                     "Waiting for local approval on the host…"
                 }
                 Some(_) => "Sending the browser request…",
-                None => "Reading from host…",
+                None => self
+                    .chats
+                    .as_ref()
+                    .and_then(chats::Reader::waiting)
+                    .unwrap_or("Reading from host…"),
             };
             let cancel = ui
                 .horizontal_wrapped(|ui| {
@@ -395,6 +435,8 @@ impl Remote {
         } else if let Some(reader) = &mut self.panes {
             reader.show(ui, self.reply.as_ref())
         } else if let Some(reader) = &mut self.workers {
+            reader.show(ui, self.reply.as_ref())
+        } else if let Some(reader) = &mut self.chats {
             reader.show(ui, self.reply.as_ref())
         } else {
             self.show_reply(ui, busy);
@@ -430,7 +472,13 @@ impl Remote {
                     None => (),
                 }
             }
-            Some(Ok(Display::Artifacts(..) | Display::Panes(_) | Display::Workers(_))) | None => (),
+            Some(Ok(
+                Display::Artifacts(..)
+                | Display::Panes(_)
+                | Display::Workers(_)
+                | Display::Chats(_),
+            ))
+            | None => (),
         }
     }
 

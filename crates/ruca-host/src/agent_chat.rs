@@ -8,6 +8,7 @@ mod find;
 mod questions;
 mod recovery;
 mod requests;
+mod shared;
 use crate::{
     chat_store::Pinned,
     executable::Executable,
@@ -38,6 +39,9 @@ pub(super) struct ChatOptions {
     /// Read this conversation's prompts, answers, queue and model settings.
     #[arg(long, value_name = "CHAT_UUID")]
     share_agent_chat: Vec<Uuid>,
+    /// Also share anonymized statuses already reported in this shared personal Claude or Codex chat.
+    #[arg(long, value_name = "CHAT_UUID")]
+    share_chat_mcp_status: Vec<Uuid>,
     /// Inspect and answer one-time decisions only on locally opted-in Gemini image turns.
     #[arg(long, value_name = "CHAT_UUID")]
     answer_agent_approval: Vec<Uuid>,
@@ -91,6 +95,8 @@ pub(super) struct Grants {
     scopes: Vec<Grant>,
     ids: BTreeSet<Uuid>,
     searches: BTreeMap<Uuid, find::Target>,
+    mcp_status: BTreeSet<Uuid>,
+    shared_messages: ruca_sessions::chat::find::shared::MessageCache,
     control: Vec<Uuid>,
     copies: BTreeSet<Uuid>,
     clears: BTreeMap<Uuid, String>,
@@ -120,6 +126,10 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.createSupport"
             | "agentSession.create"
             | "agentSession.ensure"
+            | "ruca.agentSession.sharedChats"
+            | "ruca.agentSession.readTurn"
+            | "agentSession.handoffStatus"
+            | "agentSession.mcp"
             | "agentSession.hold"
             | "agentSession.release"
             | "agentSession.restartResume"
@@ -191,6 +201,13 @@ impl Grants {
                     .all(|pair| pair[0].parse::<Uuid>().is_ok_and(|id| ids.contains(&id))),
             "Share or control the same chat before approving a context reset"
         );
+        let mut mcp_status = BTreeSet::new();
+        for &id in &o.share_chat_mcp_status {
+            ensure!(
+                ids.contains(&id) && mcp_status.insert(id),
+                "Share or control this chat first and select each saved MCP report only once"
+            );
+        }
         if ids.is_empty()
             && o.answer_agent_approval.is_empty()
             && o.answer_agent_question.is_empty()
@@ -256,6 +273,14 @@ impl Grants {
                 searches.insert(*chat, target);
             }
         }
+        for id in &mcp_status {
+            ensure!(
+                searches
+                    .get(id)
+                    .is_some_and(|t| t.allows_saved_servers(db.initial()).unwrap_or(false)),
+                "Choose an active personal Claude or Codex chat to share MCP status"
+            );
+        }
         let mut approvals = BTreeMap::new();
         let mut questions = BTreeMap::new();
         for id in o.answer_agent_question {
@@ -303,6 +328,8 @@ impl Grants {
             scopes,
             ids,
             searches,
+            mcp_status,
+            shared_messages: Default::default(),
             copies: o
                 .control_agent_chat
                 .iter()
@@ -426,10 +453,15 @@ impl Grants {
             caps.push(json!(CAPABILITY));
             caps.push(json!(ruca_remote::agent_chat::CONTEXT));
         }
+        if !self.mcp_status.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::MCP_STATUS));
+        }
         if self.has_completions() {
             caps.push(json!(ruca_remote::agent_chat::COMPLETIONS));
         }
         if !self.searches.is_empty() || !self.slots.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::SHARED));
+            caps.push(json!(ruca_remote::agent_chat::HANDOFF));
             caps.push(json!(ruca_remote::agent_chat::EXCERPT));
             caps.push(json!(ruca_remote::agent_chat::OPERATIONS));
             caps.push(json!(ruca_remote::agent_chat::FIND));
@@ -654,6 +686,9 @@ impl Grants {
         method: &str,
         mut params: Value,
     ) -> Result<Value, Fault> {
+        if method == "ruca.agentSession.sharedChats" {
+            return self.shared_chats(store, params);
+        }
         if method.starts_with("accounts.") {
             return self.account_query(store, method, params);
         }
@@ -741,6 +776,9 @@ impl Grants {
         } else if !self.ids.contains(&id) && !self.opened().any(|other| *other == id) {
             return Err(DENIED);
         }
+        if method == "agentSession.mcp" && params != json!({"operation":{"action":"status"}}) {
+            return Err(INVALID);
+        }
         let surface = matches!(method, "agentSession.hold" | "agentSession.release");
         let cmd: Command = if surface {
             let holder = params["holderId"].as_str().ok_or(INVALID)?;
@@ -755,6 +793,9 @@ impl Grants {
         } else {
             serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?
         };
+        if matches!(cmd, HandoffStatus {} | McpStatus { .. } | ReadTurn { .. }) {
+            return self.shared_read(store, id, cmd);
+        }
         if cmd.has_files() && !self.copies.contains(&id) {
             return Err(DENIED);
         }
@@ -929,7 +970,11 @@ fn execute(
 ) -> io::Result<Value> {
     let offers = &grants.offers;
     Ok(match cmd {
-        Questions {} | RespondToQuestion { .. } => return Err(invalid()),
+        Questions {}
+        | RespondToQuestion { .. }
+        | HandoffStatus {}
+        | McpStatus { .. }
+        | ReadTurn { .. } => return Err(invalid()),
         Find { .. } => grants.find(chats, id, cmd)?,
         ContinuationContext {
             expected_cursor, ..

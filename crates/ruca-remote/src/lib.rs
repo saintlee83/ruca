@@ -618,6 +618,7 @@ pub enum RuntimeRequest {
     ReleaseImage(String),
     Agent(Box<agents::Command>),
     AgentAccounts(Box<agent_accounts::Command>),
+    ChatList,
     ChatRecovery,
     ChatCreate(Option<uuid::Uuid>),
     Chat(Box<agent_chat::Request>),
@@ -2617,6 +2618,7 @@ impl RuntimeRequest {
             ),
             Self::Agent(command) => command.rpc(),
             Self::AgentAccounts(command) => command.rpc(),
+            Self::ChatList => ("ruca.agentSession.sharedChats", Some(serde_json::json!({}))),
             Self::ChatRecovery => ("agentSession.restartResumable", Some(serde_json::json!({}))),
             Self::ChatCreate(None) => ("agentSession.createSupport", Some(serde_json::json!({}))),
             Self::ChatCreate(Some(slot)) => (
@@ -4017,6 +4019,33 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 agent_accounts::CAPABILITY,
                 "Host has not shared named provider accounts",
             )),
+            RuntimeRequest::ChatList => {
+                Some((agent_chat::SHARED, "Host does not list shared native chats"))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::HandoffStatus {}) =>
+            {
+                Some((
+                    agent_chat::HANDOFF,
+                    "Host does not share native chat status",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::McpStatus { .. }) =>
+            {
+                Some((
+                    agent_chat::MCP_STATUS,
+                    "Host does not share saved MCP status",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::ReadTurn { .. }) =>
+            {
+                Some((
+                    agent_chat::SHARED,
+                    "Host does not share selected native chat turns",
+                ))
+            }
             RuntimeRequest::Chat(request) if request.command.has_files() => Some((
                 agent_chat::FILES,
                 "This host has not enabled file copies for a controlled chat",
