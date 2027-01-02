@@ -48,7 +48,101 @@ pub async fn follow(
     offer: Offer,
     route: Route<'_>,
     options: Options,
-    output: impl FnMut(Value) -> Result<()>,
+    mut output: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    observe(offer, route, options, Consumer::Cli, |_, event| {
+        output(event)
+    })
+    .await
+}
+
+/// One foreground request. A window drops its socket on cancellation. It
+/// must never install a process-wide Ctrl+C handler or accept another runtime.
+pub enum AgentView<'a> {
+    Programs,
+    NextCompletion { session: Uuid, runtime: &'a str },
+}
+
+pub async fn agent_view(
+    offer: Offer,
+    route: Route<'_>,
+    view: AgentView<'_>,
+    ready: impl FnOnce(),
+) -> Result<(String, Value)> {
+    let (topic, expected) = match view {
+        AgentView::Programs => (Topic::Availability, None),
+        AgentView::NextCompletion { session, runtime } => (
+            Topic::Completions {
+                session: Some(session),
+            },
+            Some(runtime),
+        ),
+    };
+    let mut ready = Some(ready);
+    let mut frame = None;
+    observe(
+        offer,
+        route,
+        Options {
+            count: Some(1),
+            topic,
+        },
+        Consumer::Window(expected),
+        |runtime, event| {
+            if event["type"] == "ready" {
+                if let Some(announce) = ready.take() {
+                    announce();
+                }
+            } else {
+                frame = Some((runtime.to_owned(), event));
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    frame.context("The observation ended without a result")
+}
+
+#[derive(Clone, Copy)]
+enum Consumer<'a> {
+    Cli,
+    Window(Option<&'a str>),
+}
+
+impl Consumer<'_> {
+    fn identity(self, status: &Value) -> Result<&str> {
+        if let Self::Window(expected) = self {
+            let runtime = status["_meta"]["runtimeId"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+                .context("Missing runtime identity")?;
+            ensure!(
+                status["ok"] == true
+                    && status["result"]["deviceScope"] == "runtime"
+                    && status["result"]["runtimeId"] == runtime
+                    && expected.is_none_or(|id| id == runtime),
+                "The selected runtime changed"
+            );
+            return Ok(runtime);
+        }
+        Ok("")
+    }
+
+    fn check(self, runtime: &str, reply: &Value) -> Result<()> {
+        ensure!(
+            matches!(self, Self::Cli) || reply["_meta"]["runtimeId"] == runtime,
+            "The selected runtime changed"
+        );
+        Ok(())
+    }
+}
+
+async fn observe(
+    offer: Offer,
+    route: Route<'_>,
+    options: Options,
+    consumer: Consumer<'_>,
+    output: impl FnMut(&str, Value) -> Result<()>,
 ) -> Result<()> {
     ensure!(options.count != Some(0), "Choose a positive snapshot count");
     match route {
@@ -56,6 +150,7 @@ pub async fn follow(
             stream(
                 timeout(WAIT, Connection::open(offer, true)).await??,
                 options,
+                consumer,
                 output,
             )
             .await
@@ -64,6 +159,7 @@ pub async fn follow(
             stream(
                 timeout(WAIT, super::ssh::connect(alias, offer)).await??,
                 options,
+                consumer,
                 output,
             )
             .await
@@ -72,6 +168,7 @@ pub async fn follow(
             stream(
                 timeout(WAIT, super::wsl::connect(name, offer)).await??,
                 options,
+                consumer,
                 output,
             )
             .await
@@ -82,7 +179,8 @@ pub async fn follow(
 async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     mut conn: Connection<S>,
     options: Options,
-    mut output: impl FnMut(Value) -> Result<()>,
+    consumer: Consumer<'_>,
+    mut output: impl FnMut(&str, Value) -> Result<()>,
 ) -> Result<()> {
     let feed = agents::Feed::of(&options.topic)?;
     let (method, stop, params, cap) = match options.topic {
@@ -142,6 +240,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             .is_some_and(|a| a.iter().any(|s| s == cap)),
         "The host did not enable this observation"
     );
+    let runtime = consumer.identity(&status)?;
     let request = Uuid::new_v4().to_string();
     send_rpc(&mut conn, &request, method, params).await?;
     let signal = tokio::signal::ctrl_c();
@@ -152,13 +251,14 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         let encrypted = tokio::select! {
             reply=timeout(Duration::from_secs(55),text(&mut conn.socket))=>reply??,
-            result=&mut signal=>{result?;break}
+            result=&mut signal, if matches!(consumer,Consumer::Cli)=>{result?;break}
         };
         let mut reply: Value = serde_json::from_str(&conn.channel.open_text(&encrypted)?)?;
         if reply["_keepalive"] == true {
             continue;
         }
         check_reply(&reply, &request).map_err(anyhow::Error::msg)?;
+        consumer.check(runtime, &reply)?;
         if feed.is_some() {
             ensure!(
                 reply["ok"] == true && reply["streaming"] == true,
@@ -182,7 +282,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             feed.validate(&event, revision)?;
         }
         let ready = matches!(feed, Some(agents::Feed::Completions(_))) && revision == 0;
-        output(event)?;
+        output(runtime, event)?;
         revision += 1;
         if ready {
             continue;
@@ -203,6 +303,7 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
                     continue;
                 }
                 check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
+                consumer.check(runtime, &reply)?;
                 ensure!(
                     reply["ok"] == true
                         && reply["streaming"] != true

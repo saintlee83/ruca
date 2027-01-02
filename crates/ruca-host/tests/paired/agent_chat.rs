@@ -10,6 +10,8 @@ mod find;
 mod operations;
 #[path = "agent_chat/questions.rs"]
 mod questions;
+#[path = "agent_chat/shared.rs"]
+mod shared;
 use super::{bots::result, peer::Peer, *};
 use ruca_remote::{
     RuntimeRequest,

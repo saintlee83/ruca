@@ -79,6 +79,7 @@ jobs:
           cases=(
             remote::tests::paired::shared_artifact_preview_is_inert_and_rechecks_publication
             remote::tests::paired::worker_chat_opens_only_the_approved_original_turn
+            remote::tests::paired::approved_chat_waits_for_a_new_turn_and_opens_only_its_selected_part
             remote::panes::tests::paired::recover_the_original_screen_without_input_replay_or_reusing_a_replacement_journal
           )
           report="$RUNNER_TEMP/paired-reader-test.log"

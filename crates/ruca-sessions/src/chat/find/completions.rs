@@ -1,8 +1,10 @@
 //! Live completion notices for a fixed set of native conversations. The first
 //! read is a boundary, never a replay of the conversation or its latest turn.
-use super::{Chats, MAX_SEQUENCE, Provider, Target, Uuid, db_err, denied, io, params};
+#[cfg(test)]
+use super::Provider;
+use super::{Chats, MAX_SEQUENCE, Target, Uuid, db_err, denied, io, params};
 use crate::chat::{OWNER_STOPPED, rewind::COPIED};
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 const MAX_BATCH: usize = 256;
 
@@ -21,30 +23,6 @@ pub struct Completion {
 pub struct Cursor {
     through: BTreeMap<Uuid, u64>,
     pending: BTreeMap<(Uuid, u64), Uuid>,
-}
-
-impl Target {
-    /// Match the captured folder before opening a transaction on the chat database.
-    pub fn workspace(&self) -> &Path {
-        &self.cwd
-    }
-
-    fn check_feed(&self, chats: &Chats) -> io::Result<()> {
-        self.validate(chats)?;
-        if self.provider == Provider::Unsupported
-            || chats
-                .db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM scheduled_work WHERE chat=?)",
-                    [self.id.to_string()],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(db_err)?
-        {
-            return Err(denied());
-        }
-        Ok(())
-    }
 }
 
 // Project only the known verdicts. An unexplained interruption is not a
@@ -133,7 +111,7 @@ impl Cursor {
                 )
                 .map_err(db_err)?;
             for target in targets {
-                target.check_feed(chats)?;
+                target.personal(chats)?;
                 let chat = target.id;
                 let observed: u64 = newest
                     .query_row([chat.to_string()], |r| r.get(0))
@@ -201,7 +179,7 @@ impl Completion {
             return Err(denied());
         }
         let tx = chats.db.unchecked_transaction().map_err(db_err)?;
-        target.check_feed(chats)?;
+        target.personal(chats)?;
         let mut query = tx
             .prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM turns t WHERE t.chat=?2 AND t.number=?3 AND NOT {COPIED}"

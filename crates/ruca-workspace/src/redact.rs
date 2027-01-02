@@ -75,8 +75,18 @@ pub fn shown(raw: &str) -> String {
     redact_from(&tidy(raw), 0).trim().to_owned()
 }
 
+/// Mask the whole message before pagination. Preserve initial indentation,
+/// blank lines and the final line break, including at later page edges.
+pub fn message(raw: &str) -> String {
+    redact_from(&lines(raw), 0)
+}
+
 /// `raw` in lines without escape sequences, hidden characters and blanks at their ends.
 pub(crate) fn tidy(raw: &str) -> String {
+    lines(raw).trim_matches('\n').to_owned()
+}
+
+fn lines(raw: &str) -> String {
     let lines = raw.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = crate::github::checks::details::excerpt::clean(&lines);
     // Emoji and some scripts need the joiners that are left. After a plain letter they only hide.
@@ -86,8 +96,14 @@ pub(crate) fn tidy(raw: &str) -> String {
         last = if hidden { last } else { c };
         !hidden
     });
-    let lines: Vec<_> = lines.lines().map(str::trim_end).collect();
-    lines.join("\n").trim_matches('\n').to_owned()
+    let mut cleaned = String::with_capacity(lines.len());
+    for line in lines.split_inclusive('\n') {
+        cleaned.push_str(line.trim_end());
+        if line.ends_with('\n') {
+            cleaned.push('\n');
+        }
+    }
+    cleaned
 }
 
 /// What is left of `text` from `start` on. One that begins before `start` is not left in part.

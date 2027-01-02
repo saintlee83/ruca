@@ -1,6 +1,9 @@
 //! Session-specific chat access on paired Ruca hosts.
 use serde_json::Value;
 use uuid::Uuid;
+pub const SHARED: &str = "ruca.agentChat.shared.v1";
+pub const HANDOFF: &str = "ruca.agentChat.handoffStatus.v1";
+pub const MCP_STATUS: &str = "ruca.agentChat.mcpStatus.v1";
 pub const CONTEXT: &str = "ruca.agentChat.commands.v1";
 pub const CLOSE: &str = "ruca.agentChat.closeTurn.v1";
 pub const TITLE: &str = "ruca.agentChat.title.v1";
@@ -134,8 +137,35 @@ pub enum HoldAction {
     Release,
 }
 
+/// The RPC accepts only the status action. There is no client-supplied
+/// server, sign-in URL, command or credential in this operation.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpStatusOperation {
+    action: McpAction,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum McpAction {
+    #[default]
+    Status,
+}
+
 fn page() -> u16 {
     10
+}
+
+fn message_version(input: &str) -> Result<String, &'static str> {
+    if input.len() == 64
+        && input
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    {
+        Ok(input.to_owned())
+    } else {
+        Err("Use the 64-character version from the previous response")
+    }
 }
 
 crate::rpc_commands::rpc_commands! {
@@ -164,6 +194,22 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] expected_revision:u32,
         #[arg(long)] option_id:String,
         #[arg(long)] request_id:Uuid,
+    }
+    /// Inspect the original native owner and recent turn metadata without opening any messages.
+    HandoffStatus => "agentSession.handoffStatus" {}
+    /// Read only the approved, saved MCP status of this chat's latest turn.
+    McpStatus => "agentSession.mcp" {
+        #[arg(skip)] operation:McpStatusOperation,
+    }
+    /// Read one visible part of a settled turn using the version from handoff-status.
+    ReadTurn => "ruca.agentSession.readTurn" {
+        turn:u64,
+        #[arg(value_enum)] part:Part,
+        #[arg(long,value_parser=message_version)] version:String,
+        /// Repeat the first page's contentVersion to continue or revisit this message.
+        #[arg(long,value_parser=message_version)] #[serde(skip_serializing_if="Option::is_none")] content_version:Option<String>,
+        /// Byte position in the masked text. Omit for the first page.
+        #[arg(long,default_value_t=0,requires="content_version")] #[serde(default)] offset:usize,
     }
     /// Inspect context boundaries and any approved context command.
     Commands => "agentSession.commands" {}
@@ -350,6 +396,88 @@ mod tests {
     struct Cli {
         #[command(flatten)]
         chat: Request,
+    }
+
+    #[test]
+    fn shared_review_cli_only_reads_the_selected_chat_and_status() {
+        let chat = Uuid::new_v4().to_string();
+        let version = "1".repeat(64);
+        let content = "2".repeat(64);
+        let read = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["chat", chat.as_str()]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .map(|cli| cli.chat.into_rpc())
+        };
+        assert_eq!(
+            read(&["handoff-status"]).unwrap(),
+            (
+                "agentSession.handoffStatus",
+                Some(json!({"sessionId":chat}))
+            )
+        );
+        assert_eq!(
+            read(&["mcp-status"]).unwrap(),
+            (
+                "agentSession.mcp",
+                Some(json!({"sessionId":chat,"operation":{"action":"status"}}))
+            )
+        );
+        assert_eq!(
+            read(&["read-turn", "8", "answer", "--version", &version])
+                .unwrap()
+                .1,
+            Some(json!({"sessionId":chat,"turn":8,"part":"answer","version":version,"offset":0}))
+        );
+        assert_eq!(
+            read(&[
+                "read-turn",
+                "8",
+                "answer",
+                "--version",
+                &version,
+                "--content-version",
+                &content,
+                "--offset",
+                "22"
+            ])
+            .unwrap(),
+            (
+                "ruca.agentSession.readTurn",
+                Some(
+                    json!({"sessionId":chat,"turn":8,"part":"answer","version":version,"contentVersion":content,"offset":22})
+                )
+            )
+        );
+        for args in [
+            &["mcp-status", "signIn"][..],
+            &["mcp-status", "--operation", "reconnect"],
+            &["handoff-status", "--launch"],
+            &["read-turn", "8", "prompt"],
+            &["read-turn", "8", "steps", "--version", &version],
+            &[
+                "read-turn",
+                "8",
+                "answer",
+                "--version",
+                &version,
+                "--offset",
+                "22",
+            ],
+            &[
+                "read-turn",
+                "8",
+                "answer",
+                "--version",
+                &version,
+                "--content-version",
+                "invalid",
+            ],
+        ] {
+            assert!(read(args).is_err());
+        }
     }
 
     #[test]

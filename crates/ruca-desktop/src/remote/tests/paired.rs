@@ -368,3 +368,90 @@ fn browser_decisions_between_windows() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the matching ruca-host binary from cargo build --workspace"]
+fn approved_chat_waits_for_a_new_turn_and_opens_only_its_selected_part() -> io::Result<()> {
+    use ruca_sessions::{
+        Uuid,
+        chat::{Provider, titles::Change},
+    };
+    use rusqlite::{Connection, params};
+    let tmp = tempfile::tempdir()?;
+    let folder = tmp.path().canonicalize()?;
+    let profile = folder.join("profile");
+    let root = folder.join("workspace");
+    std::fs::create_dir(&root)?;
+    ruca_workspace::Store::new(profile.clone())
+        .add_as(&root, ruca_workspace::ProjectKind::Folder)?;
+    let sessions = ruca_sessions::Store::at(&profile)?;
+    let chats = sessions.chats()?;
+    let id = chats.create(&root, Provider::Codex)?;
+    let hidden = chats.create(&root, Provider::Claude)?;
+    chats.change_title(id, 0, Change::Rename("Shared brief".into()))?;
+    chats.change_title(hidden, 0, Change::Rename("Unshared brief".into()))?;
+    let db = Connection::open(profile.join("sessions/chats.sqlite3")).map_err(io::Error::other)?;
+    let link = folder.join("pairing");
+    let _host = host_with(&folder, &profile, &root, &link, |cmd| {
+        cmd.arg("--share-agent-chat")
+            .arg(id.to_string())
+            .arg("--share-chat-mcp-status")
+            .arg(id.to_string());
+    })?;
+    let mut client = remote_window();
+    client.state_mut().destination(link, None);
+    client.run_steps(4);
+    let wait = |client: &mut Window| {
+        let end = Instant::now() + WAIT;
+        while client.state().pending.is_some() {
+            assert!(Instant::now() < end, "No desktop reply");
+            std::thread::sleep(Duration::from_millis(10));
+            client.run_steps(1);
+        }
+        client.run_steps(4);
+    };
+    for button in ["Status", "Chats"] {
+        press(&mut client, button);
+        wait(&mut client);
+    }
+    client.get_by_label("Shared brief");
+    assert!(client.query_by_label("Unshared brief").is_none());
+    press(&mut client, "View turns");
+    wait(&mut client);
+    press(&mut client, "Watch next completion");
+    let until = Instant::now() + WAIT;
+    while client
+        .query_by_label_contains("Waiting for the next completion")
+        .is_none()
+    {
+        assert!(
+            Instant::now() < until && client.state().pending.is_some(),
+            "Watch never became ready"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        client.run_steps(1);
+    }
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,answer,error,state,created,finished)
+      VALUES(?,?,'Private question','The approved reply','Private diagnostic','completed',10,12)",
+        params![id.to_string(), Uuid::new_v4().to_string()],
+    )
+    .map_err(io::Error::other)?;
+    wait(&mut client);
+    client.get_by_label_contains("finished · Completed");
+    assert!(client.query_by_label("The approved reply").is_none());
+    press(&mut client, "Read answer");
+    wait(&mut client);
+    client.get_by_label("The approved reply");
+    for absent in ["Private question", "Private diagnostic", "Send"] {
+        assert!(client.query_by_label_contains(absent).is_none());
+    }
+    press(&mut client, "Back to turns");
+    wait(&mut client);
+    press(&mut client, "MCP report…");
+    wait(&mut client);
+    client.get_by_label_contains("did not report server status");
+    assert!(client.query_by_label("The approved reply").is_none());
+    assert!(sessions.list()?.is_empty());
+    Ok(())
+}

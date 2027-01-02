@@ -596,6 +596,8 @@ enum Action {
     /// Select a provider account for an approved new chat, or manage permitted labels.
     #[command(subcommand)]
     Account(ruca_remote::agent_accounts::Command),
+    /// List individually shared native chat titles and state without message previews.
+    ChatList,
     /// List interrupted controlled chat turns available when the host started.
     ChatRecovery,
     /// List approved chat slots, or open the one conversation assigned to a slot.
@@ -3679,6 +3681,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::ReleaseImage { path } => RuntimeRequest::ReleaseImage(path),
         Action::Agent { command } => RuntimeRequest::Agent(Box::new(command)),
         Action::Account(command) => RuntimeRequest::AgentAccounts(Box::new(command)),
+        Action::ChatList => RuntimeRequest::ChatList,
         Action::ChatRecovery => RuntimeRequest::ChatRecovery,
         Action::ChatCreate { slot } => RuntimeRequest::ChatCreate(slot),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),

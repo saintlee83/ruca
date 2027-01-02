@@ -5,13 +5,17 @@
 pub mod completions;
 mod excerpt;
 mod operations;
+pub mod shared;
 #[cfg(test)]
 mod tests;
 mod text;
 
-use super::{Chats, Provider, Uuid, accounts, db_err, invalid, io, mentions, params};
+use super::{Chats, Conversation, Provider, Uuid, accounts, db_err, invalid, io, mentions, params};
 use serde_json::{Value, json};
-use std::{ops::RangeInclusive, path::PathBuf};
+use std::{
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+};
 
 const MAX_QUERY: usize = 2048;
 const MAX_PAGE: u16 = 100;
@@ -120,6 +124,10 @@ impl Target {
 
     /// Recheck the owner-selected chat, provider, account and directory.
     pub fn validate(&self, chats: &Chats) -> io::Result<()> {
+        self.verified(chats).map(drop)
+    }
+
+    fn verified(&self, chats: &Chats) -> io::Result<Conversation> {
         let info = chats.info(self.id).map_err(|_| denied())?;
         if self.id.is_nil()
             || info.imported.is_some()
@@ -150,7 +158,29 @@ impl Target {
         {
             return Err(denied());
         }
-        Ok(())
+        Ok(info)
+    }
+
+    /// Match the captured folder before opening a transaction on the chat database.
+    pub fn workspace(&self) -> &Path {
+        &self.cwd
+    }
+
+    fn personal(&self, chats: &Chats) -> io::Result<Conversation> {
+        let info = self.verified(chats)?;
+        if self.provider == Provider::Unsupported
+            || chats
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM scheduled_work WHERE chat=?)",
+                    [self.id.to_string()],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(db_err)?
+        {
+            return Err(denied());
+        }
+        Ok(info)
     }
 
     fn boundary(&self, chats: &Chats) -> io::Result<u64> {
