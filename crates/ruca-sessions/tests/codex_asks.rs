@@ -22,6 +22,8 @@ use std::{
 #[path = "fixtures/program.rs"]
 mod program;
 
+#[path = "asks/codex_async.rs"]
+mod asynchronous;
 #[path = "asks/codex_compaction.rs"]
 mod compaction;
 #[path = "asks/codex_full_access.rs"]

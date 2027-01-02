@@ -300,3 +300,102 @@ fn a_small_window_opens_only_the_selected_part_and_drops_it_on_expiry_or_host_sw
     assert!(h.state().chats.is_none());
     assert!(h.query_by_label_contains("Review the brief").is_none());
 }
+
+fn codex(mut v: Value) -> Value {
+    v["provider"] = json!("codex");
+    v
+}
+
+fn card(item: &str) -> Value {
+    let mut data = codex(row());
+    data["card"] = json!({"sessionId":Uuid::from_u128(7),"itemId":item,"turn":2,
+        "questions":[{"title":"Should we add a summary?","options":["Add a summary","Keep the text"]}]});
+    data
+}
+
+#[test]
+fn a_skip_needs_the_displayed_card_and_refresh_never_repeats_the_write() {
+    let mut h = remote_window();
+    h.set_size(egui::vec2(390., 355.));
+    h.state_mut().host_key = Some("key".into());
+    h.state_mut().chats = Some(Reader::new(&Request::list()));
+    deliver(&mut h, json!({"chats":[codex(row())]}));
+    press(&mut h, "View turns");
+    let mut info = codex(details());
+    deliver(&mut h, info.clone());
+    assert!(h.query_by_label("Async questions…").is_none());
+    press(&mut h, "Refresh");
+    info["canSkipAsyncQuestions"] = json!(true);
+    deliver(&mut h, info);
+    press(&mut h, "Async questions…");
+    let first = "a".repeat(64);
+    let next = "b".repeat(64);
+    deliver(&mut h, card(&first));
+    h.get_by_label("Should we add a summary?");
+    h.get_by_label("1. Add a summary");
+    assert!(h.query_by_label("Confirm skip").is_none());
+    press(&mut h, "Skip this card…");
+    h.get_by_label_contains("Skip through this card in turn 2?");
+    press(&mut h, "Keep questions");
+    assert!(h.query_by_label("Confirm skip").is_none());
+    press(&mut h, "Skip this card…");
+    press(&mut h, "Refresh");
+    deliver(&mut h, card(&next));
+    assert!(h.query_by_label("Confirm skip").is_none());
+    assert!(h.query_by_label_contains(&first).is_none());
+    press(&mut h, "Skip this card…");
+    press(&mut h, "Confirm skip");
+    assert!(
+        matches!(&h.state().chats.as_ref().unwrap().request.page,Page::Skip(_,id) if id==&next)
+    );
+    let (tx, receiver) = oneshot::channel();
+    h.state_mut().pending = Some(Pending {
+        receiver,
+        submitted: None,
+    });
+    h.run_steps(4);
+    press(&mut h, "Stop waiting");
+    assert!(tx.is_closed());
+    h.get_by_label_contains("may have saved this skip");
+    press(&mut h, "Refresh");
+    assert!(matches!(
+        h.state().chats.as_ref().unwrap().request.page,
+        Page::Questions(_)
+    ));
+    let mut none = codex(row());
+    none["card"] = Value::Null;
+    deliver(&mut h, none);
+    h.get_by_label("No async question is waiting in this chat.");
+    assert!(h.query_by_label("Confirm skip").is_none());
+}
+
+#[test]
+fn a_card_cannot_cross_sessions_or_carry_unbounded_option_labels() {
+    let (mut request, mut chat) = chat();
+    chat.provider = "Codex";
+    request.page = Page::Questions(chat.clone());
+    let item = "a".repeat(64);
+    assert!(view(&request, card(&item)).is_ok());
+    for (key, value) in [
+        ("turn", json!(0)),
+        ("sessionId", json!(Uuid::from_u128(8))),
+        ("itemId", json!("another")),
+        ("questions", json!([])),
+        (
+            "questions",
+            json!([{"title":"Test","options":["한".repeat(342)]}]),
+        ),
+        (
+            "questions",
+            json!(vec![json!({"title":"x".repeat(4096),"options":[]}); 9]),
+        ),
+    ] {
+        let mut data = card(&item);
+        data["card"][key] = value;
+        assert!(view(&request, data).is_err(), "{key}");
+    }
+    request.page = Page::Skip(chat, item);
+    assert!(view(&request, json!({"ok":true})).is_ok());
+    assert!(view(&request, json!({"ok":false})).is_err());
+    assert!(view(&request, json!({"ok":true,"answer":"unreviewed"})).is_err());
+}

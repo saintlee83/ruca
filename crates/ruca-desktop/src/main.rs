@@ -17,6 +17,9 @@ mod chat;
 mod chat_recovery;
 mod checks_panel;
 mod cli_requests;
+#[cfg(test)]
+#[path = "../../ruca-sessions/tests/fixtures/codex_question.rs"]
+mod codex_question;
 mod conflicts;
 mod controls;
 mod creation;

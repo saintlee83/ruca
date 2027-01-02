@@ -440,6 +440,7 @@ impl Remote {
         }
         if let Some(pending) = &self.pending {
             let tab = pending.submitted.is_some();
+            let skipping = self.chats.as_ref().is_some_and(chats::Reader::skipping);
             let message = match &pending.submitted {
                 Some(sent) if sent.load(Ordering::Acquire) => {
                     "Waiting for local approval on the host…"
@@ -455,7 +456,7 @@ impl Remote {
                 .horizontal_wrapped(|ui| {
                     crate::motion::spinner(ui);
                     ui.label(message);
-                    ui.button(if tab {
+                    ui.button(if tab || skipping {
                         "Stop waiting"
                     } else {
                         "Cancel request"
@@ -465,7 +466,11 @@ impl Remote {
                 .inner;
             if cancel {
                 self.pending = None;
-                if tab {
+                if skipping {
+                    self.reply = Some(Err(
+                        "Stopped waiting. The host may have saved this skip. Refresh to check the current card.",
+                    ));
+                } else if tab {
                     self.reply = Some(Err(
                         "Stopped waiting. A tab the host already opened will stay open.",
                     ));

@@ -26,6 +26,7 @@ use std::{
 pub(crate) mod appearance;
 mod asks;
 mod assist;
+mod async_questions;
 pub(crate) mod attach;
 pub(crate) mod attachments;
 pub(crate) mod automation_runs;
@@ -223,6 +224,7 @@ pub(super) struct Chat {
     automation_runs: automation_runs::AutomationRuns,
     bot_cards: bot_cards::BotCards,
     asks: asks::Asks,
+    async_questions: async_questions::Questions,
     /// The bot whose chat this is.
     owner: Option<Uuid>,
     /// The finished turns whose steps are unfolded.
@@ -549,6 +551,7 @@ impl Default for Chat {
             automation_runs: Default::default(),
             bot_cards: Default::default(),
             asks: Default::default(),
+            async_questions: Default::default(),
             owner: None,
             unfolded: Default::default(),
             order: Default::default(),
@@ -650,6 +653,7 @@ impl Chat {
         self.context = None;
         self.bot_cards = Default::default();
         self.asks.switch(previous, self.current);
+        self.async_questions = Default::default();
         self.outputs = Default::default();
         self.retry = None;
         self.owner = None;
@@ -802,6 +806,9 @@ impl Chat {
                 self.reasoning.effort = seed.effort;
             }
         }
+        let conversation = self.list.iter().find(|c| Some(c.id) == self.current);
+        self.async_questions
+            .read(chats, conversation, self.owner, &path, &self.turns);
         self.loaded_workspace = Some(cwd.to_owned());
         self.folder = ruca_workspace::simplified_path(&path).to_owned();
         Ok(())
@@ -1063,6 +1070,9 @@ impl Chat {
             }
         }
         if self.limit.poll() {
+            self.updated = None;
+        }
+        if self.async_questions.poll() {
             self.updated = None;
         }
         if let Some(sign_in) = self.signed_out.poll() {
@@ -2181,6 +2191,17 @@ impl Chat {
                 let mut scroll_to_turn = None;
                 let dock = subagents::dock::rows(&self.turns, &self.subagents);
                 self.transcript.lift = subagents::dock::room(&dock);
+                // A queued or failed follow-up can leave a question from an
+                // earlier turn open. Keep it at the end of the live transcript.
+                let questions = self.current.filter(|_| {
+                    self.before.is_none()
+                        && !self.transcript.off_tail()
+                        && self.loaded_workspace.as_deref() == Some(cwd)
+                        && self.updated.is_some()
+                        && !self.commands.clearing()
+                        && !self.rewind.waiting()
+                });
+                let can_skip = workspace.active && !viewing && !submitting;
                 let shown = area.show(ui, |ui| {
                     self.walk.scroll(ui);
                     let origin = ui.max_rect().top();
@@ -2849,6 +2870,8 @@ impl Chat {
                                     folded.unwrap_or_else(|| order::end(parent, &geometry));
                                 geometry.measure(parent, stored, edge, (top, rect.size()));
                             }
+                            self.async_questions
+                                .show(ui, sessions, questions, cwd, can_skip);
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {
                                 ui.add_space(40.0);

@@ -549,6 +549,29 @@ Gemini image turns use `gemini --acp` with the conversation’s existing working
 
 Choose a vision-capable provider model. For file-based adapters, Ruca creates UUID-named files inside the private turn directory and removes them when the provider exits. If the worker is interrupted, the session supervisor or subsequent chat reconciliation also attempts cleanup.
 
+### Review nonblocking Codex questions
+
+When Codex finishes an asynchronous question in a personal app-server
+conversation, Ruca can show its latest question card. Read the current
+`card` and use its opaque `itemId` to hide it.
+
+```sh
+ruca-session chat async-questions "$CHAT"
+ruca-session chat skip-async-questions "$CHAT" --item-id "$ITEM"
+```
+
+The card is null when no question is waiting. One card can contain several
+questions and optional choices. Skip dismisses the whole card. It sends
+nothing and leaves the current command, approvals and queue alone. A newer
+question replaces the previous one. If a dismissal is stale, read the card
+again before deciding.
+
+Only completed `agentMessage` items explicitly marked `delivery: "async"`
+on the original Codex thread qualify. Partial text, helper threads and
+blocking input requests are separate. The next successful user turn or a
+message the running turn confirms it read closes the older card. Waiting
+or failed sends and automatic continuations leave it in place.
+
 ### Interactive Claude questions
 
 Enable interactive questions for a single personal Claude text turn in default or ask mode. This path requires a Claude CLI that supports duplex stream JSON and the `AskUserQuestion` control request. Imported chats, named account overrides, bot work, image attachments and expanded permission modes are ineligible.

@@ -1,3 +1,5 @@
+#[path = "agent_chat/async_questions.rs"]
+mod async_questions;
 #[cfg(unix)]
 #[path = "agent_chat/batch.rs"]
 mod batch;

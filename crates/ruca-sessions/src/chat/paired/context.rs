@@ -171,6 +171,8 @@ impl Chats {
                 +tx.execute("DELETE FROM chat_rewinds WHERE chat=?",[&key]).map_err(db_err)?==0{
                 return Err(changed());
             }
+            tx.execute("UPDATE chat_async_questions SET state='retired',questions='[]'
+                WHERE chat=? AND state!='retired'",[&key]).map_err(db_err)?;
             context_usage::forget(&tx,&key)?;
             rewind::end(&tx,&key)?;
             tx.commit().map_err(db_err)?;
