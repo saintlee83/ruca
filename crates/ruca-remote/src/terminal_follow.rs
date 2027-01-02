@@ -1,11 +1,12 @@
 use super::{Connection, Offer, check_reply, rpc_request, text};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{io::ErrorKind, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{sleep, timeout};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Error as SocketError, Message, error::ProtocolError};
 
 const WAIT: Duration = Duration::from_secs(15);
@@ -103,10 +104,71 @@ pub async fn recover_from(
         terminal,
         0,
         after_byte,
-        Some(worktree_id),
+        Some(Recovery {
+            worktree_id,
+            runtime: None,
+        }),
         callback,
     )
     .await
+}
+
+/// Pin a screen follow to the runtime that issued the terminal list. This
+/// variant never requests bytes that predate a clear or attempts a replay.
+pub async fn recover_screen(
+    offer: Offer,
+    route: Route<'_>,
+    worktree_id: &str,
+    terminal: uuid::Uuid,
+    runtime: &str,
+    callback: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    ensure!(
+        !worktree_id.is_empty() && !terminal.is_nil() && !runtime.is_empty(),
+        "Choose the original host, worktree and terminal"
+    );
+    follow_selected(
+        offer,
+        route,
+        terminal,
+        0,
+        None,
+        Some(Recovery {
+            worktree_id,
+            runtime: Some(runtime),
+        }),
+        callback,
+    )
+    .await
+}
+
+/// Opaque to the screen viewer. A new access link under a persistent
+/// host identity requires a fresh selection from that host's list.
+pub fn screen_binding(offer: &Offer) -> [u8; 32] {
+    let mut key = ring::digest::Context::new(&ring::digest::SHA256);
+    key.update(&offer.key);
+    key.update(offer.endpoint.as_str().as_bytes());
+    key.update(&[0]);
+    key.update(offer.token.as_bytes());
+    key.finish().as_ref().try_into().expect("SHA256 size")
+}
+
+#[derive(Clone, Copy)]
+struct Recovery<'a> {
+    worktree_id: &'a str,
+    runtime: Option<&'a str>,
+}
+
+impl Recovery<'_> {
+    fn check_runtime(self, reply: &Value) -> Result<()> {
+        if let Some(runtime) = self.runtime {
+            ensure!(
+                reply["_meta"]["runtimeId"] == runtime,
+                "Terminal runtime changed"
+            );
+        }
+        Ok(())
+    }
 }
 
 async fn follow_selected(
@@ -115,7 +177,7 @@ async fn follow_selected(
     terminal: uuid::Uuid,
     retries: u8,
     mut after_byte: Option<u64>,
-    recovery: Option<&str>,
+    recovery: Option<Recovery<'_>>,
     mut callback: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
     ensure!(
@@ -186,20 +248,60 @@ async fn follow_selected(
     }
 }
 
+// A quiet terminal has no stream events. Check this particular socket,
+// because a fresh permission query can still succeed after this one stalls.
+// Only authenticated text can update the screen or extend its permission.
+async fn screen_text<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    idle: Duration,
+    wait: Duration,
+) -> Result<String> {
+    loop {
+        if let Ok(frame) = timeout(idle, text(socket)).await {
+            return frame;
+        }
+        let probe = uuid::Uuid::new_v4();
+        let check = async {
+            socket
+                .send(Message::Ping(probe.as_bytes().to_vec().into()))
+                .await?;
+            loop {
+                match socket.next().await.ok_or(SocketError::ConnectionClosed)?? {
+                    Message::Pong(payload) if payload.as_ref() == probe.as_bytes() => {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    Message::Ping(_) => socket.flush().await?,
+                    Message::Pong(_) => (),
+                    Message::Text(frame) => return Ok(Some(frame.to_string())),
+                    _ => bail!("The terminal screen connection ended"),
+                }
+            }
+        };
+        if let Some(frame) = timeout(wait, check)
+            .await
+            .context("Terminal screen stopped responding")??
+        {
+            return Ok(frame);
+        }
+    }
+}
+
 async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     mut connection: Connection<S>,
     terminal: uuid::Uuid,
     attempt: u8,
     after_byte: &mut Option<u64>,
-    recovery: Option<&str>,
+    recovery: Option<Recovery<'_>>,
     callback: &mut impl FnMut(Value) -> Result<()>,
 ) -> Result<StreamEnd> {
-    if let Some(worktree_id) = recovery {
+    if let Some(pin) = recovery {
+        let worktree_id = pin.worktree_id;
         let request = super::RuntimeRequest::TerminalRecoverPane {
             worktree_id: worktree_id.to_owned(),
             terminal,
         };
         let reply = timeout(WAIT, connection.request(request)).await??;
+        pin.check_runtime(&reply)?;
         callback(recovered(&reply, worktree_id, terminal)?)?;
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -215,14 +317,15 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
     timeout(WAIT, connection.socket.send(Message::text(frame))).await??;
     let mut started = false;
     loop {
-        let read = text(&mut connection.socket);
-        let reply = if started {
-            match read.await {
+        let reply = if started && recovery.is_some_and(|pin| pin.runtime.is_some()) {
+            screen_text(&mut connection.socket, Duration::from_secs(20), WAIT).await?
+        } else if started {
+            match text(&mut connection.socket).await {
                 Err(error) if lost_stream(&error) => return Ok(StreamEnd::Disconnected(error)),
                 result => result?,
             }
         } else {
-            timeout(WAIT, read)
+            timeout(WAIT, text(&mut connection.socket))
                 .await
                 .context("Timed out waiting for terminal scrollback")??
         };
@@ -231,6 +334,9 @@ async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
         check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
+        if let Some(pin) = recovery {
+            pin.check_runtime(&reply)?;
+        }
         if reply["ok"] != true {
             bail!(
                 "{}: {}",
@@ -336,6 +442,60 @@ fn verify_bytes(event: &Value, offset: u64) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_quiet_screen_can_answer_probes_but_a_stalled_socket_expires() -> Result<()> {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (a, b) = tokio::io::duplex(2048);
+        let mut client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut host = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let quiet = async {
+            for _ in 0..2 {
+                assert!(matches!(host.next().await.unwrap()?, Message::Ping(_)));
+                host.flush().await?;
+            }
+            host.send(Message::text("new screen")).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (frame, sent) = timeout(WAIT, async {
+            tokio::join!(screen_text(&mut client, Duration::ZERO, WAIT), quiet)
+        })
+        .await?;
+        sent?;
+        assert_eq!(frame?, "new screen");
+        // Leave the other half open without servicing any more probes.
+        let error = screen_text(&mut client, Duration::ZERO, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        drop(host);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_screen_rejects_a_changed_runtime_or_link_under_the_same_key() {
+        let runtime = Recovery {
+            worktree_id: "repo::/work",
+            runtime: Some("selected"),
+        };
+        assert!(
+            runtime
+                .check_runtime(&json!({"_meta":{"runtimeId":"selected"}}))
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .check_runtime(&json!({"_meta":{"runtimeId":"other"}}))
+                .is_err()
+        );
+        assert!(runtime.check_runtime(&json!({})).is_err());
+        let link = |token: &str| {
+            let value = json!({"v":2,"scope":"runtime","endpoint":"ws://127.0.0.1:9999",
+                "publicKeyB64":STANDARD.encode([1u8;32]),"deviceToken":token});
+            Offer::read(STANDARD.encode(value.to_string()).as_bytes()).unwrap()
+        };
+        assert_ne!(screen_binding(&link("one")), screen_binding(&link("two")));
+    }
 
     #[test]
     fn recovery_requires_the_confirmed_original_pane_before_subscribing() {

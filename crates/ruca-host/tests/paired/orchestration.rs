@@ -5,6 +5,8 @@ mod brief;
 mod coordinator;
 #[path = "orchestration/lifecycle.rs"]
 mod lifecycle;
+#[path = "orchestration/party.rs"]
+mod party;
 use super::{
     bots::{register, result},
     peer::Peer,

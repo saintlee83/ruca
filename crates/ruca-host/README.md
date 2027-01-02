@@ -420,6 +420,23 @@ Supply the same `--request-id` UUID and arguments when retrying an interrupted s
 
 Control requires a runtime credential and a live interactive session whose worker recorded the launch directory's filesystem identity. Archiving or removing the worktree, or replacing its directory at the same path, removes access. Earlier workers and provider chat turns can be inspected through `--share-terminals`. Start a fresh interactive PTY with the current worker to enable control.
 
+### Restore a specific terminal size
+
+Use a guarded resize when more than one viewer might resize the same terminal. Keep the `owner` and `generation` UUIDs from `result.terminal`. The restore command takes both values and requires the same live terminal and a current `--control-terminals` runtime grant.
+
+```sh
+ruca-remote --pairing-file /private/terminal.link terminal-resize SESSION_UUID --rows 35 --cols 110 --guarded
+ruca-remote --pairing-file /private/terminal.link terminal-restore-fit SESSION_UUID --owner OWNER_UUID --generation GENERATION_UUID
+```
+
+A successful restore returns `{"restored":true}` and reinstates the grid that preceded the first override. Another fit or a different local window size supersedes the earlier owner. An outdated selection returns `{"restored":false}` and leaves the current size alone. Redrawing the same grid preserves ownership. Ordinary `terminal-resize --restore` continues to restore its own unguarded resizes. A delayed stream disconnect cannot clear a guarded resize.
+
+To retry a resize after a lost response, choose fresh UUIDs before the first call and pass `--guarded --owner OWNER_UUID --request-id GENERATION_UUID`. Reuse both UUIDs and the exact dimensions on retry. Give the restore its own `--request-id` and reuse that ID only for the same restore. A replay reports the original outcome without applying another resize.
+
+Direct and SSH clients check `ruca.terminal.guardedFit.v1`. Send `terminal.resizeForClient` with `mode` set to `mobile-fit`, `rucaGuarded` set to true, the owner UUID as `clientId`, the request UUID as the RPC ID and the chosen `terminal`, `rows` and `cols`. On that same connection, `terminal.restoreFit` accepts `terminal` and an optional matching `expectedIncarnationId`. A new connection also needs the saved `owner` and `generation`. The host tracks up to 256 terminal selections and 1,024 handle-only restore requests per connection. These identifiers never authenticate a connection. Mobile credentials and read-only terminal grants cannot resize a PTY.
+
+This is a manual restore of a saved grid. A new guarded resize can supersede a stream’s viewport while the stream and its input session stay open. Closing the CLI leaves the guarded fit in place until it is restored or superseded. Display modes and auto-restore timers are outside this command.
+
 ## Look up registered projects and worktrees
 
 `ruca-remote projects` lists local logical projects and `ruca-remote project-setups` lists their host registrations. `sourceRepoIds`, `projectId`, and `repoId` link the records. The fork uses the host-local identity of each registration and reports unknown catalog timestamps as zero.
@@ -1012,7 +1029,7 @@ Use `--share-references` at host startup to allow runtime clients to read manual
 
 Pass `--share-artifacts WORKTREE` for each active registered worktree whose published HTML and Markdown snapshots a paired runtime can read. The grant exposes `artifacts.list`, `artifacts.show` and `artifacts.readChunk`. A revoked document, stale revision, retired credential or inactive worktree prevents subsequent reads. The local administrator publishes, updates and revokes documents with `ruca artifact`. [Commands and access model](../ruca-artifacts/README.md)
 
-In the desktop **Remote runtime** window, choose **Worktrees**, then **Artifacts…** on the approved row. The host binds the grant to this directory and project registration. Removing and re-adding the same folder requires a fresh grant.
+In the desktop **Remote runtime** window, choose **Worktrees**, then **Artifacts…** on the approved row. In narrow windows use **Actions… → Artifacts…**. The host binds the grant to this directory and project registration. Removing and re-adding the same folder requires a fresh grant.
 
 ### Select existing links for a phone
 
@@ -2385,6 +2402,21 @@ an existing worker's original saved task text or answer, grant
 `run --worktree "$W" transcript "$RUN" "$TASK" prompt` or replace `prompt`
 with `answer`. The same UTF-8 chunk rules apply. Answer-only permissions do
 not grant access to the saved prompt.
+
+### Open a structured worker chat
+
+Start with `--share-runs "$W"` for metadata. Add `--share-run-transcript "$RUN:$TASK"` only to share the original request and response of that exact dispatch. The separate `--share-run-output "$W"` grant covers worker answers across the workspace and leaves prompts private.
+
+```sh
+ruca-remote --pairing-file "$LINK" run --worktree "$W" list
+ruca-remote --pairing-file "$LINK" run --worktree "$W" dock "$RUN"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" party-open "$RUN" "dispatch:$TASK"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" party-open "$RUN" "session:$WORKER_SESSION" --part answer
+```
+
+`orchestration.partyOpen` opens the original structured turn in the requesting client. The selector may be `dispatch:TASK`, `session:WORKER_SESSION` or `chat:CHAT`. The default response includes the chat UUID in `location.sessionId`, the worker UUID in `location.workerSessionId` and the turn number. The `access` fields indicate which message controls to offer. Text is requested separately and checked against the current grant. Use `--part prompt` for the original message or `--part answer` for a completed answer. Each call returns up to 4 KiB of UTF-8 in `page.text`. While `page.more` is true, repeat with `--offset` set to `page.next`.
+
+The client displays one worker turn. It cannot send messages through this operation or read later turns of the same chat. Opening the view does not acknowledge the outcome, select a run, change retention or start a terminal. A released, abandoned or expired worker returns `location: null` and `lost: "chat"`. An approved transcript remains accessible separately through the transcript command.
 
 ### Live answers between paired hosts
 

@@ -1172,6 +1172,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
     let mut mux = terminal_mux::Mux::default();
+    let mut fits = terminals::fit::Connection::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
     let mut heartbeat = tokio::time::interval_at(
@@ -1886,6 +1887,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 mux.open_input(&host, params).await
+            }
+        } else if method == "terminal.restoreFit"
+            || (method == "terminal.resizeForClient" && params.get("rucaGuarded").is_some())
+        {
+            if caller.is_some() || host.terminal_controls.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                fits.request(worker, operation_id, &method, &params).await
             }
         } else if method == "terminal.updateViewport" {
             if caller.is_some() || host.terminal_controls.is_empty() {
@@ -4593,6 +4602,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("terminal.control.v1"),
+                            json!(ruca_remote::GUARDED_FIT),
                             json!("terminal.updateViewport.v1"),
                             json!("terminal.openInputSession.v1"),
                             json!("terminal.resetInputModes.v1"),

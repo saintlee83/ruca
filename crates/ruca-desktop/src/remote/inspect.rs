@@ -1,9 +1,9 @@
 //! Only projected display fields leave the background thread. An in-flight
 //! request belongs to one destination and the form that submitted it.
-use super::{artifacts, egui, summary};
+use super::{artifacts, egui, panes, summary, workers};
 use ruca_remote::{
     Offer, Query, Report, RuntimeRequest, agent_accounts, bots, browser, display_reply, plugins,
-    terminal_follow::Route,
+    terminal_follow::{Route, screen_binding},
 };
 use ruca_sessions::Uuid;
 use std::{
@@ -18,6 +18,8 @@ use tokio::sync::oneshot;
 pub(super) enum Action {
     Catalog(Query),
     Artifacts(artifacts::Request),
+    Panes(Box<panes::Request>),
+    Workers(Box<workers::Request>),
     Accounts,
     Tidy(Uuid),
     Panel {
@@ -33,6 +35,8 @@ pub(super) enum Action {
 pub(super) enum Display {
     Catalog(Query, Report, Option<String>),
     Artifacts(Box<artifacts::View>, artifacts::Checked),
+    Panes(Box<panes::View>),
+    Workers(Box<workers::View>),
     Accounts(summary::Accounts),
     Tidy(summary::Tidy),
     Panel(ruca_plugins::panels::Panel),
@@ -63,9 +67,14 @@ fn decision(status: &str) -> Reply {
     }))
 }
 
+pub(super) fn runtime_id(reply: &serde_json::Value) -> Option<&str> {
+    artifacts::runtime(reply)
+}
+
 async fn execute(
     offer: Offer,
     ssh: &str,
+    path: &Path,
     action: Action,
     progress: Option<Arc<AtomicBool>>,
     ctx: &egui::Context,
@@ -81,7 +90,7 @@ async fn execute(
     match action {
         Action::Catalog(kind) => {
             let data = query(offer, kind.into()).await?;
-            let runtime = artifacts::runtime(&data).map(str::to_owned);
+            let runtime = runtime_id(&data).map(str::to_owned);
             display_reply(kind, &data).map(|report| Display::Catalog(kind, report, runtime))
         }
         Action::Artifacts(request) => {
@@ -90,6 +99,17 @@ async fn execute(
                 .await
                 .map_err(|_| "Reading the shared artifact timed out. Refresh the list.")??;
             Ok(Display::Artifacts(Box::new(view), checked))
+        }
+        Action::Workers(request) => {
+            let view = workers::fetch(*request, screen_binding(&offer), |operation| {
+                query(offer, operation)
+            })
+            .await?;
+            Ok(Display::Workers(Box::new(view)))
+        }
+        Action::Panes(request) => {
+            let view = panes::fetch(*request, offer, ssh, ctx, path).await?;
+            Ok(Display::Panes(Box::new(view)))
         }
         Action::Accounts => {
             let data = query(
@@ -196,7 +216,11 @@ pub(super) fn start(
                 return Err("Request cancelled.");
             }
             let (offer, key) = bound_link(&path, pin.as_deref(), &action)?;
-            let reading_artifacts = matches!(action, Action::Artifacts(_));
+            let selected = matches!(
+                action,
+                Action::Artifacts(_) | Action::Panes(_) | Action::Workers(_)
+            )
+            .then(|| screen_binding(&offer));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -205,11 +229,11 @@ pub(super) fn start(
                 tokio::select! {
                     biased;
                     _=tx.closed()=>Err("Request cancelled."),
-                    result=execute(offer,&ssh,action,progress,&ctx)=>result,
+                    result=execute(offer,&ssh,&path,action,progress,&ctx)=>result,
                 }
             })?;
-            if reading_artifacts
-                && !Offer::read_file(&path).is_ok_and(|current| current.pinned_host_key() == key)
+            if let Some(binding) = selected
+                && !Offer::read_file(&path).is_ok_and(|current| screen_binding(&current) == binding)
             {
                 return Err("The access link changed. Choose the host again.");
             }
@@ -254,6 +278,8 @@ mod tests {
         for action in [
             tab,
             Action::Artifacts(artifacts::Request::first("/work", "fixture")),
+            Action::Workers(Box::new(workers::Request::first("/work", "fixture"))),
+            Action::Panes(Box::new(panes::Request::first("/work", "fixture"))),
             Action::Tidy(Uuid::new_v4()),
             Action::Accounts,
             Action::Panel {

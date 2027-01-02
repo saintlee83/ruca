@@ -1340,8 +1340,7 @@ impl Session {
         Ok(())
     }
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
-        self.db.execute("INSERT OR REPLACE INTO size SELECT 1,?1,?2 WHERE (SELECT state='running' FROM session)",params![rows.clamp(1,200),cols.clamp(1,400)]).map_err(db_err)?;
-        Ok(())
+        self.local_grid(rows.clamp(1, 200), cols.clamp(1, 400))
     }
     /// Tells the session how its window shows it, for the programs that ask.
     pub fn set_view(&self, view: &ruca_terminal::View) -> io::Result<()> {

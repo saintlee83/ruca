@@ -1,5 +1,5 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-mod paired;
+pub(in crate::remote) mod paired;
 
 use super::*;
 use egui_kittest::kittest::Queryable;
@@ -27,9 +27,9 @@ fn plugin_settings_explain_local_scope_without_opening_the_selected_link() -> st
     Ok(())
 }
 
-type Window = egui_kittest::Harness<'static, Remote>;
+pub(in crate::remote) type Window = egui_kittest::Harness<'static, Remote>;
 
-fn remote_window() -> Window {
+pub(in crate::remote) fn remote_window() -> Window {
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(870., 720.))
         .build_state(
@@ -55,7 +55,7 @@ fn select_link(h: &mut Window) {
     assert!(h.query_by_label_contains("not-for-display").is_none());
 }
 
-fn press(h: &mut Window, label: &str) {
+pub(in crate::remote) fn press(h: &mut Window, label: &str) {
     h.get_by_label(label).click_accesskit();
     h.run_steps(4);
 }

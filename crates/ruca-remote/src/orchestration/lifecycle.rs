@@ -9,6 +9,41 @@ struct Cli {
 }
 
 #[test]
+fn party_open_only_selects_an_existing_chat_or_an_explicit_page() {
+    let run = Uuid::new_v4();
+    let dispatch = format!("dispatch:{}", Uuid::new_v4());
+    let name = run.to_string();
+    let args = ["run", "--worktree", "/work", "party-open", &name, &dispatch];
+    let read = |extra: &[&str]| {
+        Cli::try_parse_from(args.into_iter().chain(extra.iter().copied()))
+            .map(|cli| cli.run.into_rpc())
+    };
+    assert_eq!(
+        read(&[]).unwrap(),
+        (
+            "orchestration.partyOpen",
+            Some(json!({"worktree":"/work","run":run,"address":dispatch}))
+        )
+    );
+    assert_eq!(
+        read(&["--part", "answer", "--offset", "7"])
+            .unwrap()
+            .1
+            .unwrap(),
+        json!({"worktree":"/work","run":run,"address":dispatch,"part":"answer","offset":7})
+    );
+    for extra in [
+        &["--offset", "5"][..],
+        &["--part", "error"],
+        &["--part", "chat"],
+        &["--acknowledge"],
+        &["--start"],
+    ] {
+        assert!(read(extra).is_err());
+    }
+}
+
+#[test]
 fn worker_lifecycle_wire() {
     let id = Uuid::new_v4().to_string();
     let run = Uuid::new_v4().to_string();

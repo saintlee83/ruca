@@ -60,6 +60,7 @@ pub const TASK_FOLDER_STATUS: &str = "ruca.git.taskFolderStatus.v1";
 pub const TASK_FOLDER_DIFF: &str = "ruca.git.taskFolderMemberDiff.v1";
 pub const FOLDER_SHOW: &str = "ruca.folderShow.v1";
 pub const HOST_PATHS: &str = "ruca.files.hostPathsExist.v1";
+pub const GUARDED_FIT: &str = "ruca.terminal.guardedFit.v1";
 pub const REVIEW_PROVIDER: &str = "ruca.hostedReview.detectProvider.v1";
 pub const GITHUB_ISSUE_SOURCE: &str = "ruca.github.repoIssueSource.v1";
 mod worktree_set;
@@ -1728,6 +1729,15 @@ pub enum TerminalControl {
     Resize {
         client: String,
         size: Option<(u16, u16)>,
+    },
+    GuardedFit {
+        owner: uuid::Uuid,
+        rows: u16,
+        cols: u16,
+    },
+    RestoreFit {
+        owner: uuid::Uuid,
+        generation: uuid::Uuid,
     },
 }
 
@@ -3471,6 +3481,19 @@ impl RuntimeRequest {
                         }
                         ("terminal.resizeForClient", Some(p))
                     }
+                    TerminalControl::GuardedFit { owner, rows, cols } => {
+                        p["clientId"] = owner.to_string().into();
+                        p["rucaGuarded"] = true.into();
+                        p["mode"] = "mobile-fit".into();
+                        p["rows"] = rows.into();
+                        p["cols"] = cols.into();
+                        ("terminal.resizeForClient", Some(p))
+                    }
+                    TerminalControl::RestoreFit { owner, generation } => {
+                        p["owner"] = owner.to_string().into();
+                        p["generation"] = generation.to_string().into();
+                        ("terminal.restoreFit", Some(p))
+                    }
                 }
             }
             Self::File {
@@ -3892,6 +3915,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "Host did not enable changes to terminal limits",
             )),
             RuntimeRequest::TerminalControl {
+                action: TerminalControl::GuardedFit { .. } | TerminalControl::RestoreFit { .. },
+                ..
+            } => Some((GUARDED_FIT, "Host does not support guarded terminal fits")),
+            RuntimeRequest::TerminalControl {
                 action: TerminalControl::ResetInputModes,
                 ..
             } => Some((
@@ -4181,6 +4208,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         CoordinatorStatus { .. } => orchestration::COORDINATOR_STATUS,
                         Brief { .. } => orchestration::BRIEF,
                         PartyLocation { .. } => orchestration::LOCATION,
+                        PartyOpen { .. } => orchestration::PARTY_OPEN,
                         WorkerAutoClose { .. }
                         | WorkerKeepOpen { .. }
                         | WorkerRetain { .. }

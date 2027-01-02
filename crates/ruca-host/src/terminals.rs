@@ -1,4 +1,5 @@
 pub(crate) mod active;
+pub(crate) mod fit;
 pub(crate) mod launch;
 pub(crate) mod policy;
 pub(crate) mod recovery;
@@ -434,6 +435,29 @@ fn transcript(session: &Session, cursor: Option<u64>, limit: usize) -> Result<Va
     Ok(result)
 }
 
+fn control_fault(e: std::io::Error) -> Fault {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::PermissionDenied => DENIED,
+        ErrorKind::Unsupported => (
+            "terminal_reset_unsupported",
+            "Terminal worker does not support input mode reset",
+        ),
+        ErrorKind::AlreadyExists => (
+            "request_conflict",
+            "Request ID already bound to another operation",
+        ),
+        ErrorKind::InvalidInput => INVALID,
+        ErrorKind::BrokenPipe => ("terminal_not_writable", "Terminal is not running"),
+        ErrorKind::WouldBlock => ("terminal_busy", "Terminal input queue is full"),
+        ErrorKind::TimedOut => (
+            "terminal_delivery_unconfirmed",
+            "Retry with the same request ID to check delivery",
+        ),
+        _ => ("internal_error", "Could not apply terminal control"),
+    }
+}
+
 fn mutate(
     session: &mut Session,
     share: &Share,
@@ -442,7 +466,6 @@ fn mutate(
     request: &str,
 ) -> Result<Value, Fault> {
     use ruca_sessions::control::{Accepted, Control};
-    use std::io::ErrorKind;
     let fields = p.as_object().ok_or(INVALID)?;
     let unsupported = |keys: &[&str]| fields.keys().any(|k| !keys.contains(&k.as_str()));
     let mut input = String::new();
@@ -523,27 +546,10 @@ fn mutate(
     };
     let result = session
         .control(share.directory(), request, action)
-        .map_err(|e| match e.kind() {
-            ErrorKind::PermissionDenied => DENIED,
-            ErrorKind::Unsupported => (
-                "terminal_reset_unsupported",
-                "Terminal worker does not support input mode reset",
-            ),
-            ErrorKind::AlreadyExists => (
-                "request_conflict",
-                "Request ID already bound to another operation",
-            ),
-            ErrorKind::InvalidInput => INVALID,
-            ErrorKind::BrokenPipe => ("terminal_not_writable", "Terminal is not running"),
-            ErrorKind::WouldBlock => ("terminal_busy", "Terminal input queue is full"),
-            ErrorKind::TimedOut => (
-                "terminal_delivery_unconfirmed",
-                "Retry with the same request ID to check delivery",
-            ),
-            _ => ("internal_error", "Could not apply terminal control"),
-        })?;
+        .map_err(control_fault)?;
     let handle = session.id();
     Ok(match result {
+        Accepted::NotRestored => return Err(DENIED),
         Accepted::ResetRequested => json!({"reset":{"handle":handle,"requested":true}}),
         Accepted::Input(bytes) => {
             json!({"send":{"handle":handle,"accepted":true,"bytesWritten":bytes}})

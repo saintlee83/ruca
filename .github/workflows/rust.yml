@@ -78,6 +78,8 @@ jobs:
         run: |
           cases=(
             remote::tests::paired::shared_artifact_preview_is_inert_and_rechecks_publication
+            remote::tests::paired::worker_chat_opens_only_the_approved_original_turn
+            remote::panes::tests::paired::recover_the_original_screen_without_input_replay_or_reusing_a_replacement_journal
           )
           report="$RUNNER_TEMP/paired-reader-test.log"
           cargo test --locked --workspace --bin ruca-desktop -- --ignored --exact "${cases[@]}" --test-threads=1 --color never | tee "$report"

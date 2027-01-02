@@ -266,6 +266,7 @@ fn window() -> Window {
             },
         );
     h.run_steps(5);
+    press(&mut h, "Actions…");
     press(&mut h, "Artifacts…");
     assert_eq!(
         h.state().artifacts.as_ref().unwrap().location.worktree,

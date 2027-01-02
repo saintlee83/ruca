@@ -39,6 +39,274 @@ async fn expect_size(pty: &Pty, rows: u16, cols: u16) -> Result<()> {
 }
 
 #[tokio::test]
+async fn guarded_fit_is_scoped_to_the_live_pty_generation_and_runtime_grant() -> Result<()> {
+    use ruca_remote::{RuntimeRequest, TerminalControl};
+    use uuid::Uuid;
+    let temp = tempdir()?;
+    let home = temp.path().join("home");
+    let work = temp.path().join("project");
+    fs::create_dir(&work)?;
+    let store = Store::new(home.clone());
+    store.add_as(&work, ProjectKind::Folder)?;
+    let link = home.join("control");
+    let mobile = home.join("phone");
+    let grants = [("--control-terminals", work.as_path())];
+    let host = start(&home, "127.0.0.1:0", &link, Some(&mobile), false, &grants)?;
+    let pty = start_pty(&home, &work)?;
+    let terminal = pty.0.id();
+    let owner = Uuid::new_v4();
+    let unchanged = pty.0.transcript()?;
+    let resize = "terminal.resizeForClient";
+    let restore = "terminal.restoreFit";
+    let claim = |rows| {
+        json!({"terminal":terminal,"expectedIncarnationId":terminal,
+        "mode":"mobile-fit","rows":rows,"cols":111,"clientId":owner,"rucaGuarded":true})
+    };
+    let bare = json!({"terminal":terminal});
+    let mut a = Peer::open(&link).await?;
+    let mut b = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let first = a.call(resize, claim(31)).await?;
+    assert_eq!(
+        first["result"]["terminal"]["owner"],
+        json!(owner),
+        "{first}"
+    );
+    assert_eq!(first["result"]["terminal"]["generation"], first["id"]);
+    expect_size(&pty, 31, 111).await?;
+    let explicit = json!({"terminal":terminal,"owner":owner,"generation":first["id"]});
+    assert_eq!(
+        phone.call(restore, explicit.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let before_claim = b.call(restore, bare.clone()).await?;
+    assert_eq!(before_claim["error"]["code"], "permission_denied");
+    for params in [
+        json!({"terminal":terminal,"owner":owner}),
+        json!({"terminal":terminal,"generation":first["id"]}),
+        json!({"terminal":terminal,"rows":35}),
+        json!({"terminal":terminal,"owner":Uuid::nil(),"generation":first["id"]}),
+    ] {
+        assert_eq!(
+            a.call(restore, params).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        a.call(
+            restore,
+            json!({"terminal":terminal,"expectedIncarnationId":Uuid::new_v4()})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    let second = b.call(resize, claim(32)).await?;
+    assert_eq!(second["result"]["terminal"]["previousRows"], 24);
+    b.send(before_claim["id"].as_str().unwrap(), restore, bare.clone())
+        .await?;
+    assert_eq!(b.recv().await?["error"]["code"], "permission_denied");
+    assert_eq!(
+        a.call(restore, bare.clone()).await?["result"],
+        json!({"restored":false})
+    );
+    assert_eq!(
+        a.call(restore, explicit).await?["result"],
+        json!({"restored":false})
+    );
+    let legacy = json!({"terminal":terminal,"mode":"restore","clientId":owner});
+    assert_eq!(
+        b.call(resize, legacy).await?["error"]["code"],
+        "permission_denied"
+    );
+    expect_size(&pty, 32, 111).await?;
+    let restored = b.call(restore, bare.clone()).await?;
+    assert_eq!(restored["result"], json!({"restored":true}));
+    expect_size(&pty, 24, 80).await?;
+
+    let third = b.call(resize, claim(33)).await?;
+    b.send(restored["id"].as_str().unwrap(), restore, bare.clone())
+        .await?;
+    assert_eq!(b.recv().await?["result"], restored["result"]);
+    b.send(second["id"].as_str().unwrap(), resize, claim(32))
+        .await?;
+    assert_eq!(b.recv().await?["result"], second["result"]);
+    expect_size(&pty, 33, 111).await?;
+    assert_eq!(
+        b.call(restore, bare.clone()).await?["result"],
+        json!({"restored":true})
+    );
+    assert_ne!(third["id"], second["id"]);
+    expect_size(&pty, 24, 80).await?;
+
+    let generation = Uuid::new_v4();
+    let command = |action, request_id| RuntimeRequest::TerminalControl {
+        terminal: terminal.to_string(),
+        action,
+        request_id: Some(request_id),
+    };
+    let claimed = inspect(
+        Offer::read_file(&link)?,
+        command(
+            TerminalControl::GuardedFit {
+                owner,
+                rows: 34,
+                cols: 112,
+            },
+            generation,
+        ),
+    )
+    .await?;
+    assert_eq!(
+        claimed["result"]["terminal"]["generation"],
+        json!(generation)
+    );
+    expect_size(&pty, 34, 112).await?;
+    drop((a, b, phone, host));
+    let read = home.join("read");
+    let reader = start(
+        &home,
+        "127.0.0.1:0",
+        &read,
+        None,
+        false,
+        &[("--share-terminals", &work)],
+    )?;
+    let release = || TerminalControl::RestoreFit { owner, generation };
+    assert!(
+        inspect(Offer::read_file(&read)?, command(release(), Uuid::new_v4()))
+            .await
+            .is_err()
+    );
+    let mut peer = Peer::open(&read).await?;
+    assert_eq!(
+        peer.call(
+            restore,
+            json!({"terminal":terminal,"owner":owner,"generation":generation})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    drop((peer, reader));
+    let again = home.join("again");
+    let _host = start(&home, "127.0.0.1:0", &again, None, false, &grants)?;
+    let restored = inspect(
+        Offer::read_file(&again)?,
+        command(release(), Uuid::new_v4()),
+    )
+    .await?;
+    assert_eq!(restored["result"], json!({"restored":true}));
+    expect_size(&pty, 24, 80).await?;
+    let mut peer = Peer::open(&again).await?;
+    assert_eq!(peer.call(resize, claim(35)).await?["ok"], true);
+    pty.0.resize(35, 111)?;
+    assert_eq!(
+        peer.call(restore, bare.clone()).await?["result"]["restored"],
+        true
+    );
+    expect_size(&pty, 24, 80).await?;
+    assert_eq!(peer.call(resize, claim(35)).await?["ok"], true);
+    pty.0.resize(40, 118)?;
+    assert_eq!(
+        peer.call(restore, bare.clone()).await?["result"]["restored"],
+        false
+    );
+    expect_size(&pty, 40, 118).await?;
+    assert_eq!(
+        peer.call(resize, claim(35)).await?["result"]["terminal"]["previousRows"],
+        40
+    );
+    store.remove(&work)?;
+    store.add_as(&work, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(restore, bare).await?["error"]["code"],
+        "permission_denied"
+    );
+    expect_size(&pty, 35, 111).await?;
+    assert_eq!(pty.0.transcript()?, unchanged);
+    Ok(())
+}
+
+#[tokio::test]
+async fn guarded_fit_and_mux_reject_each_others_delayed_restores() -> Result<()> {
+    let temp = tempdir()?;
+    let home = temp.path().join("home");
+    let work = temp.path().join("project");
+    fs::create_dir(&work)?;
+    Store::new(home.clone()).add_as(&work, ProjectKind::Folder)?;
+    let link = home.join("control");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--control-terminals", &work)],
+    )?;
+    let pty = start_pty(&home, &work)?;
+    let terminal = pty.0.id();
+    let client = json!({"type":"desktop","id":"viewer"});
+    let mut stream = Peer::open(&link).await?;
+    let mut unary = Peer::open(&link).await?;
+    let fit = json!({"terminal":terminal,"mode":"mobile-fit","rows":36,"cols":111,
+        "clientId":uuid::Uuid::new_v4(),"rucaGuarded":true});
+    let resize = "terminal.resizeForClient";
+    let restore = "terminal.restoreFit";
+    let handle = json!({"terminal":terminal});
+    assert_eq!(unary.call(resize, fit.clone()).await?["ok"], true);
+    expect_size(&pty, 36, 111).await?;
+    assert_eq!(
+        stream.call("terminal.multiplex", json!({})).await?["result"]["type"],
+        "ready"
+    );
+    let subscribe = json!({"terminal":terminal,"client":client,"streamId":42});
+    stream
+        .binary(wire::SUBSCRIBE, 0, 0, &serde_json::to_vec(&subscribe)?)
+        .await?;
+    assert_eq!(stream.recv().await?["result"]["type"], "subscribed");
+    assert_eq!(stream.binary_reply().await?.0, wire::SNAPSHOT_START);
+    loop {
+        let (opcode, stream_id, _, _) = stream.binary_reply().await?;
+        assert_eq!(stream_id, 42);
+        if opcode == wire::SNAPSHOT_END {
+            break;
+        }
+        assert_eq!(opcode, wire::SNAPSHOT_CHUNK);
+    }
+    let update = "terminal.updateViewport";
+    let mut viewport =
+        json!({"client":client,"terminal":terminal,"viewport":{"rows":37,"cols":112},"claim":true});
+    assert_eq!(
+        stream.call(update, viewport.clone()).await?["result"]["applied"],
+        true
+    );
+    assert_eq!(
+        unary.call(restore, handle.clone()).await?["result"]["restored"],
+        false
+    );
+    expect_size(&pty, 37, 112).await?;
+
+    assert_eq!(unary.call(resize, fit).await?["ok"], true);
+    viewport["claim"] = false.into();
+    assert_eq!(
+        stream.call(update, viewport).await?["error"]["code"],
+        "permission_denied"
+    );
+    stream.binary(wire::UNSUBSCRIBE, 42, 0, &[]).await?;
+    assert_eq!(stream.recv().await?["result"]["type"], "end");
+    expect_size(&pty, 36, 111).await?;
+    assert_eq!(
+        unary.call(restore, handle).await?["result"]["restored"],
+        true
+    );
+    expect_size(&pty, 24, 80).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn binary_stream_scopes_sequenced_input_snapshot_credit_and_viewport_restoration()
 -> Result<()> {
     let temp = tempdir()?;
