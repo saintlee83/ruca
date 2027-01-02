@@ -60,6 +60,12 @@ impl PreparedProject {
         self.scratch.path().join("project")
     }
 
+    /// A supervised transfer may outlive its request. Its owner takes
+    /// responsibility for verified, handle-relative cleanup after Git exits.
+    pub fn retain_on_drop(&mut self) {
+        self.scratch.disable_cleanup(true);
+    }
+
     pub fn directory(&self) -> io::Result<Dir> {
         Dir::open_ambient_dir(self.scratch.path(), cap_std::ambient_authority())?
             .open_dir_nofollow("project")

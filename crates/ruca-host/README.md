@@ -1607,6 +1607,19 @@ The host checks the selected executable's digest when starting. On macOS it runs
 
 Omit the selection flags to inspect the private configuration. Use `formatter --clear` to disable it immediately, including results in flight. After changing the executable or its settings, restart the host to approve the new selection. Removing and re-registering a project also requires a new host grant.
 
+### Checking retained personal chats
+
+The owner can open **Review workspaces → Check saved personal chats…** or run `ruca cleanup old-chats`. To share just the three counts for the host profile with paired runtime clients, start the host with a separate grant.
+
+```sh
+ruca-host --listen 127.0.0.1:7700 --pairing-file /private/runtime.link --share-old-chat-inventory
+ruca-remote --pairing-file /private/runtime.link cleanup-old-chats
+```
+
+The Ruca extension `ruca.cleanup.oldChats` takes no options. A sample result is `{"unregistered":1,"protected":7,"unknown":2}`. The host checks the original profile, session directory and chat database before and after the scan. Starting the host without the flag withdraws access. Mobile pairings, worktree cleanup grants and the chat disk-usage grant confer no access. Paths, chat IDs, reasons and chat text stay on the host.
+
+Only older personal chats in the default managed worktree folder can count as unregistered. The scan checks workspace registrations, archive and recovery records, physical directory IDs, a one-hour grace period and worker ownership. A moved folder can still be outside the scan. The counts give no estimate of reclaimable bytes and confer no permission to remove chats. This command is separate from Orca’s deletion preview.
+
 ### Inspecting workspace cleanup
 
 Choose every registered checkout that can appear in a cleanup scan or rule preview. A grant can name an archived linked checkout whose directory still exists. The owner can review it locally or publish the same read-only view to a paired runtime.
@@ -2778,6 +2791,52 @@ destination on the profile's filesystem. Even an existing empty directory is
 left untouched. A retry on a registered clone verifies its origin and keeps
 local edits. An in-progress clone returns `clone_busy`. Use the same arguments
 again after a lost reply.
+
+#### Stop a clone before publication
+
+With the same host approval, add `--cancellable` on the client. This works on
+a direct runtime link, through SSH or through a registered WSL connection.
+The client checks for `ruca.repo.cloneCancellable.v1` before sending the
+source or destination. Older hosts require the original command.
+
+```sh
+ruca-remote --pairing-file "$LINK" repo-clone --cancellable \
+  --url "$SOURCE" --destination "$PARENT" --folder-name tools
+```
+
+Press **Ctrl+C** once and wait for the result. The client asks the host to
+stop Git and its helpers on the original connection. A disconnect requests
+the same stop if the host sees it in time. The host closes cancellation
+under the catalog lock immediately before publishing or reusing a checkout.
+It never removes an existing destination or rolls back a published checkout.
+
+| Client status | What to do |
+| --- | --- |
+| `cloned` | Use the returned `repoId`. Registration completed, possibly before the stop arrived. |
+| `cancelled` | No new checkout was published by this operation. A fresh request can use the same approval. |
+| `unconfirmed` | Check the host and destination before retrying. A lost reply can mean the project was already registered. |
+
+Only `cloned` exits successfully. Git or authorization failures report a
+separate error. If the host cannot confirm process termination or private
+cleanup, it preserves the staging area and blocks new clones to that
+destination for this host process. Have the owner inspect it before
+restarting the host. A different folder at the same path is never treated
+as staging to delete.
+
+For RPC clients, `repo.cloneCancellable` takes the same arguments as
+`repo.clone` plus a fresh nonzero UUID in `operationId`. The CLI generates
+one unless given `--operation-id`. Only the original socket can invoke
+`repo.cloneCancel`, with that operation ID and a different RPC request ID.
+Each socket accepts one active clone and up to 64 distinct operation IDs.
+Mobile links and preflight grants cannot use these methods.
+
+Wait for both replies after requesting cancellation. The original result
+contains `repo` or `{"cancelled":true}`, or reports the original error.
+The stop result has `cancelled` and `outcome`. A `finished` outcome means
+the operation settled before cancellation and can include a Git failure.
+The host waits up to ten seconds for a stop to settle before reporting
+`unconfirmed`. Keepalives do not extend this deadline. A cancellation
+request cannot use a second connection to stop another client's work.
 
 ### Host preflight and model choices
 

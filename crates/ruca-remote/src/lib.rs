@@ -45,6 +45,8 @@ pub mod mcp_servers;
 pub mod orchestration;
 pub mod plugins;
 pub mod preflight;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod repo_clone;
 pub mod restart_impact;
 mod rpc_commands;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -592,6 +594,7 @@ pub enum RuntimeRequest {
     CleanupScan(Value),
     CleanupCached,
     CleanupChatHistoryUsage,
+    CleanupOldChats,
     RestartImpact,
     McpServers(mcp_servers::Command),
     TaskFolderStatus(task_folder::Status),
@@ -3181,6 +3184,7 @@ impl RuntimeRequest {
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupCached => ("workspaceCleanup.getCachedScan", None),
             Self::CleanupChatHistoryUsage => ("workspaceCleanup.orcaChatHistoryDiskUsage", None),
+            Self::CleanupOldChats => (cleanup::OLD_CHATS, None),
             Self::RestartImpact => (restart_impact::METHOD, Some(serde_json::json!({}))),
             Self::McpServers(request) => request.into_rpc(),
             Self::TaskFolderStatus(request) => request.into_rpc(),
@@ -4003,6 +4007,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::CleanupChatHistoryUsage => Some((
                 cleanup::CHAT_HISTORY_USAGE,
                 "Host does not share chat history disk usage",
+            )),
+            RuntimeRequest::CleanupOldChats => Some((
+                cleanup::OLD_CHAT_INVENTORY,
+                "Host does not share the old chat inventory",
             )),
             RuntimeRequest::CleanupCached => {
                 Some((cleanup::SCANS, "Host does not offer cached cleanup reviews"))

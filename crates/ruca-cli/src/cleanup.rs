@@ -25,6 +25,8 @@ pub enum Action {
         #[arg(long)]
         repo: Option<PathBuf>,
     },
+    /// Inspect retained personal chats. A missing worktree may have moved.
+    OldChats,
     /// Measure retained local Codex sessions and archived sessions.
     HistoryUsage {
         #[arg(long)]
@@ -102,6 +104,21 @@ pub fn run(action: Action, store: &Store, json_output: bool) -> io::Result<()> {
                 &value,
                 [serde_json::to_string_pretty(&value)?],
             )
+        }
+        Action::OldChats => {
+            let inventory = ruca_sessions::activity::old_chats::inventory(store)?;
+            let labels = [
+                format!("Personal chats — {}", inventory.summary()),
+                "Read only. A folder can move. No history is marked for deletion.".to_owned(),
+            ]
+            .into_iter()
+            .chain(inventory.groups.iter().map(|group| {
+                let path = group.location.as_ref().map_or(String::new(), |path| {
+                    format!(" — {} under the profile", path.display())
+                });
+                format!("{}  {}{path}", group.chats, group.reason.label())
+            }));
+            print(json_output, "inventory", &inventory, labels)
         }
         Action::HistoryUsage {
             codex_home,

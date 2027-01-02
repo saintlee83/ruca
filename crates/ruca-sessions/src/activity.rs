@@ -1,6 +1,7 @@
 //! Read PTY and structured turn liveness without exposing transcript content or control.
 mod checkout;
 mod finished;
+pub mod old_chats;
 use super::*;
 pub use checkout::checkout_busy;
 pub(crate) use finished::Finished;

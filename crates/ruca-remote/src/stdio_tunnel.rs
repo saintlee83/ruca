@@ -14,6 +14,15 @@ use tokio::{
 };
 use tokio_tungstenite::client_async_with_config;
 
+/// An explicit Ctrl+C exchange must keep the pipe alive until the host
+/// has acknowledged the stop. The tunnel still dies with its owner.
+pub(crate) fn own_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+}
+
 pub(crate) struct Tunnel {
     // Attach the child once the websocket opens so a failed upgrade can check its exit.
     _process: Option<(Child, Option<super::ssh::auth::Diagnostic>)>,

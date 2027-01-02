@@ -3,6 +3,71 @@ use ruca_remote::RuntimeRequest;
 use serde_json::json;
 
 const READ: &str = "workspaceCleanup.orcaChatHistoryDiskUsage";
+const OLD_CHATS: &str = "ruca.cleanup.oldChats";
+
+#[tokio::test]
+async fn old_chat_inventory_is_runtime_only_aggregate_only_and_independently_granted() -> Result<()>
+{
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let cwd = tmp.path().join("private folder");
+    fs::create_dir(&cwd)?;
+    let chats = ruca_sessions::Store::at(&home)?.chats()?;
+    let id = chats.create(&cwd, ruca_sessions::chat::Provider::Codex)?;
+    let ordinary = home.join("ordinary");
+    let host = grant(&home, &ordinary, &home.join("phone"))?;
+    let mut reader = Peer::open(&ordinary).await?;
+    assert_eq!(
+        reader.call(OLD_CHATS, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(
+        inspect(
+            Offer::read_file(&ordinary)?,
+            RuntimeRequest::CleanupOldChats
+        )
+        .await
+        .is_err()
+    );
+    drop(reader);
+    drop(host);
+
+    let link = home.join("runtime");
+    let mobile = home.join("mobile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-old-chat-inventory");
+    let _host = start_command(command, &home, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut reader = Peer::open(&link).await?;
+    let phone = ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?;
+    let mut phone = Peer::authenticate(phone, false).await?;
+    assert_eq!(
+        phone.call(OLD_CHATS, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        reader.call(READ, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    for invalid in [
+        json!({"path":cwd}),
+        json!({"chat":id}),
+        json!({"delete":true}),
+        json!([]),
+    ] {
+        assert_eq!(
+            reader.call(OLD_CHATS, invalid).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let report = inspect(Offer::read_file(&link)?, RuntimeRequest::CleanupOldChats).await?;
+    assert_eq!(
+        report["result"],
+        json!({"unregistered":0,"protected":1,"unknown":0}),
+        "{report}"
+    );
+    assert_eq!(chats.info(id)?.id, id);
+    Ok(())
+}
 
 fn grant(home: &Path, link: &Path, mobile: &Path) -> Result<Host> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));

@@ -72,12 +72,12 @@ fn optional_id(path: &Path) -> io::Result<Option<FileId>> {
 }
 
 #[derive(PartialEq)]
-struct Journal {
+pub(crate) struct Journal {
     database: FileId,
     owner: Option<FileId>,
 }
 impl Journal {
-    fn read(directory: &Path) -> io::Result<Self> {
+    pub(crate) fn read(directory: &Path) -> io::Result<Self> {
         private::existing_directory(directory.parent().ok_or_else(denied)?)?;
         private::existing_directory(directory)?;
         // Sidecars can come and go at a checkpoint. Never follow links to them.
@@ -92,7 +92,7 @@ impl Journal {
 
     // Keep the original inode alive even if an old session is removed. This
     // descriptor is never locked and cannot prolong the worker's ownership.
-    fn pin_owner(&self, directory: &Path) -> io::Result<Option<File>> {
+    pub(crate) fn pin_owner(&self, directory: &Path) -> io::Result<Option<File>> {
         let Some(expected) = self.owner else {
             return Ok(None);
         };

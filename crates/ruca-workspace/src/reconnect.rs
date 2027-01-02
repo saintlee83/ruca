@@ -3,6 +3,7 @@
 //! copied checkout alone is never proof that a new path belongs to it.
 
 mod archives;
+pub mod history;
 mod links;
 use crate::lineage::Checkout;
 use crate::{

@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
+pub(crate) use clone::Connection as CloneConnection;
 pub(crate) use clone::{Clones, Source as ApprovedSource};
 use ruca_workspace::{PreparedProject, ProjectKind, Store, repo_registration::Registration};
 use same_file::Handle;
@@ -26,6 +27,37 @@ use std::{
 struct Checkout {
     dir: Handle,
     git: Option<Handle>,
+}
+
+// The catalog lock may become available long after Git verified the
+// origin. Bind the parsed bytes to the same file and marker across it.
+#[derive(PartialEq)]
+struct VerifiedClone {
+    pin: Checkout,
+    config: (String, Handle),
+}
+
+impl VerifiedClone {
+    fn capture(dir: &Dir, private: &[Handle]) -> io::Result<Self> {
+        let pin = checkout(dir, ProjectKind::Git, private)?;
+        let config = Self::config(dir, &pin)?;
+        Ok(Self { pin, config })
+    }
+
+    fn config(dir: &Dir, pin: &Checkout) -> io::Result<(String, Handle)> {
+        let admin = child(dir, ".git")?.ok_or_else(denied)?;
+        if pin.git.as_ref() != Some(&identity(&admin)?) {
+            return Err(denied());
+        }
+        discovery::small(&admin, "config", 64 * 1024).map_err(|_| denied())
+    }
+
+    fn check(&self, dir: &Dir) -> io::Result<()> {
+        if identity(dir)? != self.pin.dir || Self::config(dir, &self.pin)? != self.config {
+            return Err(denied());
+        }
+        Ok(())
+    }
 }
 
 // Windows forbids renaming a directory with an open descendant, even a
@@ -60,6 +92,9 @@ impl Checkout {
 
 enum State {
     Missing,
+    /// Never start another transfer while an earlier stop or cleanup
+    /// could not be confirmed. A fresh host recaptures the destination.
+    CloneUnconfirmed,
     Existing(Handle),
     Conflict(&'static str),
     Published(Checkout),
@@ -249,7 +284,7 @@ impl Creations {
         let mut state = s.state.lock().map_err(|_| DENIED)?;
         let result = s.registration.register_with(store, None, |registered| {
             s.create_or_verify(
-                || PreparedProject::new(store, s.kind),
+                || PreparedProject::new(store, s.kind).map(|prepared| (prepared, None)),
                 scope,
                 &self.roots.private,
                 name,
@@ -279,7 +314,7 @@ impl Creations {
 impl Selected {
     fn create_or_verify(
         &self,
-        prepare: impl FnOnce() -> io::Result<PreparedProject>,
+        prepare: impl FnOnce() -> io::Result<(PreparedProject, Option<VerifiedClone>)>,
         scope: &Scope,
         private: &[Handle],
         name: &str,
@@ -322,12 +357,25 @@ impl Selected {
             *state = State::Published(candidate);
             return Ok(());
         }
-        let prepared = prepare().map_err(|error| {
+        let (prepared, verified) = prepare().map_err(|error| {
             PreparedProject::failure_code(&error)
                 .map(fail)
                 .unwrap_or(error)
         })?;
-        let mut pin = checkout(&prepared.directory()?, self.kind, private)?;
+        // Never adopt a new Git marker while waiting for the catalog. Drop
+        // the earlier witness before the Windows rename releases the marker.
+        let mut pin = if let Some(expected) = verified {
+            let candidate = prepared
+                .directory()
+                .and_then(|d| VerifiedClone::capture(&d, private))
+                .map_err(|_| fail("cloneStageChanged"))?;
+            if candidate != expected {
+                return Err(fail("cloneStageChanged"));
+            }
+            candidate.pin
+        } else {
+            checkout(&prepared.directory()?, self.kind, private)?
+        };
         let parent = root(scope)?;
         if let Some(dir) = existing {
             let current = child(&parent, name)?.ok_or_else(denied)?;

@@ -176,13 +176,25 @@ pub async fn prepare_guest(
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(all(test, unix))]
 async fn connect_registered(
     wsl: &Path,
     registrations: &[Distribution],
     distro: &str,
     offer: Offer,
     profile: &Path,
+) -> Result<Connection<Tunnel>> {
+    connect_registered_with_group(wsl, registrations, distro, offer, profile, false).await
+}
+
+#[cfg(any(windows, test))]
+async fn connect_registered_with_group(
+    wsl: &Path,
+    registrations: &[Distribution],
+    distro: &str,
+    offer: Offer,
+    profile: &Path,
+    interruptible: bool,
 ) -> Result<Connection<Tunnel>> {
     let selected = select(registrations, distro)?;
     let target = stdio_tunnel::loopback_target(&offer)?;
@@ -202,6 +214,9 @@ async fn connect_registered(
         }
     };
     command.args(["wsl-stdio", &target]);
+    if interruptible {
+        stdio_tunnel::own_process_group(&mut command);
+    }
     stdio_tunnel::open(
         command,
         offer,
@@ -213,20 +228,29 @@ async fn connect_registered(
 }
 
 pub(crate) async fn connect(distro: &str, offer: Offer) -> Result<Connection<Tunnel>> {
+    connect_with_group(distro, offer, false).await
+}
+
+pub(crate) async fn connect_with_group(
+    distro: &str,
+    offer: Offer,
+    interruptible: bool,
+) -> Result<Connection<Tunnel>> {
     #[cfg(windows)]
     {
-        connect_registered(
+        connect_registered_with_group(
             &windows::executable()?,
             &distributions()?,
             distro,
             offer,
             &ruca_workspace::default_profile_dir()?,
+            interruptible,
         )
         .await
     }
     #[cfg(not(windows))]
     {
-        let _ = (distro, offer);
+        let _ = (distro, offer, interruptible);
         bail!("Local WSL access requires Windows")
     }
 }

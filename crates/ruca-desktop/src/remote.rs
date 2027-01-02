@@ -2,6 +2,7 @@
 //! No connection or reply is retained after the window closes.
 mod artifacts;
 mod chats;
+mod cloning;
 mod form;
 mod inspect;
 mod panes;
@@ -56,6 +57,7 @@ pub struct Remote {
     panes: Option<panes::Reader>,
     workers: Option<workers::Reader>,
     chats: Option<chats::Reader>,
+    cloning: Option<cloning::Dialog>,
     form: Form,
     fields: Uuid,
     route_field: Uuid,
@@ -76,6 +78,7 @@ impl Remote {
         self.panes = None;
         self.workers = None;
         self.chats = None;
+        self.cloning = None;
         self.return_to_top = true;
         self.editing_connection = false;
         // A different host or action must not inherit text, focus or undo history.
@@ -105,7 +108,10 @@ impl Remote {
         if self.pending.is_some() {
             return;
         }
-        if !matches!(action, Action::Panel { .. } | Action::Tidy(_)) {
+        if !matches!(
+            action,
+            Action::Panel { .. } | Action::Tidy(_) | Action::Clone(_)
+        ) {
             self.choose(Form::None);
         }
         match &action {
@@ -142,16 +148,29 @@ impl Remote {
         let Some(pending) = &mut self.pending else {
             return;
         };
+        // A worker or connection can disappear after publication. Only a
+        // confirmed refusal or cancellation makes the outcome certain.
+        let missing = |reason| {
+            if self.cloning.as_ref().is_some_and(cloning::Dialog::running) {
+                Ok(Display::Clone(cloning::Receipt::Finished(
+                    ruca_remote::repo_clone::Outcome::Unconfirmed,
+                )))
+            } else {
+                Err(reason)
+            }
+        };
         let value = match pending.receiver.try_recv() {
             Ok(Ok((key, _))) if self.host_key.as_ref().is_some_and(|pin| *pin != key) => {
-                Err("The selected host changed. Check the connection again.")
+                missing("The selected host changed. Check the connection again.")
             }
             Ok(Ok((key, display))) => {
                 self.host_key = Some(key);
                 Ok(display)
             }
             Ok(Err(error)) => Err(error),
-            Err(oneshot::error::TryRecvError::Closed) => Err("The request stopped unexpectedly."),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                missing("The request stopped unexpectedly.")
+            }
             Err(oneshot::error::TryRecvError::Empty) => return,
         };
         self.return_to_top = true;
@@ -170,7 +189,12 @@ impl Remote {
         {
             reader.received(view);
         }
-        self.reply = Some(value);
+        if let Some(dialog) = &mut self.cloning {
+            dialog.receive(value);
+            self.reply = None;
+        } else {
+            self.reply = Some(value);
+        }
         self.pending = None;
     }
 
@@ -292,6 +316,10 @@ impl Remote {
             });
             if self.host_key.is_some() {
                 ui.horizontal_wrapped(|ui| {
+                    if ui.button("Clone project…").clicked() {
+                        self.choose(Form::None);
+                        self.cloning = Some(cloning::Dialog::default());
+                    }
                     if ui.button("Bot memory…").clicked() {
                         self.choose(Form::Bot(String::new()));
                     }
@@ -331,6 +359,7 @@ impl Remote {
                 || self.panes.is_some()
                 || self.workers.is_some()
                 || self.chats.is_some()
+                || self.cloning.is_some()
                 || !matches!(self.form, Form::None));
         let has_form = !matches!(self.form, Form::None);
         if self.host_key.is_some() || detail {
@@ -376,6 +405,22 @@ impl Remote {
         }
         if self.has_destination() && !detail {
             self.actions(ui, busy);
+        }
+        if self.cloning.is_some() {
+            let Some(label) = self.host_label() else {
+                self.choose(Form::None);
+                return;
+            };
+            if let Some(dialog) = &mut self.cloning {
+                let change = ui.push_id(self.fields, |ui| dialog.show(ui, &label)).inner;
+                match change {
+                    cloning::Change::Back => self.choose(Form::None),
+                    cloning::Change::Request(action) => self.request(action, ui.ctx()),
+                    cloning::Change::StopReview => self.pending = None,
+                    cloning::Change::Stay => (),
+                }
+                return;
+            }
         }
         let show_result = detail && (busy || self.reply.is_some());
         if !matches!(self.form, Form::None) && !show_result {
@@ -476,7 +521,8 @@ impl Remote {
                 Display::Artifacts(..)
                 | Display::Panes(_)
                 | Display::Workers(_)
-                | Display::Chats(_),
+                | Display::Chats(_)
+                | Display::Clone(_),
             ))
             | None => (),
         }

@@ -1,4 +1,5 @@
 //! Contain a host-selected command and stop all of its descendants on timeout.
+pub(crate) mod transfer;
 #[cfg(unix)]
 use std::time::Duration;
 use std::{io, path::Path};
@@ -118,16 +119,28 @@ pub(super) async fn capture(
 #[cfg(windows)]
 pub(crate) fn run_worker() -> anyhow::Result<bool> {
     let mut args = std::env::args_os().skip(1);
-    if args
-        .next()
-        .is_none_or(|arg| arg != "--ruca-job-worker" && arg != "--ruca-format-worker")
-    {
+    let Some(mode) = args.next() else {
+        return Ok(false);
+    };
+    if mode == "--ruca-clone-worker" {
+        // The host owns this job and checks its active process count.
+        // No child can start before the host has assigned the supervisor.
+        use std::io::Read;
+        let mut gate = [0];
+        std::io::stdin().read_exact(&mut gate)?;
+        anyhow::ensure!(gate == [1], "Invalid supervisor handshake");
+    } else if mode == "--ruca-job-worker" || mode == "--ruca-format-worker" {
+        ruca_sessions::bind_process_tree()?;
+    } else {
         return Ok(false);
     }
     let program = args
         .next()
         .ok_or_else(|| anyhow::anyhow!("Missing child executable"))?;
-    ruca_sessions::bind_process_tree()?;
-    let status = std::process::Command::new(program).args(args).status()?;
+    let mut command = std::process::Command::new(program);
+    if mode == "--ruca-clone-worker" {
+        command.stdin(std::process::Stdio::null());
+    }
+    let status = command.args(args).status()?;
     std::process::exit(if status.success() { 0 } else { 1 })
 }

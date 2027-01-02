@@ -978,6 +978,33 @@ fn a_worktree_with_a_submodule_goes_once_what_is_lost_with_it_was_named() -> io:
     Ok(())
 }
 
+#[test]
+fn old_chat_inventory_refreshes_apart_from_the_checked_worktrees() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, paths) = worktrees(root.path(), &[])?;
+    review(&mut h);
+    choose(&mut h, &["topic"]);
+    press(&mut h, "Check saved personal chats…");
+    until(&mut h, |h| {
+        says(h, "No saved personal chats in this profile.")
+    });
+    assert!(h.query_by_label("Delete 1…").is_none());
+    let chats = h.state().sessions.chats()?;
+    let id = chats.create(&paths["topic"], ruca_sessions::chat::Provider::Codex)?;
+    press(&mut h, "Refresh");
+    until(&mut h, |h| {
+        says(h, "0 unregistered, 1 protected, 0 unknown")
+    });
+    assert!(!says(&h, &id.to_string()));
+    h.key_press(Key::Escape);
+    until(&mut h, |h| h.state().cleanup.inventory.is_none());
+    assert_eq!(chosen(&h), ["topic"]);
+    assert!(h.state().cleanup.confirm.is_none());
+    assert!(paths["topic"].is_dir());
+    assert_eq!(chats.info(id)?.id, id);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn earlier_output_names_the_workspace_and_requires_a_separate_confirmation() -> io::Result<()> {

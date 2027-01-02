@@ -33,6 +33,32 @@ fn ok(root: &Path, args: &[&str]) -> Value {
     );
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
 }
+#[test]
+fn old_chat_inventory_keeps_the_empty_profile_absent_and_hides_unmanaged_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let read = || ok(root, &["cleanup", "old-chats"])["inventory"].clone();
+    let empty = read();
+    assert_eq!(
+        empty["counts"],
+        json!({"unregistered":0,"protected":0,"unknown":0})
+    );
+    assert!(!root.join("profile").exists());
+    let cwd = root.join("private location");
+    fs::create_dir(&cwd).unwrap();
+    let chats = ruca_sessions::Store::at(&root.join("profile"))
+        .unwrap()
+        .chats()
+        .unwrap();
+    let id = chats
+        .create(&cwd, ruca_sessions::chat::Provider::Claude)
+        .unwrap();
+    let result = read();
+    assert_eq!(result["groups"], json!([{"reason":"recent","chats":1}]));
+    assert!(!result.to_string().contains(&id.to_string()));
+    assert!(!result.to_string().contains("private location"));
+}
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let o = Command::new("git")
         .arg("-C")

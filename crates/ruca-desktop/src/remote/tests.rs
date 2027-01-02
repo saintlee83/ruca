@@ -60,7 +60,7 @@ pub(in crate::remote) fn press(h: &mut Window, label: &str) {
     h.run_steps(4);
 }
 
-fn fill(h: &mut Window, label: &str, value: &str) {
+pub(in crate::remote) fn fill(h: &mut Window, label: &str, value: &str) {
     h.get_by_label(label).focus();
     h.run_steps(2);
     h.input_mut()

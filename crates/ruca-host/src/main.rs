@@ -201,6 +201,9 @@ struct Args {
     /// Includes bot, run and imported history. It does not estimate reclaimable space.
     #[arg(long)]
     share_chat_history_usage: bool,
+    /// Share only counts of unregistered, protected and unverified personal chats.
+    #[arg(long)]
+    share_old_chat_inventory: bool,
     /// Share counts of in-progress host activity which a restart can interrupt.
     #[arg(long)]
     share_restart_impact: bool,
@@ -587,6 +590,7 @@ struct Host {
     browse_root: Option<files::browse::Grant>,
     history: Option<Arc<history::Service>>,
     chat_history_usage: chat_history_usage::Grant,
+    old_chats: chat_history_usage::OldChats,
     jira: Option<jira::Grant>,
     linear_views: linear_views::Grants,
     linear_context: linear_context::Grants,
@@ -1165,6 +1169,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
     let mut observation = observations::Connection::default();
     let mut browser = browser_review::Connection::default();
+    let mut cloning = files::nested_projects::creation::CloneConnection::default();
     let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
     let mut space = workspace_space::Connection::default();
@@ -1201,7 +1206,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if observation.active() || browser.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || agent_waits.active() || space.active() || cleanup_session.active() => {
+            _ = heartbeat.tick(), if observation.active() || browser.active() || cloning.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || agent_waits.active() || space.active() || cleanup_session.active() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1213,6 +1218,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
                 let agent=result.context("Agent update subscriber fell behind")?;
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
+                continue;
+            }
+            replies=cloning.next(), if cloning.active()=>{
+                for (id, result) in replies {
+                    timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,result))).await??;
+                }
                 continue;
             }
             (id,event)=browser.next(), if browser.active()=>{
@@ -1347,6 +1358,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             // Keep reading this socket for disconnects instead of blocking on
             // another RPC while the local window is waiting for a decision.
             Err(browser_review::BUSY)
+        } else if matches!(
+            method.as_str(),
+            "repo.cloneCancellable" | "repo.cloneCancel"
+        ) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match cloning.request(worker, id, &method, params) {
+                    Ok(None) => continue,
+                    Ok(Some(result)) => Ok(result),
+                    Err(fault) => Err(fault),
+                }
+            }
+        } else if cloning.active() {
+            Err(("clone_busy", "Wait for this clone or cancel it first"))
         } else if matches!(method.as_str(), "browser.openUrl" | "browser.tabCreate") {
             if caller.is_some() {
                 Err(shares::DENIED)
@@ -1981,6 +2007,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.chat_history_usage.query(&params);
+                }
+                if method == ruca_remote::cleanup::OLD_CHATS {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.old_chats.query(&params);
                 }
                 if matches!(
                     method.as_str(),
@@ -3917,6 +3949,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.chat_history_usage.enabled() {
                             caps.push(json!(ruca_remote::cleanup::CHAT_HISTORY_USAGE));
                         }
+                        if worker.old_chats.enabled() {
+                            caps.push(json!(ruca_remote::cleanup::OLD_CHAT_INVENTORY));
+                        }
                         if worker.cleanup.runnable() {
                             caps.push(json!(ruca_remote::cleanup::ARCHIVE));
                         }
@@ -4442,10 +4477,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .push(json!("files.watch.v1"));
                     }
                     if worker.repo_clone.enabled() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!(ruca_transport::catalog::APPROVED_REPO_CLONE));
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_transport::catalog::APPROVED_REPO_CLONE),
+                            json!(ruca_remote::repo_clone::CAPABILITY),
+                        ]);
                     }
                     if worker.clone_parents.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -5670,6 +5705,8 @@ async fn serve_with_token(
         .transpose()?;
     let chat_history_usage =
         chat_history_usage::Grant::open(store.profile_dir(), args.share_chat_history_usage)?;
+    let old_chats =
+        chat_history_usage::OldChats::open(store.profile_dir(), args.share_old_chat_inventory)?;
     let host = Arc::new(Host {
         restart_impact: restart_impact::Activity::new(args.share_restart_impact),
         task_folders,
@@ -5830,6 +5867,7 @@ async fn serve_with_token(
         browser_review,
         workspace_space,
         chat_history_usage,
+        old_chats,
         auto_name,
         host_paths,
         mcp_servers,

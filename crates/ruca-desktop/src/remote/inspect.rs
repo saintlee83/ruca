@@ -1,6 +1,6 @@
 //! Only projected display fields leave the background thread. An in-flight
 //! request belongs to one destination and the form that submitted it.
-use super::{artifacts, chats, egui, panes, summary, workers};
+use super::{artifacts, chats, cloning, egui, panes, summary, workers};
 use ruca_remote::{
     Offer, Query, Report, RuntimeRequest, agent_accounts, bots, browser, display_reply, plugins,
     terminal_follow::{Route, screen_binding},
@@ -21,6 +21,7 @@ pub(super) enum Action {
     Panes(Box<panes::Request>),
     Workers(Box<workers::Request>),
     Chats(Box<chats::Request>),
+    Clone(cloning::Task),
     Accounts,
     Tidy(Uuid),
     Panel {
@@ -39,6 +40,7 @@ pub(super) enum Display {
     Panes(Box<panes::View>),
     Workers(Box<workers::View>),
     Chats(Box<chats::View>),
+    Clone(cloning::Receipt),
     Accounts(summary::Accounts),
     Tidy(summary::Tidy),
     Panel(ruca_plugins::panels::Panel),
@@ -102,6 +104,7 @@ async fn execute(
                 .map_err(|_| "Reading the shared artifact timed out. Refresh the list.")??;
             Ok(Display::Artifacts(Box::new(view), checked))
         }
+        Action::Clone(task) => cloning::execute(task, offer, ssh, query).await,
         Action::Chats(request) => {
             let view = chats::fetch(*request, offer, ssh, ctx, query).await?;
             Ok(Display::Chats(Box::new(view)))
@@ -224,7 +227,11 @@ pub(super) fn start(
             let (offer, key) = bound_link(&path, pin.as_deref(), &action)?;
             let selected = matches!(
                 action,
-                Action::Artifacts(_) | Action::Panes(_) | Action::Workers(_) | Action::Chats(_)
+                Action::Artifacts(_)
+                    | Action::Panes(_)
+                    | Action::Workers(_)
+                    | Action::Chats(_)
+                    | Action::Clone(_)
             )
             .then(|| screen_binding(&offer));
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -241,6 +248,14 @@ pub(super) fn start(
             if let Some(binding) = selected
                 && !Offer::read_file(&path).is_ok_and(|current| screen_binding(&current) == binding)
             {
+                if matches!(display, Display::Clone(cloning::Receipt::Finished(_))) {
+                    return Ok((
+                        key,
+                        Display::Clone(cloning::Receipt::Finished(
+                            ruca_remote::repo_clone::Outcome::Unconfirmed,
+                        )),
+                    ));
+                }
                 return Err("The access link changed. Choose the host again.");
             }
             Ok((key, display))
